@@ -16,6 +16,7 @@ import * as gcforms from "./gcforms.js";
 import * as inbox from "./inbox.js";
 import * as communications from "./communications.js";
 import * as data from "./data.js";
+import * as fieldImport from "./fieldimport.js";
 import * as payapps from "./payapps.js";
 import * as paperwork from "./paperwork.js";
 import * as changeorders from "./changeorders.js";
@@ -32,7 +33,7 @@ import * as compliance from "./compliance.js";
 // name -> module, in the order the menu lists them. A module may export views, actions or both.
 export const MODULES = {
   dashboard, daily, jobs, job, jobCos, jobSov, jobRecord, jobPaperwork, jobPayappCore, clients, gcforms,
-  inbox, communications, data,
+  inbox, communications, data, fieldImport,
   payapps, paperwork, changeorders, collections, payments, closeout, financials,
   automations, settings, auth, docusign, compliance,
 };

@@ -1,5 +1,6 @@
 // Import/Export: every manual import and export of data, one tab each (I1). Import gathers the
-// file box, the paste box and the QuickBooks payments import; the quantities done from the
+// file box, the paste box, daily logs and time sheets from another app (fieldimport.js) and the
+// QuickBooks payments import; the quantities done from the
 // contractor's own records (M1) come in on the job's schedule card (round 1, item 19), drawn here
 // (qtyImportForJob) so the import keeps one home. Export gathers the company
 // file, the CSV lists (jobs, pay apps, payments, change orders), each sent pay app's PDF and
@@ -17,6 +18,7 @@ import { toast, nav, emptyState, listPage, render, can, setState } from "../app-
 import { dropzoneHtml, pasteBoxHtml, calendarFeedHtml } from "./inbox.js";
 import { paymentsImportHtml, qboCardHtml, qboStatus, loadQboStatus } from "./payments.js";
 import { qboCsvLink, QBO_READY } from "./money.js";
+import { fieldImportHtml } from "./fieldimport.js";
 
 // Export's Sent pay apps: one job's, or every job's.
 let sentJobFilter = "all";
@@ -119,6 +121,7 @@ export const views = {
         <h2>Paste an email, text thread or site notes</h2>
         ${pasteBoxHtml()}
       </div>
+      ${fieldImportHtml()}
       ${qboCardHtml(true)}
       ${paymentsImportHtml()}
       <p class="sub">Emails and texts forwarded to Duracash arrive in the <a href="/communications" data-action="nav" data-view="inbox">Inbox</a>.</p>
