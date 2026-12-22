@@ -119,9 +119,15 @@ export default async function ({ browser, BASE, step, errors }) {
     await p.goto(BASE + "/");
     await p.evaluate(() => fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: "owner@redbudelectric.example", password: "demo" }) }));
     await p.goto(BASE + "/jobs/job-turner");
-    await p.locator("section.money-file").waitFor();
-    assert.equal(await p.locator("details.money-file").count(), 0);
-    assert.equal(await p.locator("section.money-file").evaluate(e => getComputedStyle(e.parentElement).alignItems), "start", "each card its own height");
+    // The page is drawn from the summary, then once more when the whole job arrives. An element taken
+    // off the page by that redraw has no computed style (""), so the card is found and measured in
+    // one go, once the page has settled.
+    await p.waitForLoadState("networkidle");
+    const card = await p.waitForFunction(() => {
+      const e = document.querySelector("section.money-file");
+      return e && { folds: document.querySelectorAll("details.money-file").length, align: getComputedStyle(e.parentElement).alignItems };
+    });
+    assert.deepEqual(await card.jsonValue(), { folds: 0, align: "start" }, "no fold, and each card its own height");
     await ctx.close();
   });
 }
