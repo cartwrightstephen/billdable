@@ -39,6 +39,7 @@ EXAMPLES = {
     ("POST", r"/api/tasks/(task-[0-9a-f]{8})/done"): ["/api/tasks/{task}/done"],
     ("POST", r"/api/tasks/(task-[0-9a-f]{8})"): ["/api/tasks/{task}"],
     ("POST", r"/api/tasks"): ["/api/tasks"],
+    ("POST", r"/api/record-words"): ["/api/record-words"],
     ("GET", r"/api/payers/([^/]+)/jobs"): ["/api/payers/{payer}/jobs"],
     ("GET", r"/api/payers/([^/]+)/client-forms"): ["/api/payers/{payer}/client-forms"],
     ("GET", r"/api/payers/([^/]+)/client-forms/(gcf-[0-9a-f]{10})/(blank|sample)\.pdf"): ["/api/payers/{payer}/client-forms/{gcf}/blank.pdf", "/api/payers/{payer}/client-forms/{gcf}/sample.pdf"],
@@ -195,6 +196,7 @@ EXAMPLES = {
 # against the other company's ids, not refused for an empty form.
 BODIES = {
     "/api/tasks/assign": {"key": "job:{job}", "assignee_id": "{user}"},
+    "/api/record-words": {"job_id": "{job}", "text": "Ben 8 hours"},
     "/api/tasks/{task}": {"title": "Renamed by B"},
     "/api/tasks/{task}/done": {"done": True},
     "/api/payers/{payer}/client-forms/{gcf}/match": {"mapping": []},

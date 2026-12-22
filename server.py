@@ -57,7 +57,7 @@ import metrics
 import financials
 import gcforms
 import migrations
-from domain import profiles
+from domain import profiles, record_words
 import monthly
 import offsite
 import outbox
@@ -247,7 +247,7 @@ def demo_enabled() -> bool:
 
 # What a read-only company may still do (P2-2's "past due: read-only, never deletion"). The
 # read-only demo allows less: no password, two-step or team changes, or the demo locks.
-DEMO_READ_ONLY_OK = {"_p_helper_ask", "_p_helper_feedback", "_p_sov_parse", "_p_payments_csv", "_p_contract_read", "_p_ping", "_p_qty_preview"}
+DEMO_READ_ONLY_OK = {"_p_helper_ask", "_p_helper_feedback", "_p_sov_parse", "_p_payments_csv", "_p_contract_read", "_p_ping", "_p_qty_preview", "_p_record_words"}
 COMPANY_READ_ONLY_OK = DEMO_READ_ONLY_OK | {"_p_password", "_p_sessions_end", "_p_password_code", "_p_two_step", "_p_my_name", "_p_my_sms", "_p_reminder_prefs", "_p_reminder_read", "_p_resend_verify", "_p_helper_admin",
                                              "_p_team_invite", "_p_team_revoke", "_p_team_role", "_p_team_remove", "_p_account_delete",
                                              "_p_qbo_payments", "_p_qbo_disconnect", "_p_billing_checkout", "_p_billing_portal",
@@ -2491,6 +2491,23 @@ class Handler(BaseHTTPRequestHandler):
     # Quantities from the contractor's own records (M1): a CSV or Excel sheet read against one
     # job's schedule of values. Preview changes nothing; apply adds what can be added, as a daily
     # record's quantities are. Whoever may record progress may import it (sov-progress).
+    def _p_record_words(self, m, ctx: "Ctx") -> None:
+        """New job record's Fill in the record: the day in someone's own words, read into a draft of
+        the form (domain/record_words.py). Nothing is saved and nothing leaves this server."""
+        text = _text(ctx.body, "text", limit=record_words.MAX_WORDS_TEXT)
+        state = company_state(ctx.company_id)
+        if not may_take(ctx.user, "daily-record", state):
+            self._json(403, {"error": NO_PERMISSION})
+            return
+        if not text.strip():
+            message = "Say or type what happened today first."
+            raise domain.GateError(message, fields={"said": message})
+        job_id = _text(ctx.body, "job_id", limit=80)
+        job = domain._open_job(state, job_id) if job_id else None
+        today = domain.local_today(_text(ctx.body, "today", limit=10))
+        context = record_words.context_for(state, job, auth.team(ctx.company_id)["users"], ctx.user["id"], today)
+        self._json(200, {"job_id": job_id, "draft": record_words.read_day(text, context)})
+
     def _p_qty_preview(self, m, ctx: "Ctx") -> None:
         text = _sheet_text(ctx.body)
         with company_lock(ctx.company_id):
@@ -4064,6 +4081,7 @@ ROUTES = [
     Route("POST", r"/api/tasks/(task-[0-9a-f]{8})/done", "_p_task_done", "body"),
     Route("POST", r"/api/tasks/(task-[0-9a-f]{8})", "_p_task_edit", "body"),
     Route("POST", r"/api/tasks", "_p_task_add", "body"),
+    Route("POST", r"/api/record-words", "_p_record_words", "body"),
 
     # == stream: jobs-clients ==
     Route("GET", r"/api/payers/([^/]+)/jobs", "_g_payer_jobs", "user"),
