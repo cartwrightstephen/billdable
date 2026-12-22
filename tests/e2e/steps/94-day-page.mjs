@@ -1,0 +1,157 @@
+// Browser steps for Read a photo of the page (New job record). The server under test usually has no
+// OCR (CI's browser job has none): there the button isn't shown. The rest runs on a server of this
+// file's own, on a free port with a fresh data folder, with the stand-in programs OCR's tests use
+// (tests/ocr_help.py) in place of tesseract and pdftoppm. Run by tests/e2e/smoke.mjs.
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
+const SHOTS = process.env.DURACASH_SHOTS || "";   // a folder for screenshots, when looking at the page
+const PAGE = "Tuesday log\nWill B hrs, Jose 6 hrs. Rained till 10.\nSet 2 toilets. Hung 4OO SF of dry-\nwall on the east wall. The owner asked us to move the vanity.\n";
+
+export default async function ({ browser, BASE, step, signedInPage, errors }) {
+  await step("New job record: with no OCR on the server, no photo button is shown and the words box is there", async () => {
+    const p = await signedInPage({ width: 1024, height: 768 });
+    await p.goto(`${BASE}/jobs/daily`);
+    await p.locator("#daily-said").waitFor();
+    await p.waitForLoadState("networkidle");
+    const reads = await p.evaluate(async () => (await (await fetch("/api/auth/me")).json()).reads_photos);
+    assert.equal(await p.getByText("Read a photo of the page").count(), reads ? 1 : 0);
+    assert.equal(reads, false, "the demo's files are never read");
+    await p.context().close();
+  });
+
+  const folder = mkdtempSync(join(tmpdir(), "duracash-day-page-"));
+  const bin = join(folder, "bin");
+  const set = (name, value) => (value ? writeFileSync(join(bin, name), value) : rmSync(join(bin, name), { force: true }));
+  let server = null, url = "";
+  const png = Buffer.concat([Buffer.from("89504e470d0a1a0a0000000d49484452", "hex"), Buffer.from("0000032000000258", "hex"), Buffer.from("080000000000000000", "hex")]);   // 800 x 600
+  const photo = (name = "IMG_0412.png") => ({ name, mimeType: "image/png", buffer: png });
+
+  const company = async (viewport) => {
+    const ctx = await browser.newContext({ viewport });
+    const p = await ctx.newPage();
+    p.on("pageerror", (e) => errors.push(e.message));
+    await p.goto(url + "/");
+    const id = await p.evaluate(async () => {
+      const send = async (path, body) => (await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json();
+      await send("/api/auth/signup", { accept_terms: true, email: `will-${Date.now()}@example.com`, password: "smoke test password", name: "Will Page", company_name: "Page Builders" });
+      const st = await send("/api/jobs", { name: "Elm addition", address: "9 Elm St", customer: "Elm Owner", client_type: "owner", approver: "Lou Vance", phone: "(404) 555-0100", ap_email: "lou@example.com", contract_cents: 1000000 });
+      await send(`/api/jobs/${st.jobs[0].id}/sov`, { op_pct: "0", lines: [{ description: "Water closets", quantity: "2", unit: "EA", rate: "500" }, { description: "Drywall hang and finish", quantity: "1000", unit: "SF", rate: "9" }] });
+      return st.jobs[0].id;
+    });
+    await open(p, id);
+    return { p, id };
+  };
+  // The page redraws as its first answers come in: wait for it to settle, and pick until it sticks.
+  const open = async (p, id) => {
+    await p.goto(`${url}/jobs/daily`);
+    await p.waitForLoadState("networkidle");
+    for (let n = 0; n < 10 && await p.inputValue("#daily-job").catch(() => "") !== id; n++) {
+      await p.selectOption("#daily-job", id).catch(() => {});
+      await p.waitForTimeout(150);
+    }
+    assert.equal(await p.inputValue("#daily-job"), id, "the job stays picked");
+  };
+  const shot = async (p, name) => { if (SHOTS) await p.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: true }); };
+
+  try {
+    await step("Read a photo of the page: its own server with stand-in OCR programs starts", async () => {
+      execFileSync("python3", ["-c", "import sys; sys.path.insert(0, 'tests'); from pathlib import Path; from ocr_help import StandIns; StandIns(Path(sys.argv[1]))", bin], { cwd: ROOT });
+      const port = await new Promise((done, fail) => { const s = createServer(); s.on("error", fail); s.listen(0, "127.0.0.1", () => { const { port: free } = s.address(); s.close(() => done(free)); }); });
+      const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("OCR_") && !k.startsWith("DURACASH_")));
+      server = spawn("python3", ["server.py"], { cwd: ROOT, stdio: "ignore", env: { ...env, DURACASH_DATA_DIR: join(folder, "data"), BACKUP_HOURS: "0", HOST: "127.0.0.1", PORT: String(port),
+        OCR_ENABLED: "1", OCR_PAGE_SECONDS: "3", OCR_TESSERACT: join(bin, "tesseract"), OCR_PDFTOPPM: join(bin, "pdftoppm") } });
+      const at = `http://127.0.0.1:${port}`;
+      for (let n = 0; n < 100 && !url; n++) {
+        await new Promise(r => setTimeout(r, 200));
+        if (await fetch(`${at}/healthz`).then(r => r.ok, () => false)) url = at;
+      }
+      assert.ok(url, "the server answers");
+    });
+    if (!url) return;
+
+    await step("Read a photo of the page: its words fill in the form, repairs are shown, and Save files the photo", async () => {
+      set("text", PAGE);
+      const { p, id } = await company({ width: 820, height: 1180 });
+      await p.getByText("Printed or neatly hand-printed pages work best.").waitFor();
+      await p.setInputFiles("#day-page-camera", photo());
+      await p.locator(".words-result", { hasText: "from the page" }).waitFor();
+      assert.match(await p.inputValue("#daily-said"), /Will 8 hrs, Jose 6 hrs.*Hung 400 SF of drywall on the east/s);
+      assert.equal(await p.inputValue("#daily-ts-hours-0"), "8");
+      assert.equal(await p.inputValue('input[aria-label^="Water closets"]'), "2");
+      assert.equal(await p.inputValue('input[aria-label^="Drywall"]'), "400");
+      assert.match(await p.innerText(".page-fixes"), /“Will B hrs” was taken as “Will 8 hrs”/);
+      assert.match(await p.innerText("#daily-ts-hours-0-from, #daily-ts-pick-0-from"), /Check.*The page read “Will B hrs”/s);
+      assert.equal(await p.locator(".from-check").count() > 3, true, "everything from the page says Check");
+      await shot(p, "page-filled-ipad");
+      // Corrected in the box and filled in again.
+      await p.fill("#daily-said", (await p.inputValue("#daily-said")).replace("Will 8 hrs", "Will 7 hrs"));
+      await p.click('[data-action="daily-words-fill"]');
+      await p.waitForFunction(() => document.querySelector("#daily-ts-hours-0").value === "7");
+      assert.ok(!/Will B hrs/.test(await p.innerText(".page-fixes")), "a figure corrected by hand is no longer listed");
+      const before = await p.evaluate(async () => (await (await fetch("/api/state")).json()).files || []);
+      assert.deepEqual(before, [], "nothing is filed before Save");
+      await p.getByRole("button", { name: "Save job record" }).click();
+      await p.locator(".saved-result", { hasText: "the photo of the page" }).waitFor();
+      const job = await p.evaluate(async (jid) => (await (await fetch(`/api/jobs/${jid}`)).json()).job, id);
+      const rec = job.records.find((r) => (r.file_ids || []).length);
+      assert.equal(rec.label, "Diary page");
+      assert.equal(rec.daily_record_id, job.records.find((r) => r.kind === "daily").daily_record_id);
+      assert.equal(await p.locator(".day-page").count(), 0);
+      await p.context().close();
+    });
+
+    await step("Read a photo of the page on a phone: busy, cancelled, unreadable and after a reload, the form is always there to fill in", async () => {
+      set("mode", "hang");
+      const { p, id } = await company({ width: 375, height: 812 });
+      await p.setInputFiles("#day-page-file", photo("Monday.png"));
+      const line = p.locator(".day-page [role=status]");
+      await line.getByText(/Reading the page|Waiting for the reader/).waitFor();
+      await shot(p, "page-reading-phone");
+      await p.fill("#daily-notes", "Typed meanwhile");
+      await p.getByRole("button", { name: "Cancel Monday.png" }).click();
+      await p.locator(".day-page").waitFor({ state: "detached" });
+      assert.equal(await p.inputValue("#daily-notes"), "Typed meanwhile");
+      set("mode", "fail");
+      await p.setInputFiles("#day-page-file", photo("Tuesday.png"));
+      await line.getByText("This page couldn't be read.").waitFor();
+      await shot(p, "page-unread-phone");
+      assert.equal(await p.inputValue("#daily-notes"), "Typed meanwhile");
+      await p.getByRole("button", { name: "Remove Tuesday.png" }).click();
+      set("mode", "");
+      set("text", PAGE);
+      await p.setInputFiles("#day-page-file", photo("Wednesday.png"));
+      // What was typed by hand is asked about, not written over.
+      const dialog = p.locator("dialog.confirm-dialog");
+      await dialog.getByText("Replace with what the page says?").waitFor({ timeout: 45_000 });
+      await dialog.getByRole("button", { name: "Keep what I typed" }).click();
+      await p.locator(".words-result", { hasText: "from the page" }).waitFor();
+      assert.equal(await p.inputValue("#daily-notes"), "Typed meanwhile");
+      const wide = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      assert.ok(wide <= 0, `the page doesn't scroll sideways on a phone (${wide}px)`);
+      await open(p, id);   // a reload: the photo is still there, its words a tap away
+      await line.getByText("The page is read.").waitFor();
+      await p.selectOption(".day-page select", "delivery");
+      await p.getByRole("button", { name: "Fill in from this page" }).click();
+      await p.locator(".words-result", { hasText: "from the page" }).waitFor();
+      await shot(p, "page-filled-phone");
+      await p.getByRole("button", { name: "Save job record" }).click();
+      await p.locator(".saved-result", { hasText: "the photo of the page" }).waitFor();
+      const recs = await p.evaluate(async (jid) => (await (await fetch(`/api/jobs/${jid}`)).json()).job.records, id);
+      assert.deepEqual(recs.filter((r) => (r.file_ids || []).length).map((r) => [r.kind, r.ticket_type]), [["ticket", "delivery"]]);
+      await p.context().close();
+    });
+  } finally {
+    if (server) {
+      server.kill("SIGTERM");
+      await new Promise(done => { const late = setTimeout(() => { server.kill("SIGKILL"); done(); }, 15_000); server.on("exit", () => { clearTimeout(late); done(); }); });
+    }
+    rmSync(folder, { recursive: true, force: true });
+  }
+}

@@ -65,6 +65,7 @@ export let billingInfo = null;    // billing.standing: configured, status, warni
 export let heldShare = 0;         // items shared to the app from this browser before signing in, waiting (R6-10)
 export let idleMinutes = 60;      // the server signs a session out after this long without use (G2)
 export let codesByEmail = false;  // the server emails 6-digit codes: password change (S2), sign-in (S7)
+export let readsPhotos = false;   // the server reads photos of a page into New job record (day_pages.py)
 
 // Sets the fields given: { helperAdmin, mailReady, readOnly, billingInfo, heldShare }.
 export function setAccount(info) {
@@ -74,6 +75,7 @@ export function setAccount(info) {
   if ("billingInfo" in info) billingInfo = info.billingInfo;
   if ("heldShare" in info) heldShare = info.heldShare;
   if ("idleMinutes" in info && Number(info.idleMinutes) > 0) idleMinutes = Number(info.idleMinutes);
+  if ("readsPhotos" in info) readsPhotos = info.readsPhotos === true;
   if ("codesByEmail" in info) codesByEmail = info.codesByEmail === true;
 }
 

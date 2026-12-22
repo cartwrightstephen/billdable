@@ -12,13 +12,15 @@ import { state } from "./state.js";
 import { render, toast } from "./app-core.js";
 import { askConfirm } from "./dom.js";
 import { teamUsers } from "./views/jobs.js";
+import { fixesHtml, pagesHtml } from "./daypage.js";
 import { daily, dropRow, rememberDailyJob, OTHER_PERSON } from "./views/daily.js";
 
 export const SAID_MAX = 5000;   // server: record_words.MAX_WORDS_TEXT
 
 // said: the words filled in from so far. picks: figures that fit more than one schedule line.
-// ask: the words name another job. result: what the last fill did, in words.
-export function blankWords() { return { said: [], picks: [], ask: null, result: "" }; }
+// ask: the words name another job. result: what the last fill did, in words. page: words read off a
+// photo, and fixes: the figures repaired or in doubt there (domain/page_words.py).
+export function blankWords() { return { said: [], picks: [], ask: null, result: "", page: "", fixes: [] }; }
 
 const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
@@ -32,8 +34,10 @@ export function dayWordsHtml() {
       <p class="sub" id="day-words-help">Tap the box, then the microphone on your phone or iPad's keyboard, and talk. Say who worked and their hours, what got done, deliveries, the weather. Or type it. Duracash gets the words, not a recording.</p>
       <textarea id="daily-said" data-field="said" rows="5" maxlength="${SAID_MAX}" aria-labelledby="day-words-title" aria-describedby="day-words-help daily-said-err" placeholder="Stephen 8 hours, Ben 6. Rained until 10. Set two toilets, bathroom tile is about 60 percent done. The owner asked us to move the vanity.">${esc(draftValue("daily", "said"))}</textarea>
       <span class="field-error" id="daily-said-err">${err}</span>
+      ${fixesHtml(draftValue("daily", "said"))}
       <div class="form-inline"><button type="button" class="btn" id="daily-words-fill" data-action="daily-words-fill">Fill in the record</button>
         <span class="sub">You check it below. Nothing is saved until you press Save job record.</span></div>
+      ${pagesHtml()}
       ${ask ? `<div class="words-ask" role="group" aria-labelledby="words-ask-text"><p id="words-ask-text">You said ${ask.named.map(n => `“${esc(n.from)}”`).join(" and ")}${picked ? `, but ${picked.name} is picked` : ""}. Which job is this for?</p>
         <div class="form-inline">${ask.named.map(n => `<button type="button" class="btn small" data-action="daily-words-job" data-id="${esc(n.job_id)}">${esc(n.name)}</button>`).join("")}
         ${picked ? `<button type="button" class="btn small secondary" data-action="daily-words-job" data-id="${picked.id}">${picked.name}</button>` : ""}</div></div>` : ""}
@@ -134,7 +138,8 @@ export async function applyWords(draft, { again = false, users = [], lines = {},
   }
   if (again) takeBack(d, marks);
   let filled = 0, check = 0;
-  const mark = (name, m) => { marks[name] = m; };
+  const page = daily.words.fixes.length > 0;   // read off a photo with a figure in doubt
+  const mark = (name, m) => { marks[name] = daily.words.page ? { ...m, page: true } : m; };
   for (const [name, b] of Object.entries(boxes)) {
     let { value } = b;
     if (typed(name) && !replace && clash.includes(name)) continue;
@@ -167,7 +172,8 @@ export async function applyWords(draft, { again = false, users = [], lines = {},
         const value = String(values[base] || "");
         if (!value && base !== shown) { if (base === "ts_hours_") mark(`${base}${at}`, { value: "", quiet: true, check: true, why: "Enter the hours" }); continue; }
         d[`${base}${at}`] = value;
-        mark(`${base}${at}`, base === shown ? { value, from: r.from, check: r.confidence !== "sure", why: r.why || "" } : { value, quiet: true });
+        mark(`${base}${at}`, base === shown ? { value, from: r.from, check: r.confidence !== "sure", why: r.why || "" }
+          : page && base === "ts_hours_" && r.confidence !== "sure" ? { value, quiet: true, check: true, why: r.why || "Check the hours" } : { value, quiet: true });
       }
       filled++;
       if (r.confidence !== "sure") check++;
@@ -185,7 +191,7 @@ let filling = false;
 async function readWords(text, jobId) {
   let res;
   try {
-    res = await fetch("/api/record-words", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, job_id: jobId, today: localDay(new Date()) }) });
+    res = await fetch("/api/record-words", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, job_id: jobId, today: localDay(new Date()), ...(daily.words.fixes.length ? { fixes: daily.words.fixes } : {}) }) });
   } catch (_) {
     setNetBanner(true);
     toast("Can't reach Duracash. Your words are still here. Try again when you're back online.");
@@ -200,9 +206,9 @@ async function readWords(text, jobId) {
 }
 
 // Fill in the record: read the words for the picked job, ask which job if they name another, and
-// fill in the form. settled: the job has been answered.
+// fill in the form. settled: the job has been answered. false: another fill is still going.
 export async function fillIn(settled = false) {
-  if (filling) return;
+  if (filling) return false;
   const text = String(draftValue("daily", "said")).trim();
   if (!text) { refuseForm("daily", { said: "Say or type what happened today first." }); return; }
   const jobId = unesc(document.querySelector("#daily-job")?.value || "");
@@ -223,23 +229,32 @@ export async function fillIn(settled = false) {
     const lines = Object.fromEntries((((j && j.sov_view) || {}).lines || []).map(l => [unesc(l.id), unesc(l.description)]));
     const before = daily.words.said[daily.words.said.length - 1];
     const again = before !== undefined && sameWords(before, text);
+    const page = !!daily.words.page && sameWords(daily.words.page, text);
     Object.assign((formDraft.daily ||= {}), { said: text });
     const done = await applyWords(draft, { again, users: teamUsers(), lines, ask: (labels) =>
-      askConfirm(`You already filled in ${labels.join(", ")}. Replace with what you said?`, "Replace", false, "Keep what I typed") });
+      askConfirm(`You already filled in ${labels.join(", ")}. Replace with what ${page ? "the page says" : "you said"}?`, "Replace", false, "Keep what I typed") });
     if (!done) return;
     if (again) daily.words.said.pop();
     daily.words.said.push(text);
     daily.words.ask = null;
-    daily.words.result = `Filled in ${count(done.filled, "thing")} from your words.${done.check ? ` ${count(done.check, "is", "are")} marked Check.` : ""} Look it over, then press Save job record.`;
+    daily.words.result = `Filled in ${count(done.filled, "thing")} from ${page ? "the page" : "your words"}.${done.check ? ` ${count(done.check, "is", "are")} marked Check.` : ""} ${page ? "Check it against your page" : "Look it over"}, then press Save job record.`;
     render();
   } finally { filling = false; }
 }
 
 // Words from somewhere else (a photo of a diary, once it is read): in the box, and into the form.
-export async function fillFromText(text) {
+// fixes: what was repaired or in doubt in them. false: another fill is still going, so not now.
+export async function fillFromText(text, fixes = []) {
+  if (filling) return false;
+  putWords(text, fixes);
+  return fillIn();
+}
+export function putWords(text, fixes = []) {
   (formDraft.daily ||= {}).said = String(text || "").slice(0, SAID_MAX);
+  daily.words.page = formDraft.daily.said;
+  daily.words.fixes = [...fixes, ...daily.words.fixes].slice(0, 40);
+  daily.words.result = "";
   render();
-  await fillIn();
 }
 
 // Which job is this for?: the picked one stays, or the form moves to the other.

@@ -15,6 +15,7 @@ import { readJson, setNetBanner } from "../net.js";
 import { draftValue, clearForm, markClass, markHtml, formMarks, field, moneyField, formValues, formErrors, formDraft, refuseForm } from "../forms.js";
 import { termText } from "../terms.js";
 import { blankWords, dayWordsHtml, fillIn, pickLine, saidToSave, wordsPicksHtml, answerJob } from "../daywords.js";
+import { askPageAgain, dropPages, fillPage, forgetPages, pagesToSave, pageSending, removePage, resumePages } from "../daypage.js";
 import { state, onSessionEnd, currentView, teamData } from "../state.js";
 import { post, toast, render, emptyState, nav, setState } from "../app-core.js";
 import { focusAfterDraw, askConfirm } from "../dom.js";
@@ -66,8 +67,10 @@ export const RECORD_SECTIONS = [
 // open: the document sections whose chip was tapped; photosDone: photo rows the person said Done to.
 // editing: Edit on a saved job record (Nov 26) — {jobId, dailyId, day, recordIds: {"delivery_0": record
 // id}, files: {"delivery_0": [names]}}; the same form, saved to that record.
-export const daily = { checked: new Set(), rows: { co: 1, crew: 1 }, files: {}, uploaded: [], saved: null, open: new Set(), photosDone: new Set(), editing: null, words: blankWords() };
-function resetDaily() {
+// pages: the photos of a diary page read into the form (daypage.js), filed by the save.
+export const daily = { checked: new Set(), rows: { co: 1, crew: 1 }, files: {}, uploaded: [], saved: null, open: new Set(), photosDone: new Set(), editing: null, words: blankWords(), pages: [] };
+function resetDaily(saved = false) {
+  forgetPages(saved);
   daily.checked = new Set();
   daily.open = new Set();
   daily.photosDone = new Set();
@@ -78,7 +81,7 @@ function resetDaily() {
   daily.editing = null;
   daily.words = blankWords();
 }
-onSessionEnd(resetDaily);
+onSessionEnd(() => resetDaily());
 
 const typed = (name, fallback = "") => esc(draftValue("daily", name, fallback));
 const errorOf = (name) => esc((formErrors.daily || {})[name] || "");
@@ -296,6 +299,7 @@ export const views = {
     // Left for another page and back (which clears forms): the edit is over.
     if (daily.editing && !formDraft.daily) resetDaily();
     if (!formMarks.daily && !formDraft.daily) daily.words = blankWords();
+    if (!daily.editing) resumePages();
     const ed = daily.editing && openJobs.some(x => x.id === daily.editing.jobId) ? daily.editing : null;
     const pick = ed ? ed.jobId : defaultJobId(openJobs, esc(lastDailyJob()));
     const j = openJobs.find(x => x.id === pick);
@@ -669,6 +673,7 @@ export const actions = {
     const j = state.jobs.find(x => x.id === id);
     const dr = (state.daily_records || []).find(x => x.id === el.dataset.item);
     if (!j || !dr) { toast("That job record isn't here any more. Reload the page."); return; }
+    dropPages();
     resetDaily();
     const p = editPrefill(j, dr);
     nav("daily");   // a page change clears what forms hold: the form is filled after it
@@ -682,6 +687,7 @@ export const actions = {
     const j = state.jobs.find(x => x.id === id);
     const r = j && (j.records || []).find(x => x.id === el.dataset.item);
     if (!j || !r) { toast("That record isn't here any more. Reload the page."); return; }
+    dropPages();
     resetDaily();
     const p = recordPrefill(j, r);
     nav("daily");
@@ -715,6 +721,9 @@ export const actions = {
     focusAfterDraw(() => document.querySelector(`[data-record-section="${key}"] .record-row:nth-of-type(${n + 1}) :is(input, select, textarea)`));
   },
   // Tell us about the day: the words fill in the form below, and nothing is saved (daywords.js).
+  "day-page-fill": (el) => fillPage(el.dataset.page),
+  "day-page-again": (el) => askPageAgain(el.dataset.page),
+  "day-page-remove": (el) => removePage(el.dataset.page),
   "daily-words-fill": () => fillIn(),
   "daily-words-job": (el, id) => answerJob(id),
   "daily-words-line": (el) => pickLine(+el.dataset.n, el.dataset.line || ""),
@@ -744,7 +753,9 @@ async function saveRecord() {
     const v = { ...formValues("daily"), notes };
     const users = teamUsers();
     if (!ed && await saidToSave(v, "stop")) return;
-    const picked = daily.uploaded.length || Object.values(daily.files).some(list => list.length);
+    if (!ed && pageSending()) { toast("The photo of the page is still being sent. Save again in a moment, or cancel it."); return; }
+    const pages = ed ? [] : pagesToSave();
+    const picked = pages.length || daily.uploaded.length || Object.values(daily.files).some(list => list.length);
     if (ed && !ed.recordId && !notes.trim()) { refuseForm("daily", { notes: "Enter the diary entry." }); return; }
     if (!notes.trim() && !picked && !recordEntries(v, [], ed, users).length) { toast("Write the diary entry, or add a document."); refuseForm("daily", { notes: "Write the diary entry, or add a document." }); return; }
     // Remembered before saving: the save redraws the page, which picks the job last used.
@@ -758,6 +769,7 @@ async function saveRecord() {
     const said = ed ? "" : await saidToSave(v);
     if (said) body.said = said;
     if (entries.length || ed) body.entries = entries;
+    if (pages.length) body.pages = pages;
     if (v.date) body.date = v.date;
     body.today = localDay(new Date());   // the record's day is the person's own date, not the server's UTC one
     const path = ed && ed.recordId ? `/api/jobs/${job}/record-update/${encodeURIComponent(ed.recordId)}`
@@ -776,8 +788,9 @@ async function saveRecord() {
       return;
     }
     if (r && r.ok) {
-      resetDaily(); clearForm("daily");   // saved: the form is empty for the next one, on the same job
-      const words = savedWords(notes.trim(), entries);
+      const gone = Number(r.data.pages_gone) || 0;
+      resetDaily(true); clearForm("daily");   // saved: the form is empty for the next one, on the same job
+      const words = [savedWords(notes.trim(), entries), pages.length > gone ? `the photo of the page` : ""].filter(Boolean).join(", ");
       const name = j ? j.name : "";
       const last = (state.daily_records || []).filter(x => x.job_id === job).slice(-1)[0];
       const blocked = notes.trim() && last && last.quantities_not_applied;
@@ -788,6 +801,7 @@ async function saveRecord() {
       // The record is kept even when its quantities couldn't be added (B5): say so plainly.
       const stayed = (r.data.not_added || []).length;
       if (blocked) toast(`Saved. The quantities were not added to the schedule of values: ${unesc(last.quantities_not_applied)}`);
+      else if (gone) toast(`Job record saved to ${unesc(name)}, without the photo of the page: it had waited longer than a day. Add it again with Edit.`);
       else if (stayed) toast(`Job record saved to ${unesc(name)}. ${stayed === 1 ? "One file" : `${stayed} files`} stayed on the job records as they were: someone else's, or filed already.`);
       else toast(`Job record saved to ${unesc(name)}.${added}`);
     }

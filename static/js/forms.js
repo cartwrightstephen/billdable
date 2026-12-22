@@ -12,7 +12,7 @@ export const formDraft = {};   // form key -> {field name: text as typed}
 export const formErrors = {};  // form key -> {field name: message, _form: a message for no one field}
 // form key -> {field name: {value, from, check, why, quiet}}: what a form was filled in from (New job
 // record's "Tell us about the day"). from is shown under the box, check highlights it until it is
-// changed; quiet marks a box filled along with another one in its row, which shows the words.
+// changed; page: from a photo of a page. quiet marks a box filled along with another one in its row, which shows the words.
 export const formMarks = {};
 
 export function markClass(form, name) {
@@ -24,7 +24,7 @@ export function markHtml(form, name, id) {
   const m = (formMarks[form] || {})[name];
   if (!m || (m.quiet && !m.check)) return "";
   const words = String(m.from || "");
-  const from = m.quiet ? "" : words ? `from: “${words.length > MARK_CHARS ? words.slice(0, MARK_CHARS) + "…" : words}”` : "from your words";
+  const from = m.quiet ? "" : words ? `from: “${words.length > MARK_CHARS ? words.slice(0, MARK_CHARS) + "…" : words}”` : m.page ? "from the page" : "from your words";
   return `<span class="from-words" id="${id}-from">${m.check ? `<strong class="from-look">Check</strong> ` : ""}${esc([from, m.check ? m.why : ""].filter(Boolean).join(" · "))}</span>`;
 }
 

@@ -257,6 +257,7 @@ async function startSession(user) {
         heldShare: Number(info.held_share) || 0,
         idleMinutes: Number(info.idle_minutes) || 60,
         codesByEmail: info.codes_by_email === true,
+        readsPhotos: info.reads_photos === true,
       });
     }
   } catch (_) { setAccount({ helperAdmin: false }); }
