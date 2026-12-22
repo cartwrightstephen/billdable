@@ -65,6 +65,7 @@ import payapp_pdf
 import qbo
 import qbo_csv
 import qbo_sync
+import field_import
 import qty_import
 import qr
 import payer_page
@@ -1350,6 +1351,10 @@ class Handler(BaseHTTPRequestHandler):
             except domain.GateError as exc:
                 self._json(409, _gate(exc))
                 return
+        elif route.handler == "_m_field_apply":
+            with company_lock(ctx.company_id):
+                before = load_company(ctx.company_id)
+            ctx.read_ahead = {"sheet": self._field_sheet(before, ctx), "users": auth.team(ctx.company_id)["users"]}
 
         def change(state: dict) -> None:
             fresh = handler(state, m, ctx)
@@ -2507,6 +2512,88 @@ class Handler(BaseHTTPRequestHandler):
         # The preview's basis is required: what is added is what the person saw.
         ctx.reply["quantity_import"] = qty_import.apply(state, _text(ctx.body, "job_id", limit=80), ctx.read_ahead["sheet"], ctx.actor,
                                                         source=_text(ctx.body, "name", limit=200), seen=_text(ctx.body, "basis", limit=80))
+
+    # Daily logs and time sheets from another field app (field_import.py): the file is uploaded and
+    # waits for the person who sent it; the preview changes nothing; import saves its job records.
+    # Whoever may save a job record may import them; undoing deletes them, so it takes Delete's permission.
+    def _p_field_file(self, m, user) -> None:
+        """The file, as the raw body with its name in X-Filename, as every upload."""
+        if not may_take(user, "daily-record", company_state(user["company_id"])):
+            self._json(403, {"error": NO_PERMISSION})
+            return
+        if self._upload_refused(user):   # the hourly upload limits, as every stored upload (H5)
+            return
+        filename = importer.safe_name(unquote(self.headers.get("X-Filename", "") or "export.csv"))
+        data = self._read_raw(field_import.MAX_FILE_BYTES)
+        user = self._session_user()   # still signed in now the upload is here?
+        if not user:
+            self._json(401, self._signed_out())
+            return
+        actor, company_id = user.get("name") or user.get("email") or "owner", user["company_id"]
+        try:
+            sheet = field_import.read(field_import.text_of(Path(filename).suffix.lower(), data))
+            meta = importer.store_bytes(company_id, filename, data, actor)
+        except domain.GateError as exc:
+            self._json(409, _gate(exc))
+            return
+        look: dict = {}
+        dropped: list = []
+
+        def add(state: dict) -> None:
+            if not may_take(user, "daily-record", state):
+                raise OwnerOnly()
+            entry, old = field_import.begin(state, meta, user["id"], actor)
+            dropped.extend(old)
+            look.update(field_import.first_look(state, entry, sheet))
+
+        status, payload = self._mutate(company_id, add, user, deliver=False)
+        importer.discard(company_id, dropped if status == 200 else [meta])
+        self._json(status, {"field_import": look} if status == 200 else payload)
+
+    def _field_sheet(self, state: dict, ctx: "Ctx") -> dict:
+        """The waiting file's rows, read again from the disk."""
+        entry = field_import.pending(state, _text(ctx.body, "id", limit=40), ctx.user["id"])
+        meta = next((f for f in state.get("files", []) if f["id"] == entry["file_id"]), None)
+        try:
+            data = importer.file_path(ctx.company_id, meta).read_bytes() if meta else b""
+        except OSError:
+            data = b""
+        if not data:
+            raise domain.GateError("That file is no longer on the server. Choose it again.")
+        return field_import.read(field_import.text_of(meta["ext"], data))
+
+    def _p_field_preview(self, m, ctx: "Ctx") -> None:
+        with company_lock(ctx.company_id):
+            state = load_company(ctx.company_id)
+        if not may_take(ctx.user, "daily-record", state):
+            self._json(403, {"error": NO_PERMISSION})
+            return
+        sheet = self._field_sheet(state, ctx)
+        entry = field_import.pending(state, _text(ctx.body, "id", limit=40), ctx.user["id"])
+        result = field_import.preview(state, entry, sheet, ctx.body, auth.team(ctx.company_id)["users"], domain.local_today(ctx.body.get("today")))
+        self._json(200, field_import.public(result))
+
+    def _m_field_apply(self, state: dict, m, ctx: "Ctx") -> None:
+        if not may_take(ctx.user, "daily-record", state):
+            raise OwnerOnly()
+        ctx.reply["field_import"] = field_import.apply(state, _text(ctx.body, "id", limit=40), ctx.read_ahead["sheet"], ctx.body,
+                                                       ctx.read_ahead["users"], ctx.user["id"], ctx.actor, domain.local_today(ctx.body.get("today")))
+
+    def _p_field_cancel(self, m, ctx: "Ctx") -> None:
+        dropped: list = []
+        status, payload = self._mutate(ctx.company_id, lambda st: dropped.extend(
+            field_import.cancel(st, _text(ctx.body, "id", limit=40), ctx.user["id"])), ctx.user, deliver=False)
+        if status == 200:
+            importer.discard(ctx.company_id, dropped)
+        self._json(status, {"ok": True} if status == 200 else payload)
+
+    def _m_field_undo(self, state: dict, m, ctx: "Ctx") -> None:
+        ctx.reply["field_import"] = field_import.undo(state, _text(ctx.body, "id", limit=40), ctx.actor)
+
+    def _g_field_imports(self, m, user) -> None:
+        with company_lock(user["company_id"]):
+            state = load_company(user["company_id"])
+        self._json(200, {"imports": field_import.history(state)})
 
     def _m_payments_apply(self, state: dict, m, ctx: "Ctx") -> None:
         picks = ctx.body.get("payments")
@@ -4058,6 +4145,12 @@ ROUTES = [
     Route("GET", r"/api/inbox", "_g_inbox_page", "user"),
     Route("GET", r"/api/payapps/sent", "_g_sent_payapps", "user"),
     Route("GET", r"/api/export/(jobs|payapps|payments|change-orders)\.csv", "_g_export_csv", "user"),
+    Route("GET", r"/api/import/field", "_g_field_imports", "user"),
+    Route("POST", r"/api/import/field/file", "_p_field_file", "user"),
+    Route("POST", r"/api/import/field/preview", "_p_field_preview", "body"),
+    Route("POST", r"/api/import/field/apply", "_m_field_apply", "mutate"),
+    Route("POST", r"/api/import/field/cancel", "_p_field_cancel", "body"),
+    Route("POST", r"/api/import/field/undo", "_m_field_undo", "mutate", perm="manage_jobs"),   # as Delete on a job record
 
     # == stream: tasks-daily ==
     Route("POST", r"/api/tasks/assign", "_p_task_assign", "body"),

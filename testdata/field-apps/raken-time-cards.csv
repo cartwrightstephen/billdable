@@ -1,0 +1,5 @@
+Last Name,First Name,EID,Day,Date,Project Name,Job #,Cost Code Division,Cost Code #,Cost Code Description,Classification,Shift,Pay Type,Hours,Start Time,End Time,Breaks,Meal Breaks,Total Break Time,WorkLog Name,Payroll Notes,Payroll Attachments,Equipment Name,Equipment ID,Equipment Cost Code Division,Equipment Cost Code #,Equipment Cost Code Description
+Reyes,Maria,101,Monday,11/30/2026,Oak Street Kitchen,2601,26,26-100,Rough-in wiring,Electrician,Day,Regular,8.00,7:00 AM,3:30 PM,0,1,30,Rough-in,Waited on the drywall crew until 9,,,,,,
+Reyes,Maria,101,Monday,11/30/2026,Oak Street Kitchen,2601,26,26-200,Panel and feeders,Electrician,Day,Overtime,1.50,3:30 PM,5:00 PM,0,0,0,Panel,,,,,,,
+Okafor,Ben,102,Monday,11/30/2026,Oak Street Kitchen,2601,26,26-100,Rough-in wiring,Helper,Day,Regular,8.00,7:00 AM,3:30 PM,0,1,30,Rough-in,,,,,,,
+Okafor,Ben,102,Tuesday,12/01/2026,Mill Creek Clubhouse,2602,26,26-100,Rough-in wiring,Helper,Day,Regular,7.75,7:00 AM,3:15 PM,0,1,30,Rough-in,,,,,,,

@@ -3215,7 +3215,8 @@ def light_snapshot(state: dict[str, Any], now: datetime | None = None, perms: li
     so the To Do rows and dates match their day (Nov 27: "No job record yesterday" went by UTC)."""
     day = date.fromisoformat(local_today(today, now)) if today else None
     since = ((now or datetime.now(timezone.utc)) - timedelta(days=RECENT_CLOSED_DAYS)).isoformat()
-    heavy = {"jobs", "audit", "email_log", "inbox", "gc_forms"}   # gc_forms: the client card asks for its own (gcforms.py)
+    # gc_forms: the client card asks for its own (gcforms.py); so does Import for what came from field apps (field_import.py).
+    heavy = {"jobs", "audit", "email_log", "inbox", "gc_forms", "field_imports", "field_import_maps"}
     out = {k: deepcopy(v) for k, v in state.items() if k not in heavy}
     full, jobs = [], []
     closed_count, closed_collected = 0, 0

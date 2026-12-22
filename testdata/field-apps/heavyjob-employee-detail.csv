@@ -1,0 +1,5 @@
+Employee Detail Report
+Employee Code & Name,Pay Class Code & Description,Date,Job Code & Description,Cost Code,Foreman Code & Name,Shift,Regular Hours,OT Hours,2nd OT Hours,All Hours
+"101 - Reyes, Maria",EL1 - Electrician,11/30/2026,2601 - Oak Street Kitchen,26-100,"9 - Stone, Al",1,8.00,1.50,0.00,9.50
+"102 - Okafor, Ben",EL2 - Helper,11/30/2026,2601 - Oak Street Kitchen,26-100,"9 - Stone, Al",1,8.00,0.00,0.00,8.00
+Total,,,,,,,16.00,1.50,0.00,17.50
