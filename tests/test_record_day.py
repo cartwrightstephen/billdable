@@ -50,7 +50,7 @@ class RecordDayTests(unittest.TestCase):
         rough = line(self.job, "1")
         rec = self.evening_record(period["to"])
         rec["quantities_added"] = [{"line_id": rough["id"], "qty_milli": 5000}]
-        view = domain.job_view(self.state, self.job)
+        view = domain.job_view(self.state, self.job, today=date(2026, 10, 15))   # the period above, whatever day the test runs
         self.assertEqual(view["pay_period"]["to"], period["to"])
         self.assertEqual(view["pay_period"]["after_milli"], {}, "recorded on the period's last day, where the crew is")
 
