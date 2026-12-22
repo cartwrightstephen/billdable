@@ -635,6 +635,7 @@ def delete_company_data(company_id: str) -> int:
                 path.unlink()
             except OSError:
                 pass
+    ocr.forget_company(company_id)   # its files waiting to be read (ocr.py), before the folder they are in
     shutil.rmtree(importer.UPLOADS / company_id, ignore_errors=True)
     importer.forget_company(company_id)
     helper.forget_company(company_id)
@@ -1639,8 +1640,14 @@ class Handler(BaseHTTPRequestHandler):
             state = load_company(company_id)
         company = state.get("company", {})
         # A scan has no text of its own: what the background reader stored for the same file, kept
-        # on one of this company's records, is used instead (ocr.py). Nothing is stored here.
-        stored_text = (lambda: ocr.text_for_bytes(company_id, state.get("files", []), hashlib.sha256(data).hexdigest())) if ocr.enabled() else None
+        # on one of this company's records, is used instead (ocr.py). Nothing is stored here. Only
+        # from a file this person may open: a contract, payroll or waiver's text takes "See payroll
+        # and sensitive documents" (H2), as the file itself does.
+        files = state.get("files", [])
+        if not has_perm(user, "sensitive_docs", state):
+            hidden = profiles.sensitive_file_ids(state)
+            files = [f for f in files if f.get("id") not in hidden]
+        stored_text = (lambda: ocr.text_for_bytes(company_id, files, hashlib.sha256(data).hexdigest())) if ocr.enabled() else None
         self._json(200, contract_import.read(name, data, company_name=company.get("name", ""), ocr_text=stored_text))
 
     def _g_log_page(self, m, user) -> None:
@@ -4856,11 +4863,13 @@ DRAIN_SECONDS = 20   # Render waits 30 seconds after SIGTERM before it stops the
 
 def stop_on_sigterm(server: "Server") -> None:
     """A deploy or restart sends SIGTERM (L4): stop taking new connections, let the requests already
-    running finish (Server.drain), then exit, rather than being cut off mid-save."""
+    running finish (Server.drain), then exit, rather than being cut off mid-save. The background
+    reader (ocr.py) is told at once: it kills the program it is running, and that file waits again."""
     import signal
 
     def stop(signum, frame) -> None:
         log_json("info", msg="SIGTERM: finishing the requests in progress, then stopping")
+        ocr.stop(timeout=0)   # the background reader kills the program it runs; that file waits for the next start
         threading.Thread(target=server.shutdown, name="shutdown", daemon=True).start()
 
     signal.signal(signal.SIGTERM, stop)
@@ -4926,7 +4935,9 @@ def main() -> None:
     server.serve_forever()
     left = server.drain(DRAIN_SECONDS)
     server.server_close()
-    log_json("info" if not left else "warn", msg="stopped", unfinished_requests=left)
+    reader_stopped = ocr.stop(timeout=5)
+    log_json("info" if not left and reader_stopped else "warn", msg="stopped", unfinished_requests=left,
+             **({} if reader_stopped else {"ocr": "the background reader was still running"}))
 
 
 if __name__ == "__main__":

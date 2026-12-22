@@ -122,8 +122,8 @@ No account and no keys: two programs on the server itself, `tesseract` and `pdft
 
 To check it after a deploy:
 
-1. Open `https://<site>/healthz`. `ocr` reads `ready`. `not installed` means the image was built without the two programs; `off` means `OCR_ENABLED` isn't `1`.
-2. Upload a scanned PDF to the Inbox. `ocr_queue` goes to 1 and back to 0.
+1. In the Render Shell, `python3 admin.py health`. `ocr` reads `ready` (the public `/healthz` says only `ok` and `env`). `not installed` means the image was built without the two programs; `off` means `OCR_ENABLED` isn't `1`.
+2. Upload a scanned PDF to the Inbox. `ocr_queue` in `python3 admin.py health` goes to 1 and back to 0.
 3. In the Shell, `python3 ocr.py status` lists what is waiting, and `uploads/<company>/ocr-queue.json` on the disk shows each file as `read`, or `unread` with the reason.
 4. Files uploaded before it was on are not read. `python3 ocr.py backfill --company <id>` queues a company's older scans and photos (`python3 admin.py companies` lists the ids).
 

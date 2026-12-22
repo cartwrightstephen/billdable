@@ -155,7 +155,7 @@ def make_backup(locks: dict[str, Any] | None = None, uploads: bool | None = None
             folder_of_uploads = data_dir / "uploads"
             if with_uploads and folder_of_uploads.exists():
                 for path in sorted(folder_of_uploads.rglob("*")):
-                    if path.is_file() and not path.name.startswith("."):
+                    if path.is_file() and not path.name.startswith(".") and path.name.partition(".bad-")[0] not in LEFT_OUT_OF_UPLOADS:
                         tar.add(path, arcname=str(path.relative_to(data_dir)), recursive=False)
             elif not with_uploads:
                 # Says so inside the archive, so the drill doesn't look for them (offsite_copy has them).
@@ -191,6 +191,11 @@ def _plain(path: Path, into: Path) -> tuple[Path, bool]:
 
 
 UPLOADS_LEFT_OUT = "uploads-left-out.txt"
+# What is kept among the uploads but not backed up: the OCR queue (ocr.QUEUE_NAME, and a copy of
+# it set aside as unreadable), work in progress rather than data. The files and the text read from
+# them (<file id>.ocr.json) are backed up; after a restore, `python3 ocr.py backfill --company ID`
+# queues again what hadn't been read.
+LEFT_OUT_OF_UPLOADS = {"ocr-queue.json"}
 
 
 @contextmanager

@@ -463,6 +463,92 @@ class OneCompanyAtATime(OcrCase):
         self.assertEqual([p.name for p in folder.iterdir()], ["keep.txt"])
 
 
+class StoppingAndDeleting(OcrCase):
+    """Dev's rules since the OCR branch: SIGTERM's drain (L4), company deletion, backups and the storage cap (H5)."""
+
+    def wait_for(self, meta, state):
+        for _ in range(200):
+            if self.entry(meta)["state"] == state:
+                return
+            time.sleep(0.05)
+        self.fail(f"never {state}")
+
+    def test_sigterm_kills_the_program_being_run_and_the_file_waits_again(self):
+        import signal
+        import server
+        self.stand.set("mode", "hang")   # tesseract never ends on its own (OCR_PAGE_SECONDS is 60)
+        self.addCleanup(ocr.stop)
+        ocr.start()
+        meta = self.queued()
+        self.wait_for(meta, "reading")
+        for _ in range(100):
+            if (self.stand.folder / "child.pid").exists():
+                break
+            time.sleep(0.05)
+        child = int((self.stand.folder / "child.pid").read_text())
+        srv = server.Server(("127.0.0.1", 0), server.Handler)
+        self.addCleanup(srv.server_close)
+        previous = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, previous)
+        with mock.patch.object(server, "log_json"):
+            server.stop_on_sigterm(srv)
+            started = time.monotonic()
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)   # what main() does after the drain:
+            self.assertTrue(ocr.stop(timeout=10))
+        self.assertLess(time.monotonic() - started, 5, "the program is killed, not waited for")
+        entry = self.entry(meta)
+        self.assertEqual((entry["state"], entry["attempts"]), ("waiting", 0), "a deploy doesn't count as a try")
+        self.assertFalse((self.root / "uploads" / "co-a" / f"{meta['id']}.ocr.json").exists(), "nothing half-read is kept")
+        for _ in range(40):   # the whole process group went: the child it started too
+            try:
+                os.kill(child, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("the program's child is still running")
+        # The next start reads it.
+        self.stand.set("mode", "")
+        self.assertEqual(ocr.run_waiting(), 1)
+        self.assertEqual(self.entry(meta)["state"], "read")
+
+    def test_deleting_a_company_removes_its_queue_first(self):
+        meta = self.queued()
+        self.assertIn("co-a", ocr._PENDING)
+        ocr.forget_company("co-a")
+        folder = self.root / "uploads" / "co-a"
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), [f"{meta['id']}.pdf"], "the queue and its lock file are gone; the server removes the folder")
+        self.assertNotIn("co-a", ocr._PENDING)
+        self.assertEqual((ocr.queue("co-a"), ocr.run_waiting()), ([], 0))
+        self.assertEqual(self.stand.calls("tesseract"), [])
+        ocr.forget_company("co-nobody")   # nothing there: no error
+        ocr.forget_company("../co-a")
+
+    def test_backups_keep_the_text_and_leave_the_queue_out(self):
+        import tarfile
+        import backup
+        meta, _ = self.read()
+        self.queued("another.pdf")
+        queue = self.root / "uploads" / "co-a" / ocr.QUEUE_NAME
+        (queue.parent / f"{ocr.QUEUE_NAME}.bad-1").write_text("{}")
+        made = backup.make_backup(uploads=True, into=self.root / "out")
+        with tarfile.open(made) as tar:
+            names = {Path(n).name for n in tar.getnames()}
+        self.assertTrue({f"{meta['id']}.pdf", f"{meta['id']}.ocr.json"} <= names, names)
+        self.assertFalse({ocr.QUEUE_NAME, f"{ocr.QUEUE_NAME}.bad-1", ocr.LOCK_NAME} & names, names)
+        self.assertEqual(backup.LEFT_OUT_OF_UPLOADS, {ocr.QUEUE_NAME})
+
+    def test_the_storage_cap_counts_the_companys_files_not_ocrs_own(self):
+        meta = self.store()
+        before = importer.storage_used_bytes("co-a")
+        self.assertEqual(before, meta["size"])
+        self.stand.say("words " * 5000)
+        ocr.enqueue("co-a", meta)
+        ocr.run_waiting()
+        self.assertTrue(ocr.text_for("co-a", meta["id"]))
+        self.assertEqual(importer.storage_used_bytes("co-a"), before)
+
+
 class TheReadersUseIt(unittest.TestCase):
     """doc_check, contract_import and the Inbox's kind guess take stored text only when their own reading finds none."""
 

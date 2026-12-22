@@ -36,7 +36,7 @@ services:
       - key: DURACASH_DATA_PERSISTENT
         sync: false
       # Reading scans and photos on the server (ocr.py). Off until someone sets it to 1 in the
-      # Render dashboard, after it has been watched on staging; /healthz says off, not installed or ready.
+      # Render dashboard, after it has been watched on staging; `python3 admin.py health` says off, not installed or ready.
       - key: OCR_ENABLED
         sync: false
       # Off-site backups and crash alerts (security review H1): production refuses to start without

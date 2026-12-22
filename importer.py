@@ -180,11 +180,15 @@ def storage_cap_bytes(state: dict[str, Any] | None) -> int:
 
 
 def storage_used_bytes(company_id: str) -> int:
-    """What the company's files take on disk now (its uploads folder)."""
+    """What the company's files take on disk now (its uploads folder). What the server keeps there
+    of its own, the OCR queue and the text read from scans (ocr.py), is not the company's to count."""
     total = 0
     try:
         with os.scandir(UPLOADS / company_id) as it:
             for entry in it:
+                if entry.name.endswith(".ocr.json") or entry.name.startswith(".ocr-") or entry.name == "ocr-queue.json" \
+                        or entry.name.startswith("ocr-queue.json."):
+                    continue
                 try:
                     if entry.is_file(follow_symlinks=False):
                         total += entry.stat(follow_symlinks=False).st_size

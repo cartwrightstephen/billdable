@@ -78,6 +78,10 @@ _WAKE = threading.Event()
 _STOP = threading.Event()
 _PENDING: set[str] = set()        # companies with a file waiting
 _THREAD: threading.Thread | None = None
+
+
+class Stopped(Exception):
+    """The server is stopping (SIGTERM, stop()): the program running was killed and the file waits again."""
 _NOW: tuple[str, str] | None = None   # the file being read
 _AFTER: Callable[[str, str], None] | None = None
 
@@ -124,7 +128,7 @@ def available() -> bool:
 
 
 def status() -> str:
-    """off, not installed, or ready (for /healthz)."""
+    """off, not installed, or ready (admin.py health, server.health_details)."""
     return "off" if not enabled() else "ready" if available() else "not installed"
 
 
@@ -304,6 +308,24 @@ def enqueue(company_id: str, meta: dict[str, Any]) -> bool:
         return False
 
 
+def forget_company(company_id: str) -> None:
+    """A company is being deleted (server.delete_company_data): its queue goes, so nothing more of
+    it is read, before its uploads folder (and the text read beside each file) is removed. A file
+    being read meanwhile finds its upload gone and keeps nothing (_left_behind). Never raises."""
+    if not _COMPANY.fullmatch(str(company_id)):
+        return
+    try:
+        with _locked(company_id) as path:
+            for gone in (path, path.with_name(LOCK_NAME)):
+                try:
+                    gone.unlink()
+                except OSError:
+                    pass
+            _PENDING.discard(company_id)   # under _FILES: _locked holds it
+    except Exception:
+        _log("error", msg="OCR queue not removed", company=str(company_id)[:80], error=traceback.format_exc(limit=3)[-600:])
+
+
 def queue(company_id: str) -> list[dict[str, Any]]:
     """A company's queue as it is on the disk: every entry, finished ones too."""
     with _locked(company_id) as path:
@@ -432,6 +454,9 @@ def _run(args: list[str], cfg: dict[str, Any], tmp: Path, limit: int, notes: boo
     OCR_PAGE_SECONDS: its whole process group. notes: what is read is only what the program says
     about its work (pdftoppm, whose page goes to a file; its warnings can be many), stderr
     included: the first `limit` bytes are kept and the rest dropped, without stopping it."""
+    halt = cfg.get("stop")   # the worker's stop signal (run_waiting); a program is killed as soon as it is set
+    if halt is not None and halt.is_set():
+        raise Stopped()
     seconds = cfg["page_seconds"]
     launcher = [sys.executable, "-I", "-S", "-c", _LIMITED, str(cfg["memory_mb"] * 1024 * 1024), str(seconds + 5),
                 str(cfg["max_pixels"] * 4 + 1024 * 1024)]
@@ -451,6 +476,9 @@ def _run(args: list[str], cfg: dict[str, Any], tmp: Path, limit: int, notes: boo
             left = deadline - time.monotonic()
             if left <= 0:
                 why = "timeout"
+                break
+            if halt is not None and halt.is_set():
+                why = "stopped"
                 break
             if not waiter.select(min(left, 1.0)):
                 continue
@@ -476,6 +504,8 @@ def _run(args: list[str], cfg: dict[str, Any], tmp: Path, limit: int, notes: boo
                 proc.kill()
         proc.stdout.close()
         proc.wait()
+    if why == "stopped":
+        raise Stopped()
     return proc.returncode, bytes(out[:limit]), why
 
 
@@ -743,15 +773,30 @@ def _left_behind(sidecar: Path) -> None:
             pass
 
 
-def _read(job: dict[str, Any]) -> None:
+def _again(company_id: str, file_id: str) -> None:
+    """The server stopped mid-read (Stopped): the file waits again, and the try doesn't count
+    towards MAX_ATTEMPTS, as a deploy is not the file's doing."""
+    with _locked(company_id) as path:
+        if not path.is_file():
+            return
+        jobs = _load(path)
+        for job in jobs:
+            if job["file_id"] == file_id and job["state"] == "reading":
+                job.update(state="waiting", attempts=max(0, int(job.get("attempts") or 0) - 1))
+                job.pop("started_at", None)
+        _save(path, jobs)
+
+
+def _read(job: dict[str, Any], stop: threading.Event | None = None) -> None:
     """Read one queued file and keep what came of it: the text beside the upload, then whoever
-    listens (after_read), then the queue's entry. Never raises."""
+    listens (after_read), then the queue's entry. stop: the worker's stop signal; once set, the
+    program running is killed and the file waits again (_again). Never raises."""
     global _NOW
     company_id, file_id, ext = str(job.get("company_id") or ""), job["file_id"], job["ext"]
     started = time.monotonic()
     result = {"state": "unread", "reason": "Couldn't be read.", "pages": 0, "pages_read": 0, "text": ""}
     try:
-        cfg = settings()
+        cfg = {**settings(), "stop": stop}
         path = _stored(company_id, file_id, ext)
         if path.is_file():
             with tempfile.TemporaryDirectory(prefix="duracash-ocr-") as tmp:
@@ -775,6 +820,12 @@ def _read(job: dict[str, Any]) -> None:
         _finish(company_id, file_id, result, seconds)
         _log("info", msg="OCR", company=company_id, file=file_id, state=result["state"], pages=result["pages"], pages_read=result["pages_read"],
              chars=len(result["text"]), seconds=seconds)
+    except Stopped:
+        _log("info", msg="OCR stopped with the server; the file waits again", company=company_id, file=file_id)
+        try:
+            _again(company_id, file_id)
+        except Exception:
+            pass
     except Exception:
         _log("error", msg="OCR failed", company=company_id[:80], file=str(file_id)[:80], error=traceback.format_exc(limit=4)[-800:])
         try:
@@ -785,16 +836,16 @@ def _read(job: dict[str, Any]) -> None:
         _NOW = None
 
 
-def run_waiting() -> int:
+def run_waiting(stop: threading.Event | None = None) -> int:
     """Read every file that is waiting, the one that waited longest first, one at a time, in the
-    calling thread; returns how many. The worker's loop, and what the tests call."""
+    calling thread; returns how many. The worker's loop (with its stop signal), and what the tests call."""
     done = 0
-    while status() == "ready":
+    while status() == "ready" and not (stop is not None and stop.is_set()):
         with _ONE:
             job = _take()
             if job is None:
                 break
-            _read(job)
+            _read(job, stop)
         done += 1
     return done
 
@@ -803,7 +854,7 @@ def _loop() -> None:
     while not _STOP.is_set():
         try:
             _rescan()
-            run_waiting()
+            run_waiting(_STOP)
         except Exception:
             _log("error", msg="OCR worker", error=traceback.format_exc(limit=4)[-800:])
         _WAKE.wait(POLL_SECONDS)
@@ -822,14 +873,21 @@ def start() -> threading.Thread | None:
     return _THREAD
 
 
-def stop() -> None:
-    """End the worker thread once the file in hand is done (the tests; the server's goes with the process)."""
+def stop(timeout: float = 30) -> bool:
+    """End the worker thread: a program it is running is killed and that file waits again, for the
+    next start (the server on SIGTERM, server.stop_on_sigterm; the tests). Waits up to `timeout`
+    seconds for it (0: only tells it to stop). Returns whether it has ended."""
     global _THREAD
-    thread, _THREAD = _THREAD, None
     _STOP.set()
     _WAKE.set()
-    if thread is not None and thread is not threading.current_thread():
-        thread.join(timeout=30)
+    thread = _THREAD
+    if thread is not None and thread is not threading.current_thread() and timeout > 0:
+        thread.join(timeout=timeout)
+    if thread is None or not thread.is_alive():
+        if _THREAD is thread:
+            _THREAD = None
+        return True
+    return False
 
 
 # ---------- the command ----------

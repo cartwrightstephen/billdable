@@ -294,6 +294,14 @@ class AScannedContract(WithOcr):
         got = self.read_contract(self.ann)
         self.assertEqual((got["ok"], got["fields"]["contract_cents"], got["fields"]["retainage_pct"]), (True, 12_500_000, 10))
         self.assertEqual(self.read_contract(self.ann, SCAN + b"\n")["ok"], False, "another file's bytes are another file")
+        # A contract's text takes "See payroll and sensitive documents", as the file does (H2): a
+        # member without it gets the form as a scan gives it, nothing read from the stored copy.
+        self.assertEqual(self.read_contract(self.bob), {"ok": False, "error": contract_import.NO_TEXT})
+        with server.company_lock(self.company):
+            state = server.load_company(self.company)
+            state["company"]["profiles"] = [dict(p, perms=[*p["perms"], "sensitive_docs"]) if p["id"] == "member" else p for p in profiles.profiles(state)]
+            server.save_company(self.company, state)
+        self.assertTrue(self.read_contract(self.bob)["ok"], "with it, the same as the owner")
 
         # Another company sending the very same bytes gets nothing of this company's text.
         res, _ = self.request("POST", "/api/auth/signup", {"accept_terms": True, "email": f"eve{self.n}@example.com", "password": PASSWORD, "name": "Eve Other", "company_name": "Other Co"})
