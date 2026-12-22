@@ -730,6 +730,27 @@ span.due-item { cursor: default; }
 .file-pick:focus-within { outline: 2px solid var(--copper); outline-offset: 2px; }
 .saved-result { background: var(--green-soft); border-radius: 8px; padding: 10px 12px; margin: 0 0 12px; }
 .job-records .top { align-items: center; }
+/* Tell us about the day (New job record): the box, and where each filled-in box came from. */
+.day-words { border: 1px solid var(--copper-line); border-radius: 10px; background: var(--copper-soft); padding: 14px; margin: 0 0 16px; }
+.day-words h2 { margin: 0 0 4px; font-size: 18px; }
+.day-words > .sub { margin: 0 0 8px; color: var(--ink); }
+.day-words textarea { width: 100%; box-sizing: border-box; min-height: 150px; font: inherit; font-size: 17px; line-height: 1.45; padding: 12px; border: 1px solid var(--field); border-radius: 8px; color: var(--ink); background: var(--field-bg); resize: vertical; }
+.day-words .form-inline { margin-top: 8px; align-items: center; flex-wrap: wrap; }
+.day-words .form-inline .sub { margin: 0; }
+.words-result:empty { display: none; }
+.words-result { margin: 10px 0 0; font-weight: 600; }
+.words-ask { border: 1px solid var(--amber-line); background: var(--amber-soft); border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
+.words-ask p { margin: 0 0 8px; }
+.words-ask .form-inline { flex-wrap: wrap; gap: 8px; margin: 0; }
+.words-ask .btn { min-height: 44px; }
+.from-words { display: block; font-size: 12.5px; color: var(--muted); margin-top: 3px; overflow-wrap: anywhere; }
+.words-ask .from-words { display: inline; }
+#view .sov-table td.has-from { flex-wrap: wrap; }
+.sov-table td.has-from .from-words { flex: 1 0 100%; }
+.from-look { color: var(--amber); }
+.from-check input, .from-check select, .from-check textarea { background: var(--amber-soft); border-color: var(--amber); }
+.said { margin-top: 4px; }
+.said blockquote { margin: 4px 0; padding: 4px 10px; border-left: 3px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
 .daily-rec-meta { font-size: 13px; color: var(--muted); }
 .daily-rec-meta div { margin-top: 2px; }
 .sov-daily { font-size: 12px; color: var(--muted); }

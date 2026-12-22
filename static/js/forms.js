@@ -10,6 +10,23 @@ import { validate, tidy, zipStateQuestion } from "./validate.js";
 
 export const formDraft = {};   // form key -> {field name: text as typed}
 export const formErrors = {};  // form key -> {field name: message, _form: a message for no one field}
+// form key -> {field name: {value, from, check, why, quiet}}: what a form was filled in from (New job
+// record's "Tell us about the day"). from is shown under the box, check highlights it until it is
+// changed; quiet marks a box filled along with another one in its row, which shows the words.
+export const formMarks = {};
+
+export function markClass(form, name) {
+  const m = (formMarks[form] || {})[name];
+  return m && m.check ? " from-check" : "";
+}
+const MARK_CHARS = 100;
+export function markHtml(form, name, id) {
+  const m = (formMarks[form] || {})[name];
+  if (!m || (m.quiet && !m.check)) return "";
+  const words = String(m.from || "");
+  const from = m.quiet ? "" : words ? `from: “${words.length > MARK_CHARS ? words.slice(0, MARK_CHARS) + "…" : words}”` : "from your words";
+  return `<span class="from-words" id="${id}-from">${m.check ? `<strong class="from-look">Check</strong> ` : ""}${esc([from, m.check ? m.why : ""].filter(Boolean).join(" · "))}</span>`;
+}
 
 // What to show in a field: what was typed, else the saved value. Raw text, not escaped.
 export function draftValue(key, name, fallback = "") {
@@ -21,6 +38,7 @@ export function draftValue(key, name, fallback = "") {
 export function clearForm(key) {
   delete formDraft[key];
   delete formErrors[key];
+  delete formMarks[key];
 }
 
 // One labelled field. label, help, placeholder, value and option texts are raw text and
@@ -36,7 +54,9 @@ export function field({ form, name, id, label, type = "text", required = false, 
   oneAsText = false, buttons = false, suffix = "" }) {
   const err = (formErrors[form] || {})[name] || "";
   const current = type === "password" ? "" : String(draftValue(form, name, value ?? ""));
-  const describedBy = [help ? `${id}-help` : "", `${id}-err`].filter(Boolean).join(" ");
+  const mark = markHtml(form, name, id);
+  const checked = markClass(form, name);
+  const describedBy = [help ? `${id}-help` : "", mark ? `${id}-from` : "", `${id}-err`].filter(Boolean).join(" ");
   const common = `id="${id}" name="${esc(name)}" data-field="${esc(name)}"${required ? " required" : ""}${err ? ' aria-invalid="true"' : ""} aria-describedby="${describedBy}"${placeholder ? ` placeholder="${esc(placeholder)}"` : ""}${autocomplete ? ` autocomplete="${autocomplete}"` : ""}${inputmode ? ` inputmode="${inputmode}"` : ""}${rule ? ` data-rule="${esc(rule)}"` : ""}${attrs ? " " + attrs : ""}`;
   const tail = `${help ? `<span class="sub field-help" id="${id}-help">${esc(help)}</span>` : ""}<span class="field-error" id="${id}-err">${esc(err)}</span></div>`;
   if (options && ((oneAsText && options.length === 1) || buttons)) {
@@ -52,7 +72,7 @@ export function field({ form, name, id, label, type = "text", required = false, 
   else control = `<input ${common} type="${type}" value="${esc(current)}">`;
   // A unit after the box, such as the % on retainage (Stephen, 10 Nov).
   if (suffix && !options && !multiline) control = `<span class="with-suffix">${control}<span class="suffix" aria-hidden="true">${esc(suffix)}</span></span>`;
-  return `<div class="field${wide ? " span-2" : ""}"><label for="${id}"${helpKey ? ` data-help="${esc(helpKey)}"` : ""}>${esc(label)}${required ? ' <span class="req">*</span>' : ""}</label>${control}${help ? `<span class="sub field-help" id="${id}-help">${esc(help)}</span>` : ""}<span class="field-error" id="${id}-err">${esc(err)}</span></div>`;
+  return `<div class="field${wide ? " span-2" : ""}${checked}"><label for="${id}"${helpKey ? ` data-help="${esc(helpKey)}"` : ""}>${esc(label)}${required ? ' <span class="req">*</span>' : ""}</label>${control}${help ? `<span class="sub field-help" id="${id}-help">${esc(help)}</span>` : ""}${mark}<span class="field-error" id="${id}-err">${esc(err)}</span></div>`;
 }
 
 // Dollars: a text box (so "$48,500" and "48,500.00" both work), shown as "$48,500.00" once
@@ -135,6 +155,13 @@ export function watchForms(root = document) {
     const key = form.dataset.formKey;
     // A password is never kept: a re-render shows its box empty.
     if (el.type !== "password" && el.type !== "checkbox") (formDraft[key] ||= {})[el.dataset.field] = el.value;
+    // A box filled in from someone's words, now changed by hand: it has been looked at.
+    const mark = (formMarks[key] || {})[el.dataset.field];
+    if (mark && mark.check) {
+      mark.check = false;
+      el.closest(".from-check")?.classList.remove("from-check");
+      document.querySelector(`#${el.id}-from .from-look`)?.remove();
+    }
     const errs = formErrors[key];
     if (errs && errs[el.dataset.field]) {
       delete errs[el.dataset.field];

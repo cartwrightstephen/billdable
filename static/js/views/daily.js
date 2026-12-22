@@ -9,11 +9,12 @@ import { defaultJobId, RECORD_KINDS } from "../jobs.js";
 import { fmtQty } from "../sov.js";
 import { pathFor } from "../routes.js";
 import { localDay } from "../tasks.js";
-import { recordFiles } from "./job-record.js";
+import { recordFiles, saidHtml } from "./job-record.js";
 import { teamUsers } from "./jobs.js";
 import { readJson, setNetBanner } from "../net.js";
-import { draftValue, clearForm, field, moneyField, formValues, formErrors, formDraft, refuseForm } from "../forms.js";
+import { draftValue, clearForm, markClass, markHtml, formMarks, field, moneyField, formValues, formErrors, formDraft, refuseForm } from "../forms.js";
 import { termText } from "../terms.js";
+import { blankWords, dayWordsHtml, fillIn, pickLine, saidToSave, wordsPicksHtml, answerJob } from "../daywords.js";
 import { state, onSessionEnd, currentView, teamData } from "../state.js";
 import { post, toast, render, emptyState, nav, setState } from "../app-core.js";
 import { focusAfterDraw, askConfirm } from "../dom.js";
@@ -65,7 +66,7 @@ export const RECORD_SECTIONS = [
 // open: the document sections whose chip was tapped; photosDone: photo rows the person said Done to.
 // editing: Edit on a saved job record (Nov 26) — {jobId, dailyId, day, recordIds: {"delivery_0": record
 // id}, files: {"delivery_0": [names]}}; the same form, saved to that record.
-export const daily = { checked: new Set(), rows: { co: 1, crew: 1 }, files: {}, uploaded: [], saved: null, open: new Set(), photosDone: new Set(), editing: null };
+export const daily = { checked: new Set(), rows: { co: 1, crew: 1 }, files: {}, uploaded: [], saved: null, open: new Set(), photosDone: new Set(), editing: null, words: blankWords() };
 function resetDaily() {
   daily.checked = new Set();
   daily.open = new Set();
@@ -75,6 +76,7 @@ function resetDaily() {
   daily.uploaded = [];
   daily.saved = null;
   daily.editing = null;
+  daily.words = blankWords();
 }
 onSessionEnd(resetDaily);
 
@@ -225,13 +227,13 @@ function sectionHtml(key, j) {
     const allLump = lines.length > 0 && lines.every(lumpSum);
     const anyLump = lines.some(lumpSum);
     return `<div class="daily-section"><h3>${allLump ? "Work done to date" : anyLump ? "Work done" : "Quantities put in place today"}</h3>
-      <p class="sub">${quantitiesNote(lines)}</p>
+      <p class="sub">${quantitiesNote(lines)}</p>${wordsPicksHtml()}
       ${lines.length ? `<div class="table-wrap sov-wrap"><table class="sov-table">
         <tr><th>Item</th><th>Description</th><th>Done so far</th><th>${allLump ? "% done to date" : anyLump ? "Today, or % done to date" : "Today"}</th></tr>
         ${lines.map(l => `<tr><td>${l.item}</td><td class="sov-desc-cell">${l.description}</td>
           <td class="num">${lumpSum(l) ? `${+(l.done_milli / 10).toFixed(1)}%` : `${fmtQty(l.done_milli)} of ${fmtQty(l.qty_milli)} ${l.unit}`}</td>
-          <td data-label="${lumpSum(l) ? "% done to date" : `Today (${l.unit})`}">${lumpSum(l) ? `<span class="with-suffix inline">` : ""}<input class="sov-in sov-num" id="daily-qty-${l.id}" data-field="qty_${l.id}" value="${typed(`qty_${l.id}`)}" inputmode="decimal"
-            aria-label="${l.description}: ${lumpSum(l) ? "% done to date" : `${l.unit} put in place today`}">${lumpSum(l) ? `<span class="suffix" aria-hidden="true">%</span></span>` : " " + l.unit}${errSpan(`daily-qty-${l.id}`, `qty_${l.id}`)}</td></tr>`).join("")}
+          <td class="${(formMarks.daily || {})[`qty_${l.id}`] ? "has-from" : ""}${markClass("daily", `qty_${l.id}`)}" data-label="${lumpSum(l) ? "% done to date" : `Today (${l.unit})`}">${lumpSum(l) ? `<span class="with-suffix inline">` : ""}<input class="sov-in sov-num" id="daily-qty-${l.id}" data-field="qty_${l.id}" value="${typed(`qty_${l.id}`)}" inputmode="decimal"
+            aria-label="${l.description}: ${lumpSum(l) ? "% done to date" : `${l.unit} put in place today`}">${lumpSum(l) ? `<span class="suffix" aria-hidden="true">%</span></span>` : " " + l.unit}${markHtml("daily", `qty_${l.id}`, `daily-qty-${l.id}`)}${errSpan(`daily-qty-${l.id}`, `qty_${l.id}`)}</td></tr>`).join("")}
       </table></div>` : `<p class="sub">Every line is done.</p>`}
     </div>`;
   }
@@ -283,6 +285,7 @@ export function recordMeta(r, rj) {
   const links = attached.map(recordFiles).filter(Boolean).join(" · ");
   if (links) out.push(`Files: ${links}`);
   else if ((r.attachments || []).length) out.push(`${r.attachments.length} file${r.attachments.length === 1 ? "" : "s"} attached`);
+  if (r.said) out.push(saidHtml(r));
   return out.length ? `<div class="daily-rec-meta">${out.map(x => `<div>${x}</div>`).join("")}</div>` : "";
 }
 
@@ -292,6 +295,7 @@ export const views = {
     const openJobs = state.jobs.filter(j => !j.closed);
     // Left for another page and back (which clears forms): the edit is over.
     if (daily.editing && !formDraft.daily) resetDaily();
+    if (!formMarks.daily && !formDraft.daily) daily.words = blankWords();
     const ed = daily.editing && openJobs.some(x => x.id === daily.editing.jobId) ? daily.editing : null;
     const pick = ed ? ed.jobId : defaultJobId(openJobs, esc(lastDailyJob()));
     const j = openJobs.find(x => x.id === pick);
@@ -306,10 +310,12 @@ export const views = {
       ${daily.saved ? `<p class="saved-result" role="status">Saved to <a href="${pathFor("job", daily.saved.jobId)}" data-action="open-job" data-id="${daily.saved.jobId}">${daily.saved.jobName}</a>: ${esc(daily.saved.words)}.${esc(daily.saved.added || "")}</p>` : ""}
       ${ed ? `<p class="sub">Changing the job record of ${fmtDate(ed.day)} on ${j ? j.name : "this job"}. Remove takes a row off; what has a file stays on the job records.</p>` : ""}
       <div class="card" data-form-key="daily">
+        ${openJobs.length && !ed ? dayWordsHtml() : ""}
+        ${ed && dailySaid(ed) ? saidHtml(dailySaid(ed)) : ""}
         ${openJobs.length ? `<div class="form-grid">
           <div><label for="daily-job">Job</label><select id="daily-job"${ed ? " disabled" : ""}><option value="">Pick a job…</option>${openJobs.map(o => `<option value="${o.id}"${o.id === pick ? " selected" : ""}>${o.name}</option>`).join("")}</select></div>
           ${field({ form: "daily", name: "date", id: "daily-date", label: "Date", type: "date", value: ed ? ed.day : localDay(new Date()), attrs: `max="${localDay(new Date())}"` })}
-          <div class="span-2"><label for="daily-notes">Diary</label><textarea id="daily-notes" data-field="notes" rows="3" placeholder="Framing done on the east wall, inspector booked for Thursday">${esc(draftValue("daily", "notes"))}</textarea><span class="field-error" id="daily-notes-err">${errorOf("notes")}</span></div>
+          <div class="span-2${markClass("daily", "notes")}"><label for="daily-notes">Diary</label><textarea id="daily-notes" data-field="notes" rows="3" placeholder="Framing done on the east wall, inspector booked for Thursday">${esc(draftValue("daily", "notes"))}</textarea>${markHtml("daily", "notes", "daily-notes")}<span class="field-error" id="daily-notes-err">${errorOf("notes")}</span></div>
           ${field({ form: "daily", name: "weather", id: "daily-weather", label: "Weather", options: [["", "Not noted"], ...WEATHER.map(w => [w, w])] })}
           ${field({ form: "daily", name: "weather_note", id: "daily-weather-note", label: "Weather note (optional)", placeholder: "Rain until 10" })}
           ${field({ form: "daily", name: "materials", id: "daily-materials", label: "Materials used or installed", multiline: true, wide: true })}
@@ -333,6 +339,12 @@ export const views = {
     `;
   },
 };
+
+// What was said when the record being changed was made: shown on Edit, never changed there.
+function dailySaid(ed) {
+  const r = (state.daily_records || []).find(x => unesc(x.id) === ed.dailyId);
+  return r && r.said ? r : null;
+}
 
 // Edit on a record that isn't a diary entry (Nov 27 audit): its own section of the New job record
 // form, filled in, and the date. Save changes goes to record-update; Remove on the row, then Save,
@@ -467,6 +479,8 @@ if (typeof document !== "undefined" && document.addEventListener) document.addEv
     // Files already up are on the job they went to; they can't come along to another.
     if (daily.uploaded.length) { daily.uploaded = []; toast("The files already uploaded stay on the job they went to."); }
     rememberDailyJob(el.value);
+    if (daily.words.said.length) toast("Press Fill in the record again to read your words for this job.");
+    daily.words.picks = []; daily.words.ask = null;
     render();
   }
 });
@@ -485,6 +499,7 @@ if (typeof document !== "undefined" && document.addEventListener) document.addEv
 // Take row n off a section before saving (Nov 26): what was typed below it moves up a row.
 export function dropRow(kind, n) {
   const d = formDraft.daily || {};
+  const marks = formMarks.daily || {};
   const s = RECORD_SECTIONS.find(x => x.key === kind);
   const bases = kind === "crew" ? ["ts_pick_", "ts_name_", "ts_hours_"] : kind === "co" ? ["co_", "co_hours_", "co_desc_"] : s ? s.fields.map(f => `${kind}_${f.name}_`) : [];
   const count = daily.rows[kind] || 1;
@@ -492,6 +507,8 @@ export function dropRow(kind, n) {
     for (const base of bases) {
       if (m + 1 < count && d[`${base}${m + 1}`] !== undefined) d[`${base}${m}`] = d[`${base}${m + 1}`];
       else delete d[`${base}${m}`];
+      if (m + 1 < count && marks[`${base}${m + 1}`]) marks[`${base}${m}`] = marks[`${base}${m + 1}`];
+      else delete marks[`${base}${m}`];
     }
     const here = `${kind}_${m}`, next = `${kind}_${m + 1}`;
     if (m + 1 < count) {
@@ -697,6 +714,10 @@ export const actions = {
     const n = (daily.rows[key] || 1) - 1;
     focusAfterDraw(() => document.querySelector(`[data-record-section="${key}"] .record-row:nth-of-type(${n + 1}) :is(input, select, textarea)`));
   },
+  // Tell us about the day: the words fill in the form below, and nothing is saved (daywords.js).
+  "daily-words-fill": () => fillIn(),
+  "daily-words-job": (el, id) => answerJob(id),
+  "daily-words-line": (el) => pickLine(+el.dataset.n, el.dataset.line || ""),
   "daily-photos-done": (el) => { daily.photosDone.add(el.dataset.kind); render(); },
   "daily-photos-more": (el) => { daily.photosDone.delete(el.dataset.kind); render(); },
   "daily-more": (el) => { daily.rows[el.dataset.kind] = Math.min(el.dataset.kind === "crew" ? 50 : 10, (daily.rows[el.dataset.kind] || 1) + 1); render(); },
@@ -722,6 +743,7 @@ async function saveRecord() {
     if (!job) { toast("Pick a job."); document.querySelector("#daily-job")?.focus(); return; }
     const v = { ...formValues("daily"), notes };
     const users = teamUsers();
+    if (!ed && await saidToSave(v, "stop")) return;
     const picked = daily.uploaded.length || Object.values(daily.files).some(list => list.length);
     if (ed && !ed.recordId && !notes.trim()) { refuseForm("daily", { notes: "Enter the diary entry." }); return; }
     if (!notes.trim() && !picked && !recordEntries(v, [], ed, users).length) { toast("Write the diary entry, or add a document."); refuseForm("daily", { notes: "Write the diary entry, or add a document." }); return; }
@@ -730,7 +752,11 @@ async function saveRecord() {
     if (!(await uploadDailyFiles(job, v))) { render(); return; }
     const j = state.jobs.find(x => x.id === job);
     const body = dailyBody(v, j, daily.checked);
-    const entries = recordEntries(v, daily.uploaded, ed, users);
+    // "Took photos of…" with no photo added isn't a progress photo; the Diary has the words.
+    const entries = recordEntries(v, daily.uploaded, ed, users).filter(e => !(e.section === "photos" && !(e.attachments || []).length && !e.record_id
+      && ((formMarks.daily || {})[`photos_note_${e.row}`] || {}).value === e.note));
+    const said = ed ? "" : await saidToSave(v);
+    if (said) body.said = said;
     if (entries.length || ed) body.entries = entries;
     if (v.date) body.date = v.date;
     body.today = localDay(new Date());   // the record's day is the person's own date, not the server's UTC one

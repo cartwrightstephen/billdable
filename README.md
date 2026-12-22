@@ -115,6 +115,8 @@ Everything comes into the Inbox, gets a suggested job (job code, address, job na
 
 What happened on site goes on **New job record** (Jobs): the Diary, crew, weather and materials; tick boxes for Quantities, Change order work and New punchlist items; and sections for Delivery tickets, Progress photos, Time sheets, Invoices, Inspections and Other documents and notes. Each file makes one job record of its kind, and the diary one labelled "Diary entry <date>" (`domain/daily.py`).
 
+**Tell us about the day**, at the top of New job record, fills the form in from what someone says (their keyboard's microphone types it) or writes: "Stephen 8 hours, rained until 10, set two toilets, tile is about 60 percent done". The rules in `domain/record_words.py` read it on this server: no recording, no outside service, no model. Each box shows the words it came from, what needs a look is marked Check, and nothing is saved until Save job record. The words stay with the record as **What was said**.
+
 ### Scans and photos (OCR)
 
 Off unless `OCR_ENABLED=1` and `tesseract` and `pdftoppm` (poppler-utils) are installed. It is a backend only: no screen, button or message is new.
@@ -259,6 +261,7 @@ Tests write to a temporary directory, never to `data/`. GitHub Actions (`.github
 ## Project layout
 
 - `domain/`: money rules, supporting document gates, status labels, client settings, the Dashboard's rows and the daily email's, email log (`domain/__init__.py`), and the audit chain (`domain/trail.py`); every name imports from `domain`
+- `domain/record_words.py`: reads the day in someone's own words into a draft of the New job record form (`read_day(text, context)`, pure); `static/js/daywords.js` puts it in the form
 - `auth.py`: users and roles, password hashes, sessions, login throttling, reset/verify/invite tokens
 - `storage.py`: data directory and atomic JSON writes
 - `importer.py`: files, email parsing, notes splitting, job matching, the Inbox

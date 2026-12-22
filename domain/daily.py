@@ -63,6 +63,7 @@ _ATTACH_MAX = 30
 _NAME_MAX = 80
 _SHORT_MAX = 200
 _TEXT_MAX = 2000
+SAID_MAX = 5000         # "Tell us about the day", as said (domain/record_words.py)
 
 
 def _text(value: Any, limit: int, field: str, label: str) -> str:
@@ -140,6 +141,11 @@ def clean_daily_details(state: dict[str, Any], job: dict[str, Any], body: dict[s
     out["weather_note"] = _text(body.get("weather_note"), _SHORT_MAX, "weather_note", "The weather note")
     out["materials"] = _text(body.get("materials"), _TEXT_MAX, "materials", "Materials")
     out["deliveries"] = _text(body.get("deliveries"), _TEXT_MAX, "deliveries", "Deliveries")
+
+    # The words the form was filled in from ("Tell us about the day"): kept as they were said.
+    said = _text(body.get("said"), SAID_MAX, "said", "What you said")
+    if said:
+        out["said"] = said
 
     raw = body.get("sections") or {}
     if not isinstance(raw, dict):
@@ -620,12 +626,12 @@ def save_job_record(state: dict[str, Any], job_id: str, notes: str, actor: str, 
                 return job
             body = {k: body[k] for k in ("today", "date") if k in body}
     if report["not_added"] and not notes and not entries and not any(body.get(k) not in (None, "", [], {}) for k in
-                                                                     ("crew_count", "crew_names", "weather", "weather_note", "materials", "deliveries", "sections", "attachments")):
+                                                                     ("crew_count", "crew_names", "weather", "weather_note", "materials", "deliveries", "sections", "attachments", "said")):
         message = "That file is someone else's, or was filed already, so it stays on the job records as it is. Add your own file, or write the diary entry."
         raise GateError(message, fields={"attachments": message}, extra={"stale_record_ids": [x["record_id"] for x in report["not_added"]]})
     details = {k: v for k, v in body.items() if k != "entries"}
     has_day = any(body.get(k) not in (None, "", [], {}) for k in
-                  ("crew_count", "crew_names", "weather", "weather_note", "materials", "deliveries", "sections", "attachments"))
+                  ("crew_count", "crew_names", "weather", "weather_note", "materials", "deliveries", "sections", "attachments", "said"))
     if not notes and (has_day or not entries):
         message = "Enter the diary entry." if has_day else "Enter the diary entry, or add a document below."
         _refuse("", {"notes": message})
@@ -746,6 +752,7 @@ def update_job_record(state: dict[str, Any], job_id: str, daily_id: str, notes: 
         credit[row["line_id"]] = credit.get(row["line_id"], 0) + int(row["qty_milli"])
     before_q = (rec.get("sections") or {}).get("quantities") or []
     extra = clean_daily_details(state, job, details, credit=credit, gate_over=True, own={r["line_id"]: r for r in before_q})
+    extra.pop("said", None)   # what was said stays as it was said
     new_q = (extra.get("sections") or {}).get("quantities") or []
     if not _same_quantities(before_q, new_q):
         sent = _billed_since(job, rec)
