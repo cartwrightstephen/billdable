@@ -66,7 +66,7 @@ class RealOcr(unittest.TestCase):
         self.assertEqual((entry["state"], entry["pages"], entry["pages_read"], entry["reason"]), ("read", 1, 1, ""))
         self.assertIn("CONDITIONAL WAIVER AND RELEASE ON PROGRESS PAYMENT", text)
         self.assertIn("Elm addition", text)
-        self.assertEqual(doc_check.reading(text), {"guess": "conditional", "form": True})
+        self.assertEqual(doc_check.reading(text), {"guess": "conditional", "form": True, "final": False})
         read = doc_check.with_stored_text(doc_check.prepare(".pdf", pdf), ".pdf", lambda: text)
         self.assertTrue(read.ocr)
         self.assertEqual(doc_check.check([("Signed waiver.pdf", ".pdf", read)], "Elm addition", "$4,500.00", 450_000, "conditional_progress", True),
