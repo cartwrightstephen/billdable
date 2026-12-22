@@ -40,10 +40,12 @@ import backup
 import billing
 import calendar_feed
 import compliance
+import day_pages
 import contract_import
 import doc_check
 import docusign
 import docusign_http
+import day_pages
 import domain
 import exports
 import helper
@@ -57,7 +59,7 @@ import metrics
 import financials
 import gcforms
 import migrations
-from domain import profiles, record_words
+from domain import page_words, profiles, record_words
 import monthly
 import ocr
 import offsite
@@ -1517,6 +1519,8 @@ class Handler(BaseHTTPRequestHandler):
             state = load_company(user["company_id"])
         self._json(200, {"user": self._me_user(user, state), "company": state.get("company", {}), "helper_admin": is_helper_admin(user),
                          "mail_ready": bool(mailer.configured() and app_url()),
+                         # New job record offers "Read a photo of the page" (day_pages.py).
+                         "reads_photos": day_pages.available(user["company_id"]),
                          "idle_minutes": auth.idle_minutes(),
                          # Codes by email (S2's password change, S7's sign-in): the server sends mail.
                          "codes_by_email": mailer.configured(),
@@ -2527,7 +2531,41 @@ class Handler(BaseHTTPRequestHandler):
         job = domain._open_job(state, job_id) if job_id else None
         today = domain.local_today(_text(ctx.body, "today", limit=10))
         context = record_words.context_for(state, job, auth.team(ctx.company_id)["users"], ctx.user["id"], today)
-        self._json(200, {"job_id": job_id, "draft": record_words.read_day(text, context)})
+        # What was repaired on a photo of the page (page_words.tidy): then all of it is to be checked.
+        draft = page_words.mark(record_words.read_day(text, context), text, ctx.body.get("fixes"))
+        self._json(200, {"job_id": job_id, "draft": draft})
+
+    # A photo of a diary page, waiting for its job record (day_pages.py): the person who sent it, and
+    # nobody else, sees how far its reading is, gets its text, and can take it back.
+    def _g_day_page(self, m, user) -> None:
+        state = company_state(user["company_id"])
+        meta = day_pages.held(state, m.group(1), user["id"]) if may_take(user, "daily-record", state) else None
+        if not meta:
+            self._json(404, {"error": day_pages.GONE})
+            return
+        self._json(200, day_pages.look(user["company_id"], meta))
+
+    def _p_day_page_remove(self, m, ctx: "Ctx") -> None:
+        dropped: list = []
+        status, payload = self._mutate(ctx.company_id, lambda st: dropped.extend(day_pages.remove(st, m.group(1), ctx.user["id"])), ctx.user, deliver=False)
+        if status == 200:
+            day_pages.discard(ctx.company_id, dropped)
+        self._json(status, {"ok": True} if status == 200 else payload)
+
+    def _day_page_stored(self, user: dict, meta: dict) -> None:
+        """The photo is on the disk: it waits for this person's job record, first in the reader's queue."""
+        dropped: list = []
+
+        def add(state: dict) -> None:
+            if not may_take(user, "daily-record", state):
+                raise OwnerOnly()
+            dropped.extend(day_pages.hold(state, meta, user["id"]))
+
+        status, payload = self._mutate(user["company_id"], add, user, deliver=False)
+        day_pages.discard(user["company_id"], dropped if status == 200 else [meta])
+        if status == 200:
+            ocr.enqueue(user["company_id"], meta, first=True)
+        self._json(status, {"day_page": {"id": meta["id"], "name": meta["name"]}} if status == 200 else payload)
 
     def _p_qty_preview(self, m, ctx: "Ctx") -> None:
         text = _sheet_text(ctx.body)
@@ -3103,6 +3141,8 @@ class Handler(BaseHTTPRequestHandler):
         # Backup for one schedule line's stored materials, and the copy of an earlier pay app (Nov 27).
         sov_line = (query.get("sov_line") or [""])[0] if file_now else ""
         history_of = (query.get("history") or [""])[0] if file_now else ""
+        # A photo of a diary page to read into New job record (day_pages.py): it is filed by that save.
+        day_page = (query.get("day_page") or [""])[0] == "1"
         filename = unquote(self.headers.get("X-Filename", "") or "upload")
         if self._upload_refused(user):
             return
@@ -3113,6 +3153,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         actor = user.get("name") or user.get("email") or "owner"
         company_id = user["company_id"]
+        if day_page:
+            why = day_pages.refusal(Path(importer.safe_name(filename)).suffix.lower()) if day_pages.available(company_id) else day_pages.OFF
+            try:
+                if why:
+                    raise domain.GateError(why)
+                self._day_page_stored(user, importer.store_bytes(company_id, filename, data, actor))
+            except domain.GateError as exc:
+                self._json(409, _gate(exc))
+            return
         # Check and write the file before taking the state lock, so a big upload
         # never holds up other companies; delete it again if the import is refused.
         try:
@@ -4198,6 +4247,8 @@ ROUTES = [
     Route("POST", r"/api/tasks/(task-[0-9a-f]{8})", "_p_task_edit", "body"),
     Route("POST", r"/api/tasks", "_p_task_add", "body"),
     Route("POST", r"/api/record-words", "_p_record_words", "body"),
+    Route("GET", r"/api/day-pages/(file-[0-9a-f]{16})", "_g_day_page", "user"),
+    Route("POST", r"/api/day-pages/(file-[0-9a-f]{16})/remove", "_p_day_page_remove", "body"),
 
     # == stream: jobs-clients ==
     Route("GET", r"/api/payers/([^/]+)/jobs", "_g_payer_jobs", "user"),
@@ -4672,6 +4723,14 @@ def _read_stored(company_id: str, meta: dict) -> "doc_check.ReadFile | None":
     return doc_check.with_stored_text(read, ext, lambda: ocr.text_for(company_id, meta.get("id")))
 
 
+def _save_job_record(state: dict, job_id: str, ctx: "Ctx") -> dict:
+    """New job record's save, with the photos of its page it was read from (day_pages.py)."""
+    gone = day_pages.file_pages(state, job_id, ctx.body, ctx.user["id"], ctx.actor)
+    if gone:
+        ctx.reply["pages_gone"] = gone
+    return domain.save_job_record(state, job_id, _text(ctx.body, "notes"), ctx.actor, ctx.body, ctx.reply, gate_over=True)
+
+
 def _queue_for_ocr(company_id: str, stored: list) -> None:
     """Scans and photos just stored wait for the background reader, when it is on (ocr.enqueue
     decides: OCR ready, no text by today's reader, not the demo). Never raises."""
@@ -4869,7 +4928,7 @@ JOB_ACTIONS = {
     "delete": (False, lambda h, st, j, i, c: domain.delete_job(st, j, c.actor)),
     # The New job record form: the Diary and the day's details, and each document section (T11, T12, M1).
     # A quantity past what its line has left asks first (gate_over; over_ok records it anyway, Nov 26).
-    "daily-record": (False, lambda h, st, j, i, c: domain.save_job_record(st, j, _text(c.body, "notes"), c.actor, c.body, c.reply, gate_over=True)),
+    "daily-record": (False, lambda h, st, j, i, c: _save_job_record(st, j, c)),
     # Edit on a saved job record (Nov 26): the same form, with the rows it saved (domain.update_job_record).
     "daily-record-edit": (True, lambda h, st, j, i, c: domain.update_job_record(st, j, i, _text(c.body, "notes"), c.actor, c.body, c.reply)),
     "record-delete": (True, lambda h, st, j, i, c: domain.delete_record(st, j, i, c.actor)),

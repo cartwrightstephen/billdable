@@ -274,11 +274,12 @@ def _has_text(path: Path) -> bool:
     return len(re.findall(r"[A-Za-z]", text[:MAX_TEXT])) >= contract_import.MIN_LETTERS
 
 
-def enqueue(company_id: str, meta: dict[str, Any]) -> bool:
+def enqueue(company_id: str, meta: dict[str, Any], first: bool = False) -> bool:
     """Queue a stored file to be read, when OCR is ready and the file is a scan or a photo: a PDF
     today's reader gets no text from, or an image. The demo company's files are never queued. A type
     that isn't read (HEIC, GIF) is recorded as unread straight away. Returns whether it was put in
-    the queue. Never raises."""
+    the queue. first: someone is in front of the screen waiting for it (day_pages.py), so it is read
+    before the files nobody is waiting for. Never raises."""
     try:
         if status() != "ready" or company_id == auth.DEMO_COMPANY_ID:
             return False
@@ -295,7 +296,7 @@ def enqueue(company_id: str, meta: dict[str, Any]) -> bool:
                 return False
             jobs.append({"file_id": file_id, "company_id": company_id, "ext": ext, "state": "unread" if why else "waiting", "reason": why,
                          "pages": 0, "pages_read": 0, "seconds": 0, "attempts": 0, "queued_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
-                         **({"finished_at": _now()} if why else {})})
+                         **({"first": True} if first else {}), **({"finished_at": _now()} if why else {})})
             if not _save(queue, jobs):
                 return False
         if not why:
@@ -306,6 +307,44 @@ def enqueue(company_id: str, meta: dict[str, Any]) -> bool:
     except Exception:
         _log("error", msg="OCR queueing failed", company=str(company_id)[:80], error=traceback.format_exc(limit=3)[-600:])
         return False
+
+
+def _turn(job: dict[str, Any]) -> tuple[bool, str]:
+    """What the waiting files are read in the order of: those someone is waiting for, then the oldest."""
+    return not job.get("first"), str(job.get("queued_at") or "")
+
+
+def look(company_id: str, file_id: str) -> dict[str, Any] | None:
+    """How far one file is: {state, reason, text, ahead}, ahead being the files, of every company, to
+    be read before one that waits; None for a file that was never queued. The caller decides who may
+    ask (day_pages.py)."""
+    job = next((j for j in queue(company_id) if j["file_id"] == file_id), None)
+    if job and job["state"] in ("waiting", "reading"):
+        ahead = 0
+        if job["state"] == "waiting":
+            for other in _pending():
+                ahead += sum(1 for j in queue(other) if j["file_id"] != file_id and (j["state"] == "reading" or (j["state"] == "waiting" and _turn(j) < _turn(job))))
+        return {"state": job["state"], "reason": "", "text": "", "ahead": ahead}
+    try:
+        doc = json.loads(_sidecar(company_id, file_id).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        doc = None
+    if isinstance(doc, dict):   # kept when the queue has long let the entry go
+        return {"state": "read" if doc.get("state") == "read" else "unread", "reason": str(doc.get("reason") or ""), "text": str(doc.get("ocr_text") or "")[:MAX_TEXT], "ahead": 0}
+    return {"state": "unread", "reason": str(job.get("reason") or ""), "text": "", "ahead": 0} if job else None
+
+
+def forget_file(company_id: str, file_id: str) -> None:
+    """The upload was deleted (day_pages.discard): its place in the queue and its text go too. One
+    being read meanwhile finds its upload gone and keeps nothing (_left_behind). Never raises."""
+    try:
+        with _locked(company_id) as path:
+            jobs = _load(path)
+            if any(j["file_id"] == file_id for j in jobs):
+                _save(path, [j for j in jobs if j["file_id"] != file_id])
+        _sidecar(company_id, file_id).unlink(missing_ok=True)
+    except Exception:
+        _log("error", msg="OCR text not removed", company=str(company_id)[:80], error=traceback.format_exc(limit=3)[-600:])
 
 
 def forget_company(company_id: str) -> None:
@@ -372,18 +411,18 @@ def _rescan() -> None:
 
 
 def _take() -> dict[str, Any] | None:
-    """The file that has waited longest, marked as being read. One the server already stopped on
+    """The file whose turn it is (_turn), marked as being read. One the server already stopped on
     MAX_ATTEMPTS times is left unread instead, so a file that brings the server down can't do it for ever."""
     global _NOW
     while True:
-        best: tuple[str, str] | None = None
+        best: tuple[tuple[bool, str], str] | None = None
         for company_id in _pending():
             with _locked(company_id) as path:
                 waiting = [j for j in _load(path) if j["state"] == "waiting"]
                 if not waiting:
                     _PENDING.discard(company_id)
                     continue
-            oldest = min(str(j.get("queued_at") or "") for j in waiting)
+            oldest = min(_turn(j) for j in waiting)
             if best is None or oldest < best[0]:
                 best = (oldest, company_id)
         if best is None:
@@ -391,7 +430,7 @@ def _take() -> dict[str, Any] | None:
         company_id = best[1]
         with _locked(company_id) as path:
             jobs = _load(path)
-            job = min((j for j in jobs if j["state"] == "waiting"), key=lambda j: str(j.get("queued_at") or ""), default=None)
+            job = min((j for j in jobs if j["state"] == "waiting"), key=_turn, default=None)
             if job is None:
                 continue
             job["attempts"] = int(job.get("attempts") or 0) + 1

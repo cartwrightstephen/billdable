@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import auth
 import compliance
+import day_pages
 import demo_seed
 import domain
 import field_import
@@ -27,6 +28,7 @@ import importer
 import server
 from domain import profiles
 import gcform_pdfs as forms
+import ocr_help
 from test_accounts import ServerCase, PASSWORD
 
 MARK = "ZQXSECRETA"   # in company A's payroll file, a job name and a payer name
@@ -47,6 +49,8 @@ EXAMPLES = {
     ("POST", r"/api/tasks/(task-[0-9a-f]{8})"): ["/api/tasks/{task}"],
     ("POST", r"/api/tasks"): ["/api/tasks"],
     ("POST", r"/api/record-words"): ["/api/record-words"],
+    ("GET", r"/api/day-pages/(file-[0-9a-f]{16})"): ["/api/day-pages/{page}"],
+    ("POST", r"/api/day-pages/(file-[0-9a-f]{16})/remove"): ["/api/day-pages/{page}/remove"],
     ("GET", r"/api/payers/([^/]+)/jobs"): ["/api/payers/{payer}/jobs"],
     ("GET", r"/api/payers/([^/]+)/client-forms"): ["/api/payers/{payer}/client-forms"],
     ("GET", r"/api/payers/([^/]+)/client-forms/(gcf-[0-9a-f]{10})/(blank|sample)\.pdf"): ["/api/payers/{payer}/client-forms/{gcf}/blank.pdf", "/api/payers/{payer}/client-forms/{gcf}/sample.pdf"],
@@ -288,6 +292,11 @@ class RouteWalkTests(ServerCase):
         importer.register_file(state, fields[1])
         done = {**waiting, "id": "fim-done", "file_id": fields[1]["id"], "status": "done", "source": MARK, "made": [], "jobs": [MARK]}
         state["field_imports"].append(done)
+        # A photo of a diary page waiting for its owner's job record: a PDF with its own text, so it
+        # is read without the OCR programs.
+        words = f"Tuesday {MARK} eight hours, set two toilets and hung the bathroom door"
+        page = importer.store_bytes(cls.a, f"{MARK}.pdf", ocr_help.text_pdf(words), "Ann")
+        day_pages.hold(state, page, auth.user_by_email("walk-a@example.com")["id"])
         with server.company_lock(cls.a):
             server.save_company(cls.a, state)
         member = auth.user_by_email("walk-a-field@example.com")
@@ -295,7 +304,7 @@ class RouteWalkTests(ServerCase):
         cls.ids = {"company": cls.a, "job": job["id"], "inv": inv["id"], "cojob": co_job["id"], "co": co_job["change_orders"][0]["id"],
                    "payer": state["payers"][0]["id"], "file": meta["id"], "doc": doc["id"], "req": req["id"], "gcf": gcf,
                    "task": task["id"], "email": state["email_log"][0]["id"], "inbox": item["id"], "user": member["id"],
-                   "invite": "inv-nope", "fim": waiting["id"], "fimdone": "fim-done"}
+                   "invite": "inv-nope", "fim": waiting["id"], "fimdone": "fim-done", "page": page["id"]}
         cls.b_owner, cls.b = cls._signup_raw("walk-b@example.com", "Company B")
 
     @classmethod
@@ -346,7 +355,7 @@ class RouteWalkTests(ServerCase):
                 self.assertFalse(self.leaks(data), (path, res.status))
                 if "{" in template and route.method == "GET" and route.access != "public":
                     # A's ids name nothing in B: a download or a page of A's is never served.
-                    self.assertNotEqual(res.status, 200, (path, data)) if any(k in template for k in ("{file}", "{doc}", "{gcf}", "{inv}", "{co}")) else None
+                    self.assertNotEqual(res.status, 200, (path, data)) if any(k in template for k in ("{file}", "{doc}", "{gcf}", "{inv}", "{co}", "{page}")) else None
         self.assertEqual(self.a_digest(), before, "company B changed nothing of company A")
         res, _ = self.request("GET", "/api/state", cookie=self.b_owner)
         self.assertEqual(res.status, 200, "B is still signed in after the walk")
@@ -445,6 +454,19 @@ class RouteWalkTests(ServerCase):
         self.assertEqual(res.status, 303)
         res, out = self.request("GET", "/api/outbox?limit=200", cookie=self.a_owner)
         self.assertTrue(re.findall(r"/p/co-[0-9a-f]+\.[A-Za-z0-9_-]{20,}", json.dumps(out)))
+
+    def test_a_photo_of_a_page_is_its_senders_alone(self):
+        path = f"/api/day-pages/{self.ids['page']}"
+        res, data = self.request("GET", path, cookie=self.a_owner)
+        self.assertEqual((res.status, self.leaks(data)), (200, True))
+        before = self.a_digest()
+        for cookie, status in ((self.a_member, 404), (self.b_owner, 404), (None, 401)):
+            for method, at in (("GET", path), ("POST", path + "/remove"), ("GET", f"/api/files/{self.ids['page']}")):
+                res, data = self.request(method, at, {} if method == "POST" else None, cookie=cookie)
+                self.assertFalse(self.leaks(data), at)
+                if method == "GET":
+                    self.assertEqual(res.status, status, at)
+        self.assertEqual(self.a_digest(), before)
 
     def test_without_the_permission_downloads_of_sensitive_files_are_403(self):
         for path in (f"/api/files/{self.ids['file']}", f"/api/compliance/docs/{self.ids['doc']}/file",

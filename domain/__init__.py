@@ -2829,8 +2829,9 @@ CLIENT_PAGE_IN_TEXT = re.compile(r"/p/[a-z0-9-]+\.[A-Za-z0-9_-]{20,64}")
 
 def without_link_secrets(state: dict[str, Any]) -> dict[str, Any]:
     """The whole company, as the export writes it: the emails' copies of the links are cut too.
-    (The Outbox in the app keeps each email as it went out.)"""
-    out = deepcopy(state)
+    (The Outbox in the app keeps each email as it went out.) A photo of a page waiting for its job
+    record is its sender's alone, so it isn't the company's to export yet (day_pages.py)."""
+    out = deepcopy({k: v for k, v in state.items() if k != "day_pages"})
     for job in out.get("jobs", []):
         hide_link_secrets(job)
     for email in out.get("email_log", []):
@@ -3215,8 +3216,9 @@ def light_snapshot(state: dict[str, Any], now: datetime | None = None, perms: li
     so the To Do rows and dates match their day (Nov 27: "No job record yesterday" went by UTC)."""
     day = date.fromisoformat(local_today(today, now)) if today else None
     since = ((now or datetime.now(timezone.utc)) - timedelta(days=RECENT_CLOSED_DAYS)).isoformat()
+    # day_pages: a photo waiting for its job record is only its sender's (day_pages.py).
     # gc_forms: the client card asks for its own (gcforms.py); so does Import for what came from field apps (field_import.py).
-    heavy = {"jobs", "audit", "email_log", "inbox", "gc_forms", "field_imports", "field_import_maps"}
+    heavy = {"jobs", "audit", "email_log", "inbox", "gc_forms", "field_imports", "field_import_maps", "day_pages"}
     out = {k: deepcopy(v) for k, v in state.items() if k not in heavy}
     full, jobs = [], []
     closed_count, closed_collected = 0, 0

@@ -1,6 +1,6 @@
 """The server's background jobs: the hourly loop, the daily "due today" email, each person's
 reminders (reminders.py), the daily QuickBooks payment sync (qbo_sync.py), the daily audit trail
-check (audit_check.py), and once a month the restore drill and last month's summary to each owner.
+check (audit_check.py), clearing the photos of a page nobody saved (day_pages.py), and once a month the restore drill and last month's summary to each owner.
 
 Moved out of server.py (R6-08). The server hands in `site`, looked up when called:
 company_ids(), read(company_id) (the company's state under its lock, or None when it is missing),
@@ -237,13 +237,19 @@ def _audit_check(site, now: datetime | None = None) -> list:
     return audit_check.run_daily(site, now)
 
 
+def _day_pages(site, now: datetime | None = None) -> list:
+    """Photos of a diary page whose job record was never saved (day_pages.py)."""
+    import day_pages
+    return day_pages.run(site, now)
+
+
 def run_once(site, now: datetime | None = None) -> None:
     """One turn of the hourly loop: the monthly jobs, then the daily emails, each line logged.
     A failure is logged and alerted; the loop keeps going, and a failure in the monthly jobs
     doesn't stop the daily emails."""
     for key, what, job in (("monthly-jobs", "monthly jobs", run_monthly_jobs), ("daily-emails", "daily emails", send_daily_digests),
                            ("reminders", "reminders", reminders.run), ("qbo-sync", "QuickBooks sync", qbo_sync.run_daily),
-                           ("audit-check", "audit trail check", _audit_check)):
+                           ("audit-check", "audit trail check", _audit_check), ("day-pages", "clearing unsaved photos of a page", _day_pages)):
         try:
             for line in job(site, now):
                 site.log("info", msg=line)
