@@ -164,6 +164,8 @@ def sensitive_file_ids(state: dict[str, Any]) -> set[str]:
     for item in state.get("inbox", []):
         if item.get("kind") in SENSITIVE_KINDS or item.get("filed_kind") in SENSITIVE_KINDS:
             out.update(str(f) for f in item.get("file_ids") or [])
+    # A field app's time sheets, waiting or imported (field_import.py).
+    out.update(str(e.get("file_id")) for e in state.get("field_imports") or [])
     # Jobs, Compliance: a W-9 or certified payroll (compliance.SENSITIVE_TYPES) is as private as
     # payroll on a job record, by /api/files/<id>, the compliance tab's own link and the export.
     import compliance

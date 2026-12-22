@@ -21,6 +21,7 @@ import auth
 import compliance
 import demo_seed
 import domain
+import field_import
 import gcforms
 import importer
 import server
@@ -34,6 +35,12 @@ MARK = "ZQXSECRETA"   # in company A's payroll file, a job name and a payer name
 EXAMPLES = {
     ("GET", r"/api/inbox"): ["/api/inbox"],
     ("GET", r"/api/payapps/sent"): ["/api/payapps/sent"],
+    ("GET", r"/api/import/field"): ["/api/import/field"],
+    ("POST", r"/api/import/field/file"): ["/api/import/field/file"],
+    ("POST", r"/api/import/field/preview"): ["/api/import/field/preview"],
+    ("POST", r"/api/import/field/apply"): ["/api/import/field/apply"],
+    ("POST", r"/api/import/field/cancel"): ["/api/import/field/cancel"],
+    ("POST", r"/api/import/field/undo"): ["/api/import/field/undo"],
     ("GET", r"/api/export/(jobs|payapps|payments|change-orders)\.csv"): ["/api/export/jobs.csv", "/api/export/payments.csv"],
     ("POST", r"/api/tasks/assign"): ["/api/tasks/assign"],
     ("POST", r"/api/tasks/(task-[0-9a-f]{8})/done"): ["/api/tasks/{task}/done"],
@@ -194,6 +201,10 @@ EXAMPLES = {
 # Bodies that reach past the first "that's missing" check, so a cross-company request is tested
 # against the other company's ids, not refused for an empty form.
 BODIES = {
+    "/api/import/field/preview": {"id": "{fim}"},
+    "/api/import/field/apply": {"id": "{fim}"},
+    "/api/import/field/cancel": {"id": "{fim}"},
+    "/api/import/field/undo": {"id": "{fimdone}"},
     "/api/tasks/assign": {"key": "job:{job}", "assignee_id": "{user}"},
     "/api/tasks/{task}": {"title": "Renamed by B"},
     "/api/tasks/{task}/done": {"done": True},
@@ -269,6 +280,12 @@ class RouteWalkTests(ServerCase):
         gcf = gcforms.templates(state, state["payers"][0]["id"])[0]["id"]
         task = domain.add_task(state, {"title": "Task " + MARK}, None, "Ann")
         item = importer.add_item(state, "paste", text="Inbox " + MARK, subject="s")
+        # A field app's time sheets: one file waiting for its owner, one imported.
+        fields = [importer.store_bytes(cls.a, name, f"Date,Employee,Hours,Job\n11/30/2026,{MARK},8,Oak\n".encode(), "Ann") for name in ("wait.csv", "done.csv")]
+        waiting, _ = field_import.begin(state, fields[0], auth.user_by_email("walk-a@example.com")["id"], "Ann " + MARK)
+        importer.register_file(state, fields[1])
+        done = {**waiting, "id": "fim-done", "file_id": fields[1]["id"], "status": "done", "source": MARK, "made": [], "jobs": [MARK]}
+        state["field_imports"].append(done)
         with server.company_lock(cls.a):
             server.save_company(cls.a, state)
         member = auth.user_by_email("walk-a-field@example.com")
@@ -276,7 +293,7 @@ class RouteWalkTests(ServerCase):
         cls.ids = {"company": cls.a, "job": job["id"], "inv": inv["id"], "cojob": co_job["id"], "co": co_job["change_orders"][0]["id"],
                    "payer": state["payers"][0]["id"], "file": meta["id"], "doc": doc["id"], "req": req["id"], "gcf": gcf,
                    "task": task["id"], "email": state["email_log"][0]["id"], "inbox": item["id"], "user": member["id"],
-                   "invite": "inv-nope"}
+                   "invite": "inv-nope", "fim": waiting["id"], "fimdone": "fim-done"}
         cls.b_owner, cls.b = cls._signup_raw("walk-b@example.com", "Company B")
 
     @classmethod

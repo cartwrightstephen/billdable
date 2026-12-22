@@ -718,7 +718,7 @@ def update_job_record(state: dict[str, Any], job_id: str, daily_id: str, notes: 
     the new ones go on (refused once a sent pay app may have billed them: Correct field total on the
     schedule card changes those); each row saved before is changed in place, a row taken off goes
     (_drop_typed_record) and a new row is added, as on a new record. Audited."""
-    from domain import GateError, DRAFT_STATUSES, _open_job, _refresh_draft_gate, _refuse, audit, utcnow
+    from domain import GateError, _open_job, _refresh_draft_gate, _refuse, audit, utcnow
     import sov
     job = _open_job(state, job_id)
     rec = next((d for d in state.get("daily_records", []) if d.get("id") == daily_id and d.get("job_id") == job_id), None)
@@ -748,9 +748,9 @@ def update_job_record(state: dict[str, Any], job_id: str, daily_id: str, notes: 
     extra = clean_daily_details(state, job, details, credit=credit, gate_over=True, own={r["line_id"]: r for r in before_q})
     new_q = (extra.get("sections") or {}).get("quantities") or []
     if not _same_quantities(before_q, new_q):
-        sent = [inv for inv in sov.live_invoices(job) if inv.get("status") not in DRAFT_STATUSES and str(inv.get("created_at") or "") >= str(rec.get("at") or "")]
-        if old_rows and sent:
-            raise GateError(f"The quantities on this job record may be billed on {sent[0]['number']}, which has gone to the client. "
+        sent = _billed_since(job, rec)
+        if sent:
+            raise GateError(f"The quantities on this job record may be billed on {sent['number']}, which has gone to the client. "
                             "Leave them as they are here, and change the field total with Correct field total on the Schedule of values card.",
                             fields={"quantities": "These quantities may already be billed."})
         by_id = {line["id"]: line for line in sov.lines(job)}
@@ -807,13 +807,17 @@ def update_job_record(state: dict[str, Any], job_id: str, daily_id: str, notes: 
 
 def _billed_since(job: dict[str, Any], rec: dict[str, Any]) -> dict[str, Any] | None:
     """A pay app that has gone to the client since this daily record was saved, while the record
-    added quantities to the field totals: it may have billed them (the rule Edit keeps)."""
+    added quantities to the field totals: it may have billed them (the rule Edit keeps). A record
+    imported from a field app (field_import.py) is usually for a day gone by, so it counts from when
+    it was imported: a pay app that went before then can't have billed it."""
     from domain import DRAFT_STATUSES
     import sov
     if not _added_rows(rec):
         return None
+    imported = str((rec.get("imported") or {}).get("at") or "")
+    when = lambda inv: max(str(inv.get("created_at") or ""), str(inv.get("sent_at") or "")) if imported else str(inv.get("created_at") or "")
     return next((inv for inv in sov.live_invoices(job) if inv.get("status") not in DRAFT_STATUSES
-                 and str(inv.get("created_at") or "") >= str(rec.get("at") or "")), None)
+                 and when(inv) >= (imported or str(rec.get("at") or ""))), None)
 
 
 def delete_job_record(state: dict[str, Any], job_id: str, daily_id: str, actor: str) -> dict[str, Any]:

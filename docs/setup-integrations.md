@@ -1,4 +1,4 @@
-# Setting up email, texts, QuickBooks and DocuSign
+# Setting up email, texts, QuickBooks, DocuSign and field app files
 
 For whoever holds the accounts. Everything below goes in the Render dashboard, under the service's Environment page. Names only here; values never go in the repository. `render.yaml` lists the staging names with `sync: false`.
 
@@ -285,6 +285,44 @@ With DocuSign connected, the Sign step offers **Sign with DocuSign** beside the 
 
 - Georgia's statutory waiver form has a witness line. DocuSign records the signer, but nobody witnesses the signature. Whether a DocuSign-signed Georgia waiver needs a witness, and how, is a question for counsel before the button is used for Georgia waivers.
 - DocuSign shows signers its own consent to do business electronically. The typed-name consent wording in Duracash isn't shown in DocuSign; the change order PDF says it is signed through DocuSign.
+
+## Field apps: daily logs and time sheets
+
+Nothing to set up on the server. The contractor exports a CSV or Excel file from the app their crew uses and brings it in on Import/Export, Import, **Daily logs and time sheets from another app**. There is no live connection to any of these apps, and none was tested with a real export: the "Columns" below come from each company's public pages, read Dec 22 2026.
+
+**Read as is** (the columns are published, so the file opens on its preview)
+
+| App | How to export | Columns | Check with the first real file |
+|---|---|---|---|
+| Raken | Web app: Time, Summary or Entries, the download icon, **Time card by worker CSV**. Needs the Performance plan. | All 27 published ([Time card reports](https://help.rakenapp.com/en/articles/14465441-time-card-reports-in-raken), [how to run it](https://help.rakenapp.com/en/articles/14148005-how-to-run-employee-time-card-reports-in-raken)) | Whether Hours is after breaks. The Weekly grid export has other columns. |
+| ClockShark | Reports, CSV Export, dates, turn on the notes, **Download CSV** | All 27 published ([CSV Export report](https://help.clockshark.com/csv-export-report)). Hours are Total paid minutes; the day is the Start time's. | How dates are written. Rows with Time off minutes are left out and listed. |
+| HCSS HeavyJob | The **Employee Detail** report for hours, **Cost Code Detail** for quantities, saved to Excel or CSV | The report templates' column names are published ([Top 5 report templates](https://www.hcss.com/blog/top-5-report-templates-heavyjob/)) | Inferred: that a saved report keeps those names as its header row. HCSS's own help pages didn't open for us. The Export to Accounting file differs for each accounting system, so it goes through the columns screen. |
+| Jobber, Visits | Insights, Reports, Visits, **Export**; it comes by email as CSV | Published ([Visits report](https://help.getjobber.com/en/articles/visits-report)) | How Time tracked is written. A visit for several people has one total, so its hours go in the diary entry, not on the time sheet. |
+
+**Asks which column is which** (the export exists, its columns aren't published)
+
+| App | How to export | Source |
+|---|---|---|
+| Jobber, Timesheets | Insights, Reports, Timesheets, **Receive Excel Copy** (Connect, Grow or Plus plan). Hours are decimal. | [Timesheets](https://help.getjobber.com/en/articles/timesheets/), [Reports basics](https://help.getjobber.com/en/articles/reports-basics/) |
+| QuickBooks Time | Reports, **Manual Time Export** or **Punch Time Export**, Download Report. Intuit support adds it if it isn't listed. | [Export or import time data](https://quickbooks.intuit.com/learn-support/en-us/help-article/time-tracking/export-import-time-data-quickbooks-time/L1f77o0jJ_US_en_US) |
+| Procore | Timesheets: the project's Timesheets tool, **Export CSV**. Daily Log: open one log's report, then CSV. The Manpower log counts workers per company, with no names, so it goes in the diary entry. | [Project timesheets](https://support.procore.com/products/online/user-guide/project-level/timesheets/tutorials/export-a-projects-timesheets?mt-view=f1), [one log's report](https://support.procore.com/faq/how-can-i-view-reports-of-a-single-log-or-a-single-person-within-a-log), [Manpower fields](https://support.procore.com/products/online/user-guide/project-level/daily-log/tutorials/create-manpower-entries) |
+| busybusy | Reports, the activity report's Time Entries, **Export** (CSV) | [Reports overview](https://helpcenter.busybusy.com/en/articles/9573408-overview-of-busybusy-reports-web), known from a search summary only: the page didn't open for us |
+| Fieldwire | No time sheet or daily report spreadsheet found. Its CSV export is of tasks; daily reports are forms that go out as PDF. | [Reports](https://help.fieldwire.com/hc/en-us/articles/360000574203), from a search summary only |
+
+**Do they have an API?** For a later live connection. None is used now.
+
+| App | API | Source |
+|---|---|---|
+| HeavyJob | Yes: time cards by job, foreman and dates; client ID and secret from HCSS. Known from a search summary: the pages didn't open for us. A diary endpoint wasn't found. | [HCSS developer portal](https://hcss-developer-portal.redoc.ly/products/heavyjob/overview) |
+| Jobber | Yes: GraphQL with OAuth 2.0; time sheet entries are listed among its queries by a third-party directory | [Developer Center](https://developer.getjobber.com/docs/) |
+| Raken | Yes: REST with OAuth 2.0, covering time cards, work logs, material logs and daily reports, per a search summary | [Raken API docs](https://developer.rakenapp.com/api/docs/index.html) |
+| QuickBooks Time | Yes: REST with OAuth 2.0, with time sheets and job codes | [API docs](https://tsheetsteam.github.io/api_docs/) |
+| Procore | Yes: REST, with manpower logs. Seen on third-party copies; Procore's own page didn't show the fields. | [Manpower logs](https://developers.procore.com/reference/rest/v1/manpower-logs) |
+| ClockShark | No public API found | Search only |
+| busybusy | Sources disagree; no official documentation found | Search only |
+| Fieldwire | Not looked into | |
+
+When the first real export of any of these arrives: compare it with the preview, scrub the names, and add it beside the modelled ones in `testdata/field-apps/`.
 
 ## Twilio sources
 

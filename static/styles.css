@@ -673,6 +673,17 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; }
 .qty-preview td.qty-text { overflow-wrap: anywhere; }
 .qty-preview td.num { white-space: nowrap; }
 .qty-result { margin-bottom: 12px; }
+/* Import: daily logs and time sheets from another app (views/fieldimport.js) */
+.fi-how summary, .fi-left summary { cursor: pointer; min-height: 44px; display: list-item; padding: 10px 0; }
+.fi-how dt { font-weight: 600; margin-top: 8px; }
+.fi-how dd { margin: 0; color: var(--muted); }
+.fi-sample { font-size: 13px; }
+.fi-sample td { white-space: nowrap; }
+.fi-jobs select { max-width: 260px; }
+.fi-jobs tr.fi-pick td { background: var(--amber-soft); }
+.fi-record ul { margin: 6px 0; padding-left: 28px; overflow-wrap: anywhere; }
+.fi-record label { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 32px; }
+.fi-record label.sub { margin: 0; }
 .export-lists { flex-wrap: wrap; }
 
 
