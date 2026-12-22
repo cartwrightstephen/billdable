@@ -103,6 +103,8 @@ Everything comes into the Inbox, gets a suggested job (job code, address, job na
 - Inbound email: `POST /api/inbound/email/<token>` accepts raw MIME, a multipart form post, or JSON. The field names handled are the common ones for SendGrid Inbound Parse, Mailgun routes and Postmark inbound, written from their documentation; none has been tested against the live service.
 - Inbound SMS: `POST /api/inbound/sms/<token>` accepts Twilio's form post and answers with empty TwiML. With `TWILIO_AUTH_TOKEN` set, photos and PDFs sent by text are downloaded into the Inbox item (`twilio_media.py`); when a download fails, they are kept as links. The item reads from the team member whose confirmed number sent it, or **Unknown sender**. The job is only suggested: filing a text needs the permission to edit company details. A one-word STOP turns texts off for that number and isn't filed.
 
+- Daily logs and time sheets from another field app (`field_import.py`): Import/Export › Import, **Daily logs and time sheets from another app**. A CSV or Excel export (5 MB, 2,000 rows, 300 job records at a time) becomes one job record per job and day: hours per person, quantities on the schedule of values, notes, weather and deliveries. Columns are known for Raken, ClockShark, HeavyJob's two detail reports and Jobber's Visits report; for any other file the person says which column is which, and the company's choice is kept. A preview comes first; rows with no known job wait for a pick, what is already recorded is skipped, and **Undo import** takes the records off while none was billed. The file counts toward the storage cap and the hourly upload limits. There is no live connection to any of these apps. How to export from each: docs/setup-integrations.md. Sample files, modelled on the published columns: `testdata/field-apps/`.
+
 What happened on site goes on **New job record** (Jobs): the Diary, crew, weather and materials; tick boxes for Quantities, Change order work and New punchlist items; and sections for Delivery tickets, Progress photos, Time sheets, Invoices, Inspections and Other documents and notes. Each file makes one job record of its kind, and the diary one labelled "Diary entry <date>" (`domain/daily.py`).
 
 ## Sending email
@@ -243,6 +245,7 @@ Tests write to a temporary directory, never to `data/`. GitHub Actions (`.github
 - `helper.py` and `helper/answers.json`: the helper and its answers
 - `sov.py`: schedule-of-values arithmetic and the paste reader
 - `qty_import.py`: quantities from a contractor's own file, added to the field totals
+- `field_import.py`: daily logs and time sheets from another field app, into job records
 - `contract_import.py`: reads a contract's Word, PDF or text, for New job and Add client
 - `doc_check.py`: reads a file attached as a supporting document: blank, job name, a waiver's amount and wording. Warnings only; no OCR
 - `sms.py`, `twilio_media.py`: internal texts out, and files from texts in
