@@ -20,6 +20,7 @@ import doc_check
 import importer
 import ocr
 import storage
+from domain import page_words, record_words
 from ocr_help import clean_env
 
 try:
@@ -99,6 +100,22 @@ class RealOcr(unittest.TestCase):
         self.assertEqual((entry["state"], entry["pages_read"]), ("read", 1))
         self.assertIn("CONDITIONAL WAIVER AND RELEASE", text)
         self.assertIn("Elm addition", text)
+
+    def test_a_typed_diary_page_fills_in_the_day(self):
+        """Read a photo of the page (day_pages.py): the picture, its text tidied, and the draft of a job record."""
+        import io
+        out = io.BytesIO()
+        self.draw.page_image(["DAILY LOG", "", "Stephen 8 hours, Ben 6 hours.", "Hung 400 SF of drywall on the east wall.", "Set 2 toilets. Rained until 10."]).save(out, "PNG")
+        entry, text = self.read("IMG_0500.png", out.getvalue())
+        self.assertEqual(entry["state"], "read")
+        page = page_words.tidy(text)
+        self.assertFalse(page["poor"], page)
+        line = lambda i, words, unit: {"id": i, "description": words, "unit": unit, "lump_sum": False, "qty_milli": 1_000_000, "done_milli": 0, "left_milli": 1_000_000}
+        draft = page_words.mark(record_words.read_day(page["text"], {
+            "today": "2026-12-22", "me": "u1", "members": [{"id": "u1", "name": "Stephen Cartwright"}, {"id": "u2", "name": "Ben Sawyer"}],
+            "lines": [line("wc", "Water closets", "EA"), line("dw", "Drywall hang and finish", "SF")]}), page["text"], page["fixes"])
+        self.assertEqual({r["name"]: r["hours"] for r in draft["crew"]}, {"Stephen Cartwright": "8", "Ben Sawyer": "6"}, text)
+        self.assertEqual({q["line_id"]: q["qty"] for q in draft["quantities"]}, {"dw": "400", "wc": "2"}, text)
 
     def test_a_png_photo_within_the_cap(self):
         import io
