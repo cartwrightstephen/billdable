@@ -527,7 +527,7 @@ class AccountHttpTests(ServerCase):
         self.assertEqual(data, {"ok": True, "env": "development"})
         self.assertTrue(res.getheader("X-Request-Id"))
         details = server.health_details()
-        self.assertLessEqual({"ok", "storage", "disk_free_mb", "email", "last_backup", "offsite_backup", "alerts", "env"}, set(details))
+        self.assertLessEqual({"ok", "storage", "disk_free_mb", "email", "last_backup", "offsite_backup", "alerts", "ocr", "ocr_queue", "env"}, set(details))
         self.assertIsInstance(details["disk_free_mb"], int)
         # A nearly full disk fails every save and backup: the monitor hears it first (R6-06).
         nearly_full = type("Usage", (), {"free": 150 * 1024 * 1024})()

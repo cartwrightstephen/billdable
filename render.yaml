@@ -35,6 +35,10 @@ services:
       # Set to 1 only after a deploy has been seen to keep accounts and data.
       - key: DURACASH_DATA_PERSISTENT
         sync: false
+      # Reading scans and photos on the server (ocr.py). Off until someone sets it to 1 in the
+      # Render dashboard, after it has been watched on staging; /healthz says off, not installed or ready.
+      - key: OCR_ENABLED
+        sync: false
       # Off-site backups and crash alerts (security review H1): production refuses to start without
       # them. Fill them in the Render dashboard (README.md, Settings; offsite.py).
       - key: BACKUP_S3_ENDPOINT
@@ -88,6 +92,9 @@ services:
       - key: DURACASH_SECRET_KEY
         generateValue: true
       - key: COOKIE_SECURE
+        value: "1"
+      # Scans and photos are read on the server here (ocr.py), so it is tried before production.
+      - key: OCR_ENABLED
         value: "1"
       - key: DURACASH_URL
         sync: false
