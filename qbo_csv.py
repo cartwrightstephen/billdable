@@ -532,8 +532,11 @@ def _already(row: dict[str, Any], recorded: list, used: set[int], stage: str) ->
         # rest on any job), and a word used for every payment, like ACH, needs the same day.
         word = not any(c.isdigit() for c in number)
         same = [(j, p) for j, p, name in recorded if free(p) and p["reference"] == number and (not cust or _same(cust, name))]
+        # The same check keyed in here with no number typed (manual-N): its customer, amount and
+        # day stand in for the number, once the rows with no number have taken theirs (stage one).
+        typed_none = None if stage == "one" or not day or not cust else _unnumbered(recorded, free, take, nearest, cust, amount, day, "one" if stage == "split" else stage)
         if near:
-            return nearest(same) if word and day else None
+            return (nearest(same) if word and day else None) or typed_none
         if word and day:
             same = [(j, p) for j, p in same if _day(p) == day]
         one = next(((j, p) for j, p in same if p["amount_cents"] == amount), None)
@@ -544,11 +547,16 @@ def _already(row: dict[str, Any], recorded: list, used: set[int], stage: str) ->
         rest = [(j, p) for j, p, _ in recorded if free(p) and p["reference"].startswith(f"{number} (rest)")
                 and (not word or not day or _day(p) == day)]
         parts = same + rest
-        return take(parts) if same and sum(p["amount_cents"] for _, p in parts) == amount else None
+        return take(parts) if same and sum(p["amount_cents"] for _, p in parts) == amount else typed_none
     if not day:
         return None
     # No number (an ACH, say): recorded with a made-up reference, so the same customer, amount and
     # day stand in for it, and the same file read again stays harmless.
+    return _unnumbered(recorded, free, take, nearest, cust, amount, day, stage)
+
+
+def _unnumbered(recorded: list, free, take, nearest, cust: str, amount: int, day: str, stage: str) -> tuple[dict[str, Any], str] | None:
+    near = stage == "near"
     loose = [(j, p, name) for j, p, name in recorded if free(p) and _made_up(p)]
     mine = [(j, p) for j, p, name in loose if not cust or _same(cust, name)]
     if near:

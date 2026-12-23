@@ -1931,7 +1931,7 @@ class Handler(BaseHTTPRequestHandler):
         except qbo.QboError as exc:
             self._qbo_error(exc)
             return
-        report = {"recorded": [], "problems": [], "checked": 0}
+        report = {"recorded": [], "problems": [], "already": [], "checked": 0}
         status, payload = self._mutate(ctx.company_id, lambda st: report.update(qbo_sync.apply_payments(st, payments, ctx.actor)), ctx.user)
         self._json(status, {**payload, "qbo_sync": report} if status == 200 else payload)
 
