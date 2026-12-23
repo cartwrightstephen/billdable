@@ -3596,6 +3596,9 @@ def cos_without_work(state: dict[str, Any], job: dict[str, Any]) -> list[dict[st
     for co in job.get("change_orders", []):
         if co.get("status") != "approved" or co["id"] in logged or co["id"] in billed or co.get("included_in_billing"):
             continue
+        # A credit or a $0 change order (a time extension) has no work to record or bill.
+        if int(co.get("amount_cents") or 0) <= 0:
+            continue
         lines = [l for l in sov.lines(job) if l.get("co_id") == co["id"]]
         if any(sov.field_total(l) > 0 for l in lines):
             continue
