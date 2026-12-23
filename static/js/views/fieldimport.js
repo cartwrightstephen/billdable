@@ -114,7 +114,7 @@ function previewHtml() {
     ${p.dates?.written ? `<div class="form-inline"><label for="fi-dates">Dates in this file</label> <select id="fi-dates" data-fi-dates="1">${DATE_ORDERS.map(([v, words]) =>
     `<option value="${v}"${(v === "day") === p.dates.day_first ? " selected" : ""}>${words}</option>`).join("")}</select></div>` : ""}
     ${p.dates?.message ? `<div class="sov-warn"><div>${p.dates.message}</div>${p.dates.offer
-    ? `<button class="btn small secondary" data-action="fi-dates">Read them ${p.dates.day_first ? "month" : "day"} first</button>` : ""}</div>` : ""}
+    ? `<div><button class="btn small secondary" data-action="fi-dates">Read them ${p.dates.day_first ? "month" : "day"} first</button></div>` : ""}</div>` : ""}
     ${p.warnings.length ? `<div class="sov-warn">${p.warnings.map(w => `<div>${w}</div>`).join("")}</div>` : ""}
     ${p.jobs.length ? `<h3>Jobs in this file</h3>
     <div class="table-wrap"><table class="fi-jobs"><tr><th>In the file</th><th>Rows</th><th>Job</th><th>Why</th></tr>${p.jobs.map(pick).join("")}</table></div>` : ""}
