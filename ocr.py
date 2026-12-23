@@ -320,7 +320,8 @@ def _ahead(company_id: str, jobs: list[dict[str, Any]], job: dict[str, Any]) -> 
     """About how many files are read before this waiting one: its company's own before it, as many of
     each other company that waits in the same line (companies take turns, _take), and one being read."""
     mine = [j for j in jobs if j["state"] == "waiting" and bool(j.get("first")) == bool(job.get("first"))]
-    own = sum(1 for j in mine if _turn(j) < _turn(job))
+    # Two queued in the same millisecond go in the order they came, as _take reads them.
+    own = [j["file_id"] for j in sorted(mine, key=_turn)].index(job["file_id"])
     ahead = own + sum(1 for j in jobs if j["state"] == "reading")
     for other in _pending():
         if other == company_id:

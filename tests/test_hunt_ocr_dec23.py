@@ -109,6 +109,16 @@ class TakingTurns(OcrCase):
         self.assertEqual(got.index(scan), ocr.PHOTOS_IN_A_ROW)
         self.assertEqual(len(got), 10)
 
+    def test_files_queued_in_the_same_millisecond_still_count_as_ahead(self):
+        many = [self.put("co-a", first=True) for _ in range(3)]
+        with ocr._locked("co-a") as path:
+            jobs = ocr._load(path)
+            for job in jobs:
+                job["queued_at"] = "2026-12-23T08:00:00.000+00:00"
+            self.assertTrue(ocr._save(path, jobs))
+        self.assertEqual([ocr.look("co-a", f)["ahead"] for f in many], [0, 1, 2])
+        self.assertEqual(self.order(), many)
+
 
 class PhotosOfPages(DayPage):
     def fetch(self, path, cookie):
