@@ -549,6 +549,9 @@ def reminder_items(state: dict[str, Any], today: date, jobs: dict[str, dict[str,
         exp = liens._day(d.get("expires_on"))
         if not exp or d["id"] in replaced or not DOC_TYPES.get(d.get("type"), {}).get("expires", True):
             continue
+        # A document filed for one job goes quiet with it: closed or deleted, nobody renews its bond.
+        if d.get("job_id") and d["job_id"] not in jobs:
+            continue
         left = (exp - today).days
         what = doc_words(state, d)
         what = what[0].upper() + what[1:]
