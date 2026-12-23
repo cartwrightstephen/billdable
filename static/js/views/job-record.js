@@ -2,7 +2,7 @@
 // records in groups by kind (J5) with a filter, each record with Edit.
 import { esc, unesc, fmtDate } from "../format.js";
 import { RECORD_KINDS, groupRecords, recordFace, recordKindWord, shortDay } from "../jobs.js";
-import { draftValue, clearForm } from "../forms.js";
+import { draftValue, clearForm, formDraft } from "../forms.js";
 import { askConfirm } from "../dom.js";
 import { termText } from "../terms.js";
 import { state, onSessionEnd } from "../state.js";
@@ -114,10 +114,20 @@ export function recordGroupsHtml(j) {
     </details>`).join("")}`;
 }
 
+// What became of an open draft when a job record was deleted, or its quantity lowered on Edit: on the
+// card until another page is opened (as what is typed is, forms.js), and in the toast.
+export function sayDraftChange(jobId, first, text) {
+  if (text) { formDraft.recordsaid = { job: jobId, text }; render(); }
+  else if (formDraft.recordsaid) { delete formDraft.recordsaid; render(); }
+  toast([first, text].filter(Boolean).join(" "));
+}
+
 // The Job records card on the job page: a fold (a phone starts it folded, Round 1 item 13).
 export function recordCardHtml(j, open = true) {
-  return `<details class="card job-records" data-more="job-records"${open || editingRecord ? " open" : ""}>
+  const said = formDraft.recordsaid?.job === j.id ? formDraft.recordsaid.text : "";
+  return `<details class="card job-records" data-more="job-records"${open || said || editingRecord ? " open" : ""}>
         <summary><h2>Job records</h2><span class="sub">${recordSummary(j)}</span></summary>
+        ${said ? `<p class="saved-result" role="status">${esc(said)}</p>` : ""}
         ${j.closed ? "" : `<div class="form-inline"><button class="btn" data-action="daily-for-job" data-id="${j.id}">New job record</button></div>`}
         ${recordGroupsHtml(j)}
       </details>
@@ -147,9 +157,12 @@ export const actions = {
     const rec = (j?.records || []).find(r => r.id === el.dataset.item);
     if (!rec) return;
     const diary = unesc(rec.kind) === "daily";
-    const said = diary ? `Delete the job record ${unesc(rec.label)}? Its diary entry, the quantities it added and the rows it made without a file go. Files stay on the job records.`
+    const bills = diary ? (state.daily_records || []).find(d => d.id === rec.daily_record_id)?.draft_bills : "";
+    const said = diary ? `Delete the job record ${unesc(rec.label)}? Its diary entry, the quantities it added and the rows it made without a file go. Files stay on the job records.${bills ? ` The open draft ${unesc(bills)} bills this work and will be updated.` : ""}`
       : `Delete ${unesc(rec.label)} from the job records?`;
-    if (await askConfirm(said, "Delete", true)) await post(`/api/jobs/${id}/record-delete/${rec.id}`, {});
+    if (!(await askConfirm(said, "Delete", true))) return;
+    const r = await post(`/api/jobs/${id}/record-delete/${rec.id}`, {}, { quiet: true });
+    if (r && r.ok) sayDraftChange(id, "Deleted.", r.data.draft_change || "");
   },
   "record-edit": (el) => {
     if (editingRecord) clearForm(`record-${editingRecord}`);   // Cancel, or another record's Edit, drops what was typed

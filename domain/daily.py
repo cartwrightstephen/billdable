@@ -714,6 +714,13 @@ def changed_since(state: dict[str, Any], job: dict[str, Any], recs: list[dict[st
     return out
 
 
+def _totals_of(job: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, int]:
+    """The field total of each line these rows are on."""
+    import sov
+    ids = {row["line_id"] for row in rows}
+    return {line["id"]: sov.field_total(line) for line in sov.lines(job) if line["id"] in ids}
+
+
 def field_as_first(line: dict[str, Any]) -> None:
     """A line back where it stood before its first record has no field total of its own again (_take_off)."""
     if "field_milli" in line and line.get("field_first_milli") == line["field_milli"] == line["done_milli"]:
@@ -821,10 +828,11 @@ def update_job_record(state: dict[str, Any], job_id: str, daily_id: str, notes: 
     body is what New job record sends; rows that came from the saved record carry their record_id.
     The Diary and the day's details are replaced; quantities changed come off the field totals and
     the new ones go on (refused once a sent pay app may have billed them: Correct field total on the
-    schedule card changes those); each row saved before is changed in place, a row taken off goes
+    schedule card changes those). An open draft that bills a quantity lowered or taken off is brought in
+    line (draft_follows_records; report["draft_change"] says how); more work waits for Progress Pay App, as
+    a new record's does, and an edit that changes no quantity leaves the draft as it is. Each row saved before is changed in place, a row taken off goes
     (_drop_typed_record) and a new row is added, as on a new record. Audited."""
-    from domain import GateError, _open_job, _refresh_draft_gate, _refuse, audit, utcnow
-    import sov
+    from domain import GateError, _open_job, _refresh_draft_gate, _refuse, audit, draft_follows_records, utcnow
     job = _open_job(state, job_id)
     rec = next((d for d in state.get("daily_records", []) if d.get("id") == daily_id and d.get("job_id") == job_id), None)
     if not rec:
@@ -853,7 +861,9 @@ def update_job_record(state: dict[str, Any], job_id: str, daily_id: str, notes: 
     extra = clean_daily_details(state, job, details, credit=credit, gate_over=True, own={r["line_id"]: r for r in before_q})
     extra.pop("said", None)   # what was said stays as it was said
     new_q = (extra.get("sections") or {}).get("quantities") or []
+    before: dict[str, int] = {}
     if not _same_quantities(before_q, new_q):
+        before = _totals_of(job, old_rows)
         sent = _billed_since(job, rec)
         if sent:
             raise GateError(f"The quantities on this job record may be billed on {sent['number']}, which has gone to the client. "
@@ -905,6 +915,10 @@ def update_job_record(state: dict[str, Any], job_id: str, daily_id: str, notes: 
     audit(state, job_id, "daily_record_edit", f"{actor} changed the job record of {day}" + (f", taking off {', '.join(r['label'] for r in gone)}" if gone else "") + ".", actor)
     if not job.get("closed"):
         _refresh_draft_gate(job, state)
+    now = _totals_of(job, old_rows)
+    lower = {i: total for i, total in before.items() if now[i] < total}
+    if lower and (said := draft_follows_records(state, job, lower, billed="the quantity this job record had", why="after a job record's quantity was changed")):
+        report["draft_change"] = said
     return job
 
 
@@ -923,13 +937,16 @@ def _billed_since(job: dict[str, Any], rec: dict[str, Any]) -> dict[str, Any] | 
                  and max(str(inv.get("created_at") or ""), str(inv.get("sent_at") or "")) >= saved), None)
 
 
-def delete_job_record(state: dict[str, Any], job_id: str, daily_id: str, actor: str) -> dict[str, Any]:
+def delete_job_record(state: dict[str, Any], job_id: str, daily_id: str, actor: str, report: dict[str, Any] | None = None,
+                      follow: bool = True) -> dict[str, Any]:
     """Delete a whole saved job record (Nov 27 audit): its Diary and the day's details go, and the
     quantities it added come off the field totals. Refused once a sent pay app may have billed
     those quantities, as Edit is, and when a line's total was changed by hand since (changed_since). Each row it made goes as Remove on Edit takes it off
     (_drop_typed_record): a row with a file, or one that went out with a pay app, stays on the job
-    records on its own, so no file is ever deleted here. Audited."""
-    from domain import GateError, _open_job, _refresh_draft_gate, audit
+    records on its own, so no file is ever deleted here. An open draft that bills the quantities is brought
+    in line (draft_follows_records), and report["draft_change"] says how; follow=False leaves that to
+    the caller. Audited."""
+    from domain import GateError, _open_job, _refresh_draft_gate, audit, draft_follows_records
     import sov
     job = _open_job(state, job_id)
     rec = next((d for d in state.get("daily_records", []) if d.get("id") == daily_id and d.get("job_id") == job_id), None)
@@ -943,6 +960,7 @@ def delete_job_record(state: dict[str, Any], job_id: str, daily_id: str, actor: 
     if changed:
         raise GateError("This job record can't be deleted yet, and nothing was changed.", changed)
     old_rows = _added_rows(rec)
+    before = _totals_of(job, old_rows)
     if old_rows:
         _take_off(state, job, rec, old_rows)
     shown = _daily_job_record(job, rec)
@@ -957,10 +975,12 @@ def delete_job_record(state: dict[str, Any], job_id: str, daily_id: str, actor: 
           + (f"; {', '.join(kept)} stayed on the job records" if kept else "") + ".", actor)
     if not job.get("closed"):
         _refresh_draft_gate(job, state)
+    if follow and before and (said := draft_follows_records(state, job, before)) and report is not None:
+        report["draft_change"] = said
     return job
 
 
-def delete_record(state: dict[str, Any], job_id: str, record_id: str, actor: str) -> dict[str, Any]:
+def delete_record(state: dict[str, Any], job_id: str, record_id: str, actor: str, report: dict[str, Any] | None = None) -> dict[str, Any]:
     """Delete on a job record (Nov 27 audit). A diary entry is delete_job_record. Any other record
     without a file goes, off any draft's supporting documents; one with a file stays (files are
     never deleted here: Edit it, or Remove it from a diary entry's Edit), as does one that went out
@@ -974,7 +994,7 @@ def delete_record(state: dict[str, Any], job_id: str, record_id: str, actor: str
         dr = daily_record_for(state, job, record_id)
         if not dr:
             raise GateError("That job record can't be deleted here. Reload the page.")
-        return delete_job_record(state, job_id, dr["id"], actor)
+        return delete_job_record(state, job_id, dr["id"], actor, report)
     if rec.get("file_ids"):
         raise GateError("A record with a file stays on the job records. Edit what it says, or file it under another kind.")
     if rec.get("quantities") and not rec.get("quantities_undone"):
