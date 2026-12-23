@@ -135,7 +135,7 @@ class DateTests(Hunt):
         p = self.rows("30/11/2026,Oak Street Kitchen,Al,8,,,,", "03/11/2026,Oak Street Kitchen,Al,8,,,,", "2026-11-05,Oak Street Kitchen,Al,8,,,,")
         self.assertEqual([r["day"] for r in p["records"]], ["2026-11-05"], "not March 11")
         self.assertEqual(len(p["left_out"]), 2)
-        self.assertIn("30/11/2026", p["warnings"][0])
+        self.assertIn("30/11/2026", p["dates"]["message"])
         # A month-first file with one bad day is still month first.
         p = self.rows("30/11/2026,Oak Street Kitchen,Al,8,,,,", "11/03/2026,Oak Street Kitchen,Al,8,,,,", "11/30/2026,Oak Street Kitchen,Al,8,,,,")
         self.assertEqual(([r["day"] for r in p["records"]], p["warnings"]), (["2026-11-03", "2026-11-30"], []))

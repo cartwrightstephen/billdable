@@ -16,6 +16,7 @@ import domain
 import field_import as fi
 import sov
 from test_field_import import TODAY, Company, UndoTests, sheet
+from test_hunt_sheets_dec23 import STYLES, book
 
 HEAD = "Date,Project,Employee,Hours,Cost Code,Quantity,Unit\n"
 FILE = HEAD + "11/30/2026,Oak Street Kitchen,Maria Reyes,8,1,30,ea\n12/01/2026,Oak Street Kitchen,Maria Reyes,8,1,20,ea\n"
@@ -224,6 +225,50 @@ class DraftsFollow(Undoing):
         self.progress()
         out = self.undo(entry)
         self.assertEqual(fi.history(self.state)[0]["drafts"], out["drafts"])
+
+
+class DayFirst(Company):
+    ROWS = "30/11/2026,Oak Street Kitchen,Al,8\n03/11/2026,Oak Street Kitchen,Al,8\n2026-11-05,Oak Street Kitchen,Al,8\n"
+    MAP = {"date": 0, "job": 1, "person": 2, "hours": 3}
+
+    def days(self, rows, **mapping):
+        return self.look(sheet("Date,Project,Employee,Hours\n" + rows), {"mapping": {**self.MAP, **mapping}})
+
+    def test_the_choice_reads_them_and_the_other_way_is_offered(self):
+        p = self.days(self.ROWS)
+        self.assertEqual((p["dates"]["day_first"], p["dates"]["offer"], [r["day"] for r in p["records"]]), (False, True, ["2026-11-05"]))
+        self.assertIn("30/11/2026", p["dates"]["message"])
+        p = self.days(self.ROWS, day_first=True)
+        self.assertEqual((p["dates"], [r["day"] for r in p["records"]], p["left_out"]), ({"day_first": True, "written": True, "offer": False, "message": ""}, ["2026-11-03", "2026-11-05", "2026-11-30"], []))
+
+    def test_month_first_is_the_default_and_says_nothing_when_nothing_shows_otherwise(self):
+        p = self.days("03/11/2026,Oak Street Kitchen,Al,8\n")
+        self.assertEqual((p["records"][0]["day"], p["dates"]), ("2026-03-11", {"day_first": False, "written": True, "offer": False, "message": ""}))
+        self.assertFalse(self.days("2026-11-05,Oak Street Kitchen,Al,8\n")["dates"]["written"], "no choice to make")
+
+    def test_day_first_chosen_for_a_month_first_file(self):
+        p = self.days("11/30/2026,Oak Street Kitchen,Al,8\n11/03/2026,Oak Street Kitchen,Al,8\n", day_first=True)
+        self.assertEqual((p["records"], p["dates"]["offer"], len(p["left_out"])), ([], True, 2), "11/03 isn't guessed either")
+        self.assertIn("11/30/2026", p["dates"]["message"])
+
+    def test_a_file_that_mixes_them_offers_the_other_way(self):
+        rows = "30/11/2026,Oak Street Kitchen,Al,8\n11/30/2026,Oak Street Kitchen,Al,8\n"
+        for first in (False, True):
+            p = self.days(rows, day_first=first)
+            self.assertEqual((len(p["records"]), len(p["left_out"]), p["dates"]["offer"]), (1, 1, True))
+
+    def test_it_is_remembered_with_the_columns(self):
+        s = sheet("Date,Project,Employee,Hours\n" + self.ROWS)
+        self.assertFalse(fi.suggest(self.state, s)["mapping"]["day_first"])
+        self.bring(s, {"mapping": {**self.MAP, "day_first": True}})
+        self.assertTrue(fi.suggest(self.state, s)["mapping"]["day_first"])
+        self.assertEqual(self.look(sheet("Date,Project,Employee,Hours\n04/11/2026,Oak Street Kitchen,Al,8\n"))["records"][0]["day"], "2026-11-04")
+
+    def test_excels_own_dates_are_read_the_same_either_way(self):
+        s = fi.read_file(".xlsx", book([("A", "", [["Date", "Project", "Employee", "Hours"], [(46329, 1), "Oak Street Kitchen", "Al", 8], [(46329.5, 4), "Oak Street Kitchen", "Bo", 8]])], STYLES))
+        for first in (False, True):
+            p = self.look(s, {"mapping": {**self.MAP, "day_first": first}})
+            self.assertEqual(([r["day"] for r in p["records"]], p["dates"]["written"]), (["2026-11-03"], False))
 
 
 if __name__ == "__main__":

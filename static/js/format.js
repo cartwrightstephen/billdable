@@ -114,6 +114,12 @@ export function fmtDate(iso) {
   return d ? d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "—";
 }
 
+// With its weekday, where a day read wrong should be easy to see: "Tue, Nov 3, 2026".
+export function fmtDay(iso) {
+  const d = toDate(iso);
+  return d ? `${d.toLocaleDateString("en-US", { weekday: "short" })}, ${fmtDate(iso)}` : "—";
+}
+
 export function fmtDateTime(iso) {
   const d = toDate(iso);
   if (!d) return "—";

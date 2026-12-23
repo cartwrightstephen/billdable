@@ -286,11 +286,11 @@ def suggest(state: dict[str, Any], sheet: dict[str, Any]) -> dict[str, Any]:
     heads = sheet["heads"]
     kept = next((m for m in state.get("field_import_maps") or [] if m["signature"] == _signature(heads)), None)
     if kept:
-        return {"mapping": dict(kept["mapping"]), "app": kept.get("app", ""), "name": kept["name"], "saved": kept["at"][:10], "sure": True}
+        return {"mapping": {"day_first": False, **kept["mapping"]}, "app": kept.get("app", ""), "name": kept["name"], "saved": kept["at"][:10], "sure": True}
     for key, preset in PRESETS.items():
         if all(n in heads for n in preset["needs"]):
             mapping: dict[str, Any] = dict(_named(heads, preset["columns"]))
-            mapping["minutes"] = bool(preset.get("minutes"))
+            mapping["minutes"], mapping["day_first"] = bool(preset.get("minutes")), False
             try:
                 clean_mapping(mapping, sheet)
                 sure = True
@@ -306,7 +306,7 @@ def suggest(state: dict[str, Any], sheet: dict[str, Any]) -> dict[str, Any]:
     if "hours" in guessed:
         for f in ("start", "end", "break"):
             guessed.pop(f, None)
-    return {"mapping": {**guessed, "minutes": False}, "app": "", "name": "", "saved": "", "sure": False}
+    return {"mapping": {**guessed, "minutes": False, "day_first": False}, "app": "", "name": "", "saved": "", "sure": False}
 
 
 def clean_mapping(raw: Any, sheet: dict[str, Any]) -> dict[str, Any]:
@@ -325,6 +325,7 @@ def clean_mapping(raw: Any, sheet: dict[str, Any]) -> dict[str, Any]:
             raise _refused("Pick a column of this file.", fields={field: "Pick a column of this file."})
         out[field] = n
     out["minutes"] = raw.get("minutes") in (True, "1", "minutes")
+    out["day_first"] = raw.get("day_first") in (True, "1", "day")
     errors = {}
     if "date" not in out:
         errors["date"] = "Pick the column with the date."
@@ -356,19 +357,30 @@ _SLASHED = re.compile(r"(?<!\d)(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}|\d{2})(?!\d)")
 _ISO = re.compile(r"(?<!\d)\d{4}[-/]\d{1,2}[-/]\d{1,2}(?!\d)")
 
 
-def day_first(sheet: dict[str, Any], mapping: dict[str, Any]) -> str:
-    """A date of the file that can only be read day first ("30/11/2026"), when no other can only be
-    read month first; or "". Then 03/11/2026 beside it is November 3, not March 11: none are guessed."""
-    seen = ""
+def date_order(sheet: dict[str, Any], mapping: dict[str, Any]) -> dict[str, Any]:
+    """The file's dates written with slashes (03/11/2026): {day_first: the order chosen, written: whether
+    there are any, offer: whether the other order reads some this one can't, message, unsure}. unsure: one
+    can only be read the other way and none only this way, so the rest aren't guessed. An ISO date, one with
+    its month in words and an Excel date say the same in either order."""
+    chosen, written, days, months = bool(mapping.get("day_first")), False, "", ""
     for _, cells in sheet["rows"]:
-        hit = _SLASHED.search(cells[mapping["date"]][:60]) if mapping["date"] < len(cells) else None
-        if hit and not _ISO.match(cells[mapping["date"]]):
+        text = cells[mapping["date"]][:60] if mapping["date"] < len(cells) else ""
+        hit = None if _ISO.match(text) else _SLASHED.search(text)
+        if hit:
+            written = True
             first, second = int(hit.group(1)), int(hit.group(2))
-            if first <= 12 < second <= 31:
-                return ""
             if second <= 12 < first <= 31:
-                seen = seen or hit.group(0)
-    return seen
+                days = days or hit.group(0)
+            elif first <= 12 < second <= 31:
+                months = months or hit.group(0)
+    other, this = (months, days) if chosen else (days, months)
+    here, there = ("day first", "month first") if chosen else ("month first", "day first")
+    message = ""
+    if other and this:
+        message = f"Some dates in this file can only be read {there}, like {other}, and some {here}, like {this}. The rows that can't be read {here} are left out."
+    elif other:
+        message = f"The dates in this file look {there}, like {other}, so 03/11/2026 can't be told from {'November 3' if chosen else 'March 11'}. Those rows are left out."
+    return {"day_first": chosen, "written": written, "offer": bool(other), "message": message, "unsure": other if not this else ""}
 
 
 def _days_named(raw: str) -> int:
@@ -377,8 +389,8 @@ def _days_named(raw: str) -> int:
     return len(set(_ISO.findall(text)) or {hit.group(0) for hit in _SLASHED.finditer(text)})
 
 
-def day_of(raw: str) -> str:
-    """The day a cell names, YYYY-MM-DD, or "". US order (month first) for 11/3/2026; a time after
+def day_of(raw: str, day_first: bool = False) -> str:
+    """The day a cell names, YYYY-MM-DD, or "". US order (month first) for 11/3/2026 unless day_first; a time after
     the day is ignored; a bare number of five digits is an Excel day."""
     text = raw.strip()[:60]
     y = m = d = 0
@@ -386,6 +398,8 @@ def day_of(raw: str) -> str:
         y, m, d = (int(g) for g in hit.groups())
     elif hit := _SLASHED.search(text):
         m, d, y = (int(g) for g in hit.groups())
+        if day_first:
+            m, d = d, m
     elif hit := re.search(r"\b([A-Za-z]{3,9})\.? (\d{1,2})(?:st|nd|rd|th)?,? (\d{4})\b", text):
         m, d, y = _MONTHS.get(hit.group(1)[:3].lower(), 0), int(hit.group(2)), int(hit.group(3))
     elif hit := re.search(r"\b(\d{1,2})[ -]([A-Za-z]{3,9})\.?,?[ -](\d{4})\b", text):
@@ -576,7 +590,7 @@ def _parse_rows(sheet: dict[str, Any], mapping: dict[str, Any], app: str, today:
     from domain import START_BACK_DAYS
     many = bool((PRESETS.get(app) or {}).get("many_people"))
     earliest = (date.fromisoformat(today) - timedelta(days=START_BACK_DAYS)).isoformat()
-    backwards = day_first(sheet, mapping)
+    order = date_order(sheet, mapping)
     figures = [mapping[f] for f in ("hours", "ot_hours", "dt_hours", "quantity") if f in mapping]
     # One 7,5 in the file and its 1,250 may be one and a quarter: neither is read.
     decimal_comma = any(_ODD_COMMA.search(cells[at]) for _, cells in sheet["rows"] for at in figures if at < len(cells))
@@ -591,7 +605,7 @@ def _parse_rows(sheet: dict[str, Any], mapping: dict[str, Any], app: str, today:
 
         first = next((c for c in cells if c), "")
         name = cell("person") or " ".join(x for x in (cell("first_name"), cell("last_name")) if x)
-        day = day_of(cell("date"))
+        day = day_of(cell("date"), order["day_first"])
         if any(_is_total(cell(f)) for f in ("date", "person", "last_name", "job", "job_no", "item", "description")) or not day and (
                 _is_total(first) or sov.TOTAL_RE.match(first)):
             leave("It looks like a total.")
@@ -602,8 +616,8 @@ def _parse_rows(sheet: dict[str, Any], mapping: dict[str, Any], app: str, today:
         if _days_named(cell("date")) > 1:
             leave("It names more than one day.")
             continue
-        if backwards and _SLASHED.search(cell("date")) and not _ISO.match(cell("date")):
-            leave(f"Its day could be read two ways: this file's dates look day first, like {backwards}.")
+        if order["unsure"] and _SLASHED.search(cell("date")) and not _ISO.match(cell("date")):
+            leave(f"Its day could be read two ways: this file's dates look {'month' if order['day_first'] else 'day'} first, like {order['unsure']}.")
             continue
         if day > today or day < earliest:
             leave("Its date is in the future." if day > today else "Its date is too long ago.")
@@ -952,9 +966,6 @@ def preview(state: dict[str, Any], entry: dict[str, Any], sheet: dict[str, Any],
     same = next((e for e in reversed(state.get("field_imports") or []) if e["status"] == "done" and e.get("digest") == _digest(sheet)), None)
     if same:
         warnings.append(f"The same rows were imported on {_day_words(same['at'])} by {same['by']}, to {', '.join(same['jobs'])[:200]}. Importing them to another job, or again, counts them twice.")
-    if backwards := day_first(sheet, mapping):
-        warnings.append(f"The dates in this file look day first, like {backwards}, so 03/11/2026 can't be told from March 11. "
-                        "Those rows are left out. Export the file again with dates like 11/30/2026 or 2026-11-30.")
     hidden = sum(1 for n, _ in sheet["rows"] if n in sheet.get("hidden", ()))
     if hidden:
         used = sum(1 for r in records if r["on"] for n in r["rows"] if n in sheet["hidden"])
@@ -970,7 +981,7 @@ def preview(state: dict[str, Any], entry: dict[str, Any], sheet: dict[str, Any],
         "mapping": mapping, "jobs": sorted(named.values(), key=lambda j: (bool(j["job_id"]), j["text"].lower())),
         "records": records, "left_out": left[:100], "left_out_total": len(left), "waiting_rows": waiting,
         "skipped_rows": sum(j["rows"] for j in named.values() if j["job_id"] == SKIP),
-        "hidden_rows": hidden, "held": sum(1 for r in records if r["held"] and not r["on"]),
+        "dates": {k: v for k, v in date_order(sheet, mapping).items() if k != "unsure"}, "hidden_rows": hidden, "held": sum(1 for r in records if r["held"] and not r["on"]),
         "warnings": warnings, "can_import": 0 if waiting else sum(1 for r in records if r["on"]),
     }
     result["basis"] = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()[:32]

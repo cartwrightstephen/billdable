@@ -53,7 +53,7 @@ class ExcelNumberTests(unittest.TestCase):
 
     def test_times_are_times_not_parts_of_a_day_when_asked(self):
         data = book([("Sheet1", "", [self.HEAD, self.ROW])], STYLES)
-        self.assertEqual(qbo_csv.xlsx_to_csv(data, digits=3, times=True).splitlines()[1], "11/30/2026,Al,8:30,11/30/2026 7:00,15:30,25%,30")
+        self.assertEqual(qbo_csv.xlsx_to_csv(data, digits=3, times=True).splitlines()[1], "2026-11-30,Al,8:30,2026-11-30 7:00,15:30,25%,30")
         self.assertEqual(qbo_csv.xlsx_to_csv(data).splitlines()[1], "11/30/2026,Al,0.354166666666667,11/30/2026,0.645833333333333,0.25,30", "a payments file: days only")
 
     def test_the_other_day_count_of_an_old_mac_file(self):

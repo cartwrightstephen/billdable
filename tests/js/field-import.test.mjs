@@ -74,10 +74,10 @@ test("columns not known are asked for; the choice is sent as numbers and the pre
   assert.match(html, /<option value="1">&lt;i&gt;Who&lt;\/i&gt;<\/option>/);
   assert.doesNotMatch(html, /<img|<b>time|style=|onclick=/);
   assert.equal(dom.requests.some(r => r.path.endsWith("/preview")), false, "nothing is read until the columns are said");
-  dom.all['[data-form-key="fieldmap"] [data-field]'] = [["date", "0"], ["person", "1"], ["hours", "2"], ["job", ""], ["minutes", "minutes"]].map(([field, value]) => ({ dataset: { field }, value }));
+  dom.all['[data-form-key="fieldmap"] [data-field]'] = [["date", "0"], ["person", "1"], ["hours", "2"], ["job", ""], ["minutes", "minutes"], ["day_first", "day"]].map(([field, value]) => ({ dataset: { field }, value }));
   await fi.actions["fi-columns-done"]();
   const sent = dom.requests.find(r => r.path.endsWith("/preview")).body;
-  assert.deepEqual([sent.id, sent.mapping, sent.jobs, sent.off, sent.again], ["fim-1", { date: 0, person: 1, hours: 2, minutes: true }, {}, [], []]);
+  assert.deepEqual([sent.id, sent.mapping, sent.jobs, sent.off, sent.again], ["fim-1", { date: 0, person: 1, hours: 2, minutes: true, day_first: true }, {}, [], []]);
   assert.match(sent.today, /^\d{4}-\d\d-\d\d$/);
   html = fi.fieldImportHtml();
   assert.match(html, /The &lt;Annex&gt;/);
@@ -140,4 +140,27 @@ test("a record that may count work twice starts unticked and says why; ticking i
   onChange(stubEl({ dataset: { fiOn: "0" }, checked: false })); await tick();
   const key = "ja|2026-11-30";
   assert.deepEqual(dom.requests.filter(r => r.path.endsWith("/preview")).map(r => [r.body.on, r.body.off]), [[[], []], [[key], []], [[], [key]]]);
+});
+
+test("dates: the order is a choice on both screens, offered beside the rows left out, and the ticks start over", async () => {
+  page.setMe({ name: "Pat", company_id: "co-p", role: "owner" });
+  core.setState(company());
+  answer({ "/api/import/field/file": { status: 200, body: look(false) }, "/api/import/field/preview": { status: 200, body: shown({
+    dates: { day_first: false, written: true, offer: true, message: "The dates in this file look day first, like 30/11/2026." } }) } });
+  await fi.takeFieldFile(file("time.csv"));
+  assert.match(fi.fieldImportHtml(), /<select id="fi-day-first"[^>]*><option value="month" selected>Month first, like 11\/3\/2026<\/option><option value="day">/);
+  page.setMe({ name: "Pat", company_id: "co-p", role: "owner" });
+  answer({ "/api/import/field/file": { status: 200, body: look(true) }, "/api/import/field/preview": { status: 200, body: shown({
+    dates: { day_first: false, written: true, offer: true, message: "The dates in this file look day first, like 30/11/2026." } }) } });
+  await fi.actions["fi-cancel"]();
+  dom.requests.length = 0;
+  await fi.takeFieldFile(file("time.csv"));
+  const html = fi.fieldImportHtml();
+  assert.match(html, /look day first, like 30\/11\/2026\.<\/div><button class="btn small secondary" data-action="fi-dates">Read them day first</);
+  assert.match(html, /· Mon, Nov 30, 2026<\/label>/);
+  onChange(stubEl({ dataset: { fiOn: "0" }, checked: false })); await tick();
+  await fi.actions["fi-dates"]();
+  onChange(stubEl({ dataset: { fiDates: "1" }, value: "month" })); await tick();
+  assert.deepEqual(dom.requests.filter(r => r.path.endsWith("/preview")).map(r => [r.body.mapping.day_first ?? false, r.body.off.length]), [[false, 0], [false, 1], [true, 0], [false, 0]]);
+  await fi.actions["fi-cancel"]();
 });

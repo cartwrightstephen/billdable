@@ -363,8 +363,8 @@ class _SheetRows:
                 at = self.day_zero + timedelta(days=float(v))
                 if self.times and style != "date":
                     at += timedelta(seconds=30)
-                    return f"{at:%m/%d/%Y} {at.hour}:{at.minute:02d}"
-                return at.strftime("%m/%d/%Y")
+                    return f"{at:%Y-%m-%d} {at.hour}:{at.minute:02d}"
+                return at.strftime("%Y-%m-%d" if self.times else "%m/%d/%Y")
             except OverflowError:  # past the year 9999: not a date, keep the number
                 return v
         if self.digits is not None and kind in (None, "n") and re.fullmatch(r"-?\d+(\.\d+)?([eE][-+]?\d+)?", v):
@@ -384,7 +384,7 @@ def read_xlsx(data: bytes, digits: int | None = None, times: bool = False) -> di
     Numbers stay as written, or with `digits` are rounded to that many decimals (Excel keeps 0.1 * 3
     as 0.30000000000000004), and a percent keeps its %; a cell in a date format becomes MM/DD/YYYY.
     With `times` a time is written as one, 8:30, not as the part of a day Excel keeps (0.354), and a
-    date with a time has both. Anything unreadable, or past the limits, gives the text ""."""
+    date is YYYY-MM-DD, with its time when it has one, so no order of day and month is in question. Anything unreadable, or past the limits, gives the text ""."""
     nothing: dict[str, Any] = {"text": "", "sheets": [], "hidden": set()}
     try:
         if contract_import._zip_directory_size(data) > contract_import.MAX_ZIP_DIRECTORY:
