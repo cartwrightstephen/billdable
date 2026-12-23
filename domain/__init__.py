@@ -7182,6 +7182,61 @@ def _field_totals_change(state: dict[str, Any], job: dict[str, Any], changes: li
     return "" if any(inv["status"] in DRAFT_STATUSES for inv in job["invoices"]) else f" {draft['number']} came off: nothing is left to bill."
 
 
+def draft_after_undo(state: dict[str, Any], job: dict[str, Any], before: dict[str, int]) -> str:
+    """Undo import took quantities off these lines (`before`: each one's field total until then). An open draft
+    that bills them is drafted again without them, by the path a correction by hand takes (_redraft): its
+    number, paperwork, notes and choices stay and its signatures don't. A figure typed on it stays, and
+    a draft with the client, or whose changed amounts a redraft would lose, is left alone. Returns
+    what became of it in words, "" when it billed none of them."""
+    from domain.daily import field_as_first
+    draft = next((inv for inv in job["invoices"] if inv["status"] in DRAFT_STATUSES), None)
+    if job.get("work_status") == "complete" or (draft and draft.get("retainage_release")):
+        return ""   # a finished job's pay app bills every line whole; a retainage release bills no work
+    billed_qty = sov.billed(job, skip=draft)["qty_by_line"]
+    on_draft = {e["line_id"]: e for e in (draft or {}).get("sov_sheet") or []}
+    lower, typed = [], []
+    for line in sov.lines(job):
+        if line["id"] not in before or line["done_milli"] <= sov.suggested_done(line, billed_qty.get(line["id"], 0)):
+            continue
+        at_draft = on_draft.get(line["id"], {}).get("field_milli_at_draft", before[line["id"]])
+        (typed if draft and line["done_milli"] != at_draft else lower).append(line)
+    if not lower and not typed:
+        return ""
+    if draft and _with_client(draft):
+        return (f"{draft['number']} wasn't changed: it is with the client for review and still bills what this import added. "
+                "Record their answer or delete the draft, then correct it.")
+    kept = " and ".join(f"{_qty_words(line, line['done_milli'])} of {sov_line_name(line)}" for line in typed)
+    if not lower:
+        return f"{draft['number']} wasn't changed: {kept} {'was' if len(typed) == 1 else 'were'} typed on it by hand. Check it, and enter the right quantity on it if it counted this import."
+    was = {line["id"]: line["done_milli"] for line in lower}
+    for line in lower:
+        line["done_milli"] = sov.suggested_done(line, billed_qty.get(line["id"], 0))
+    chosen = (draft or {}).get("sov_overrides") or {}
+    if chosen:
+        pending = sum(co["amount_cents"] for co in unsigned_cos_in_billing(job))
+        left = sov.this_period(job, skip=draft)["total_cents"] + pending
+        if left > 0 and sov.with_amounts(job, sov.this_period(job, skip=draft), chosen, skip=draft)["total_cents"] + pending <= 0:
+            for line in lower:   # draft_invoice would go back to the suggested amounts (it can't draft $0)
+                line["done_milli"] = was[line["id"]]
+            return (f"{draft['number']} wasn't changed: drafting it again would lose the amounts changed on it by hand, and it still bills what this import added. "
+                    "Change its amounts, or delete the draft.")
+    for line in lower:
+        field_as_first(line)
+    if not draft:
+        return ""
+    _redraft(state, job, draft, "after an import was undone")
+    new = next((inv for inv in job["invoices"] if inv["status"] in DRAFT_STATUSES), None)
+    if not new:
+        return f"{draft['number']} came off: nothing is left to bill."
+    said = f"{new['number']} went from {money(draft['amount_cents'])} to {money(new['amount_cents'])}."
+    if kept:
+        said += f" The {kept} typed on it by hand {'stays' if len(typed) == 1 else 'stay'}: check {'it' if len(typed) == 1 else 'them'}."
+    for line in lower:
+        if line["id"] in (new.get("sov_overrides") or {}):
+            said += f" The {money(new['sov_overrides'][line['id']])} changed by hand on {sov_line_name(line)} stays: check it."
+    return said
+
+
 def correct_field_total(state: dict[str, Any], job_id: str, line_id: str, qty: Any, reason: Any, actor: str = "owner",
                         below_billed: bool = False) -> dict[str, Any]:
     """Change what the field has recorded on a line: a wrong quantity on a job record or an imported

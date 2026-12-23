@@ -361,6 +361,8 @@ def add_daily_record(state: dict[str, Any], job_id: str, notes: str, actor: str 
         rec["quantities_not_applied"] = not_applied
     state.setdefault("daily_records", []).append(rec)
     job.setdefault("daily_records", []).append(rec["id"])
+    if added:
+        rec["field_base"] = _beside_records(state, job, {row["line_id"] for row in added})   # for changed_since
     label = f"Diary entry {day}"
     if quantities:
         label += f": {_qty_words(job, quantities)}"[:160]
@@ -664,6 +666,61 @@ def _added_rows(rec: dict[str, Any]) -> list[dict[str, Any]]:
     return [] if rec.get("quantities_not_applied") else list((rec.get("sections") or {}).get("quantities") or [])
 
 
+def _beside_records(state: dict[str, Any], job: dict[str, Any], line_ids: Any) -> dict[str, int]:
+    """What each line's field total holds beside what the job's records and imports added: what was there
+    first, and every correction by hand. Adding or taking off a record moves both, so it only changes
+    when the total is changed some other way (Correct field total, a schedule edited lower)."""
+    import sov
+    ids = set(job.get("daily_records") or [])
+    said = [_added_rows(d) for d in state.get("daily_records", []) if d.get("id") in ids] + [r.get("quantities") or [] for r in job.get("records", [])]
+    added: dict[str, int] = {}
+    for row in (row for rows in said for row in rows):
+        added[row["line_id"]] = added.get(row["line_id"], 0) + int(row["qty_milli"])
+    return {line["id"]: sov.field_total(line) - added.get(line["id"], 0) for line in sov.lines(job) if line["id"] in line_ids}
+
+
+def changed_since(state: dict[str, Any], job: dict[str, Any], recs: list[dict[str, Any]]) -> list[str]:
+    """Why these daily records' quantities can't come off, a line at a time: its field total was changed
+    by hand since one was saved, so taking its quantity off would give neither the figure from before nor the one
+    typed. A record saved before `field_base` was kept is refused only when less than it added is left."""
+    from domain import _qty_words as words, sov_line_name
+    import sov
+    adds: dict[str, int] = {}
+    base: dict[str, set[int]] = {}
+    for rec in recs:
+        for row in _added_rows(rec):
+            adds[row["line_id"]] = adds.get(row["line_id"], 0) + int(row["qty_milli"])
+            if row["line_id"] in (rec.get("field_base") or {}):
+                base.setdefault(row["line_id"], set()).add(int(rec["field_base"][row["line_id"]]))
+    now_beside = _beside_records(state, job, adds)
+    out = []
+    for line in sov.lines(job):
+        if line["id"] not in adds:
+            continue
+        total = sov.field_total(line)
+        moved = {now_beside[line["id"]] - was for was in base.get(line["id"], ())} - {0}
+        if not moved and total >= adds[line["id"]]:
+            continue
+        back = max(total - next(iter(moved)), adds[line["id"]]) if len(moved) == 1 else 0
+        if back and back <= line["qty_milli"]:
+            to_do = f"Set it back to {words(line, back)} with Correct field total on the Schedule of values card first. You can correct it again after."
+        else:
+            to_do = f"Set it to at least {words(line, adds[line['id']])} with Correct field total on the Schedule of values card first, and check it after."
+        if not moved:
+            to_do = f"These records added {words(line, adds[line['id']])}. " + to_do
+        if job.get("work_status") == "complete":
+            to_do = "The work is marked done, so press Undo done first. " + to_do
+        out.append(f"{job['name']}, {sov_line_name(line)}: its field total was changed by hand since, and is now {words(line, total)}. {to_do}")
+    return out
+
+
+def field_as_first(line: dict[str, Any]) -> None:
+    """A line back where it stood before its first record has no field total of its own again (_take_off)."""
+    if "field_milli" in line and line.get("field_first_milli") == line["field_milli"] == line["done_milli"]:
+        line.pop("field_milli")
+        line.pop("field_first_milli")
+
+
 def _take_off(state: dict[str, Any], job: dict[str, Any], rec: dict[str, Any], rows: list[dict[str, Any]]) -> None:
     """Take what a daily record added off the field totals, for its Edit, its Delete and Undo import.
     A line no record had added to before (field_first_milli) goes back to having no field total of its
@@ -678,9 +735,7 @@ def _take_off(state: dict[str, Any], job: dict[str, Any], rec: dict[str, Any], r
         if not line:
             continue
         line["field_milli"] = max(0, sov.field_total(line) - int(row["qty_milli"]))
-        if line.get("field_first_milli") == line["field_milli"] == line["done_milli"]:
-            line.pop("field_milli")
-            line.pop("field_first_milli")
+        field_as_first(line)
         if line.get("from_daily_on") == record_day(rec):   # the day the total last moved is another record's now
             days = [record_day(d) for d in others if any(r["line_id"] == line["id"] for r in _added_rows(d))]
             line.pop("from_daily_on")
@@ -811,6 +866,7 @@ def update_job_record(state: dict[str, Any], job_id: str, daily_id: str, notes: 
             rec["quantities_not_applied"] = not_applied
         else:
             rec.pop("quantities_not_applied", None)
+        rec["field_base"] = _beside_records(state, job, {row["line_id"] for row in added})
     rec["notes"] = notes
     keep_attached = [rid for rid in rec.get("attachments", []) if rid in linked]
     for k in ("crew_count",):
@@ -870,7 +926,7 @@ def _billed_since(job: dict[str, Any], rec: dict[str, Any]) -> dict[str, Any] | 
 def delete_job_record(state: dict[str, Any], job_id: str, daily_id: str, actor: str) -> dict[str, Any]:
     """Delete a whole saved job record (Nov 27 audit): its Diary and the day's details go, and the
     quantities it added come off the field totals. Refused once a sent pay app may have billed
-    those quantities, as Edit is. Each row it made goes as Remove on Edit takes it off
+    those quantities, as Edit is, and when a line's total was changed by hand since (changed_since). Each row it made goes as Remove on Edit takes it off
     (_drop_typed_record): a row with a file, or one that went out with a pay app, stays on the job
     records on its own, so no file is ever deleted here. Audited."""
     from domain import GateError, _open_job, _refresh_draft_gate, audit
@@ -883,6 +939,9 @@ def delete_job_record(state: dict[str, Any], job_id: str, daily_id: str, actor: 
     if sent:
         raise GateError(f"The quantities on this job record may be billed on {sent['number']}, which has gone to the client, so it can't be deleted. "
                         "Change the field total with Correct field total on the Schedule of values card, and Edit the record's words.")
+    changed = changed_since(state, job, [rec])
+    if changed:
+        raise GateError("This job record can't be deleted yet, and nothing was changed.", changed)
     old_rows = _added_rows(rec)
     if old_rows:
         _take_off(state, job, rec, old_rows)

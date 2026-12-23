@@ -1082,7 +1082,7 @@ def _keep_columns(state: dict[str, Any], sheet: dict[str, Any], result: dict[str
 def _undo_blocked(state: dict[str, Any], entry: dict[str, Any]) -> tuple[list[tuple[dict[str, Any], dict[str, Any]]], list[str]]:
     """The import's job records still there, and why they can't all come off."""
     from domain import DRAFT_STATUSES
-    from domain.daily import _billed_since, record_day
+    from domain.daily import _billed_since, changed_since, record_day
     jobs = {j["id"]: j for j in state.get("jobs", [])}
     daily = {d["id"]: d for d in state.get("daily_records", [])}
     there, why = [], []
@@ -1099,13 +1099,17 @@ def _undo_blocked(state: dict[str, Any], entry: dict[str, Any]) -> tuple[list[tu
                                                 for item in inv.get("packet") or [] for a in item.get("attachments") or [] if a.get("record_id") in ids), None)
         if sent:
             why.append(f"{job['name']}, {record_day(rec)}: it may be billed on {sent['number']}, which has gone to the client.")
+    for job in {job["id"]: job for job, _ in there}.values():
+        if not job.get("closed"):
+            why += changed_since(state, job, [rec for j, rec in there if j is job])
     return there, list(dict.fromkeys(why))
 
 
 def undo(state: dict[str, Any], import_id: str, actor: str) -> dict[str, Any]:
     """Undo import: every job record it made comes off, as Delete takes one off, or none do when one
-    may be billed. The file stays with the import, marked undone."""
-    from domain import DRAFT_STATUSES, GateError, delete_job_record, utcnow
+    may be billed or a line's field total was changed by hand since. An open draft that billed them is
+    drafted again without them (domain.draft_after_undo). The file stays with the import, marked undone."""
+    from domain import GateError, audit, delete_job_record, draft_after_undo, utcnow
     from domain.daily import _added_rows
     entry = next((e for e in state.get("field_imports") or [] if e["id"] == import_id and e["status"] != "waiting"), None)
     if not entry:
@@ -1115,15 +1119,17 @@ def undo(state: dict[str, Any], import_id: str, actor: str) -> dict[str, Any]:
     there, why = _undo_blocked(state, entry)
     if why:
         raise GateError("This import can't be undone, and nothing was changed.", why)
-    added = {row["line_id"] for _, rec in there for row in _added_rows(rec)}
+    jobs = {job["id"]: job for job, _ in there}
+    added = {(job["id"], row["line_id"]) for job, rec in there for row in _added_rows(rec)}
+    before = {i: {line["id"]: sov.field_total(line) for line in sov.lines(job) if (i, line["id"]) in added} for i, job in jobs.items()}
     for job, rec in there:
         delete_job_record(state, job["id"], rec["id"], actor)
-    entry["status"], entry["undone"] = "undone", {"by": actor, "at": utcnow()}
+    drafts = [said for i, job in jobs.items() if (said := draft_after_undo(state, job, before[i]))]
+    for i, job in jobs.items():
+        audit(state, i, "field_import_undone", f"{actor} undid the import of {entry['name']}.", actor)
+    entry["status"], entry["undone"] = "undone", {"by": actor, "at": utcnow(), "drafts": drafts}
     # What this import taught (the columns, each name's job) may be why it is undone: asked again.
     state["field_import_maps"] = [m for m in state.get("field_import_maps") or [] if m.get("from") != entry["id"]]
-    jobs = {job["id"]: job for job, _ in there}
-    drafts = [inv["number"] for job in jobs.values() for inv in job.get("invoices", []) if inv.get("status") in DRAFT_STATUSES
-              and any(e.get("qty_milli_to_date", 0) > sov.field_total(line) for e in inv.get("sov_sheet") or [] for line in sov.lines(job) if line["id"] == e["line_id"] in added)]
     return {"id": entry["id"], "records": len(there), "drafts": drafts}
 
 
@@ -1132,7 +1138,8 @@ def history(state: dict[str, Any], limit: int = 10) -> list[dict[str, Any]]:
     out = []
     for e in reversed([e for e in state.get("field_imports") or [] if e["status"] != "waiting"]):
         out.append({"id": e["id"], "name": e["name"], "source": e["source"], "file_id": e["file_id"], "by": e["by"], "at": e["at"], "status": e["status"],
-                    "records": len(e.get("made") or []), "jobs": e.get("jobs") or [], "left_out": e.get("left_out", 0)})
+                    "records": len(e.get("made") or []), "jobs": e.get("jobs") or [], "left_out": e.get("left_out", 0),
+                    "drafts": (e.get("undone") or {}).get("drafts") or []})
         if len(out) >= limit:
             break
     return out

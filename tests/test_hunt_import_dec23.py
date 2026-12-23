@@ -281,7 +281,7 @@ class UndoHunt(Hunt):
         entry, _ = self.bring(sheet(self.FILE))
         domain.record_sov_progress(self.state, self.job["id"], {line["id"]: sov.fmt_qty(sov.field_total(line)) for line in sov.lines(self.job)[:1]})
         number = self.job["invoices"][-1]["number"]
-        self.assertEqual(fi.undo(self.state, entry["id"], "Ann")["drafts"], [number])
+        self.assertEqual(fi.undo(self.state, entry["id"], "Ann")["drafts"], [f"{number} came off: nothing is left to bill."])
 
     def test_a_wrong_pick_isnt_remembered_after_undo(self):
         s = sheet(HEAD + "11/30/2026,The Annex,Al,8,,,,\n")
