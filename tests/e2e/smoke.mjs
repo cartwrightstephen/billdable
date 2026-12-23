@@ -26,6 +26,31 @@ async function step(name, fn) {
 const browser = await chromium.launch();
 const errors = [];
 
+// Playwright 1.47 (GitHub's runner) looks again from inside the page with eval, which the app's
+// content policy refuses: a waitForFunction not true at the first look failed there and nowhere
+// else. So every page looks again from here instead, on each new context the steps make.
+async function waitUntil(p, fn, arg, { timeout = 30_000 } = {}) {
+  const end = Date.now() + timeout;
+  for (;;) {
+    try {
+      const got = await p.evaluateHandle(fn, arg);
+      if (await got.evaluate((v) => !!v)) return got;   // as Playwright's does: some steps read it
+      await got.dispose();
+    } catch (err) {
+      // The page was going somewhere else: look again on the new one.
+      if (!/context was destroyed|navigat|Cannot find context|JSHandle is disposed/i.test(String(err.message))) throw err;
+    }
+    if (Date.now() > end) throw new Error(`waitForFunction: not true after ${timeout} ms: ${String(fn).slice(0, 300)}`);
+    await new Promise((done) => setTimeout(done, 50));
+  }
+}
+const newContext = browser.newContext.bind(browser);
+browser.newContext = async (...options) => {
+  const context = await newContext(...options);
+  context.on("page", (p) => { p.waitForFunction = (fn, arg, opts) => waitUntil(p, fn, arg, opts); });
+  return context;
+};
+
 async function signedInPage(viewport) {
   const context = await browser.newContext({ viewport });
   const page = await context.newPage();
