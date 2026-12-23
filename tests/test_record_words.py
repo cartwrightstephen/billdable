@@ -263,6 +263,24 @@ class SayingTests(unittest.TestCase):
             self.assertLess(time.monotonic() - began, 10, text[:20])
 
 
+class LettersAndDigitsTests(unittest.TestCase):
+    def test_a_raised_two_is_no_day_of_the_month(self):
+        self.assertEqual(short(read_day("hung 400 ft² of drywall", CONTEXT)), {"qty": ["dw 400"]})
+        for text in ("on the ² we set it", "①", "٣ toilets", "½", "Ⅷ hours"):
+            read_day(text, CONTEXT)
+
+    def test_a_vulgar_fraction_is_part_of_its_number(self):
+        self.assertEqual(short(read_day("Ben 8½ hours", CONTEXT)), {"crew": [f"{BEN} 8.5"]})
+
+    def test_names_with_accents_match_with_and_without(self):
+        team = {**CONTEXT, "members": [{"id": "a", "name": "José Ramírez"}]}
+        for said in ("José 8 hours", "Jose Ramirez 8 hours", "JOSE\u0301 8 hours"):
+            self.assertEqual([(r["member_id"], r["hours"], r["confidence"]) for r in read_day(said, team)["crew"]], [("a", "8", "sure")], said)
+
+    def test_a_verb_before_a_number_starts_its_own_clause(self):
+        self.assertEqual(short(read_day("removed 300 sf of drywall and hung 100 sf of drywall", CONTEXT)), {"qty": ["dw 100"]})
+
+
 class ContextTests(unittest.TestCase):
     def test_the_context_from_a_company_and_the_draft_saves(self):
         state = new_state()

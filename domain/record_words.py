@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import difflib
 import re
+import unicodedata
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any, Iterable, Optional
@@ -52,7 +53,7 @@ ORDINALS = {w: n for n, w in enumerate("""first second third fourth fifth sixth 
 ORDINALS.update({"thirtieth": 30})
 
 # What a schedule line or a sentence can count in -> one name for it.
-UNITS = {"sf": "SF", "sqft": "SF", "sqf": "SF", "sfs": "SF", "lf": "LF", "lft": "LF", "ft": "FT", "feet": "FT", "foot": "FT", "sy": "SY", "sqyd": "SY",
+UNITS = {"sf": "SF", "sqft": "SF", "sqf": "SF", "sfs": "SF", "lf": "LF", "lft": "LF", "ft²": "SF", "ft": "FT", "feet": "FT", "foot": "FT", "sy": "SY", "sqyd": "SY",
          "cy": "CY", "cuyd": "CY", "yards": "YD", "yard": "YD", "yds": "YD", "yd": "YD", "ea": "EA", "each": "EA", "pc": "EA", "pcs": "EA",
          "piece": "EA", "pieces": "EA", "unit": "EA", "units": "EA", "sheet": "SHEET", "sheets": "SHEET", "sht": "SHEET", "box": "BOX", "boxes": "BOX",
          "bag": "BAG", "bags": "BAG", "roll": "ROLL", "rolls": "ROLL", "gallon": "GAL", "gallons": "GAL", "gal": "GAL", "ton": "TON", "tons": "TON",
@@ -162,20 +163,33 @@ TRADESMEN = _words("""plumber electrician carpenter painter helper laborer appre
 LABELS = {"date": "", "crew": "", "labor": "", "weather": "", "work": "", "notes": "", "note": "", "job": "", "hours": "", "diary": "", "inspection": "", "inspections": "",
           "material": "materials", "materials": "materials", "delivery": "deliveries", "deliveries": "deliveries", "delivered": "deliveries", "punchlist": "punch"}
 
-_TOKEN = re.compile(r"[A-Za-z]+(?:['’&][A-Za-z]+)*(?:-[A-Za-z]+)*|\d+(?:[.,:/]\d+)*|[^\sA-Za-z0-9]")
+_VULGAR = {"½": "1/2", "¼": "1/4", "¾": "3/4", "⅓": "1/3", "⅔": "2/3", "⅛": "1/8", "⅜": "3/8", "⅝": "5/8", "⅞": "7/8"}
+_LETTER = rf"(?:(?![{''.join(_VULGAR)}])[^\W\d_])"   # any alphabet's: José, Peña
+_TOKEN = re.compile(rf"{_LETTER}+(?:['’&]{_LETTER}+)*(?:-{_LETTER}+)*|[0-9]+(?:[.,:/][0-9]+)*|\S")
 _ABBREV = _words("mr mrs ms dr st ave rd blvd no approx hrs hr ft sq lf sf ea in yds pcs jan feb mar apr jun jul aug sep sept oct nov dec mon tue tues wed thu thur thurs fri inc co")
 
 
-class _Tok:
-    __slots__ = ("raw", "low", "start", "end")
+def _plain_letters(text: str) -> str:
+    """José as Jose: a phone's keyboard, a company's list and a page don't agree on accents."""
+    return text if text.isascii() else "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c)) or text
 
-    def __init__(self, raw: str, start: int):
-        self.raw, self.start, self.end = raw, start, start + len(raw)
-        self.low = raw.lower().replace("’", "'")
+
+class _Tok:
+    __slots__ = ("raw", "low", "start", "end", "fixed")
+
+    def __init__(self, raw: str, start: int, end: int = 0, fixed: str = ""):
+        self.start, self.end = start, end or start + len(raw)
+        self.raw = _VULGAR.get(raw, raw)
+        self.low = _plain_letters(self.raw).lower().replace("’", "'")
+        self.fixed = fixed   # a number the person corrected as they spoke: why it is to be checked
 
     @property
     def word(self) -> bool:
         return self.raw[0].isalpha()
+
+    @property
+    def digit(self) -> bool:
+        return self.raw[0] in "0123456789"   # not isdigit(): "²" and "①" are digits to it, and no number
 
 
 def _tokens(text: str) -> list[_Tok]:
@@ -184,7 +198,7 @@ def _tokens(text: str) -> list[_Tok]:
 
 def _stem(word: str) -> str:
     """The word as schedules and speech are compared: lower case, one of its thing's names, singular."""
-    w = word.lower().replace("’", "'")
+    w = _plain_letters(word).lower().replace("’", "'")
     if w.endswith("'s"):
         w = w[:-2]
     w = w.replace("-", "")
@@ -236,17 +250,17 @@ def _number(toks: list[_Tok], i: int, end: int) -> Optional[tuple[Decimal, int, 
     if i >= end:
         return None
     t = toks[i]
-    if t.raw[0].isdigit():
+    if t.digit:
         value = _digits(t.raw)
-        if value is None or i > 1 and toks[i - 1].low in ("x", "by") and toks[i - 2].raw[0].isdigit():
+        if value is None or i > 1 and toks[i - 1].low in ("x", "by") and toks[i - 2].digit:
             return None
         # 2x4, 5/8": a size, not a count.
         nxt = toks[i + 1] if i + 1 < end else None
         if nxt and nxt.start == t.end and (nxt.raw in "\"”″" or re.match(r"x\b|x$", nxt.low)):
             return None
-        if nxt and nxt.low in ("by", "x") and i + 2 < end and toks[i + 2].raw[0].isdigit():
+        if nxt and nxt.low in ("by", "x") and i + 2 < end and toks[i + 2].digit:
             return None
-        if nxt and value == int(value) and "/" not in t.raw and nxt.raw[0].isdigit() and "/" in nxt.raw and _digits(nxt.raw) is not None:
+        if nxt and value == int(value) and "/" not in t.raw and nxt.digit and "/" in nxt.raw and _digits(nxt.raw) is not None:
             return value + _digits(nxt.raw), i + 2, True
         j = _and_a_half(toks, i + 1, end)
         return (value + Decimal("0.5"), j, True) if j else (value, i + 1, True)
@@ -371,9 +385,11 @@ class _Reader:
         self.members = [m for m in context.get("members") or [] if str(m.get("name") or "").strip()]
         self.lines = [dict(line, stems=_stems(line["description"]), heads=_line_heads(line["description"])) for line in context.get("lines") or []]
         self.cos = [dict(co, stems=[s for s in _stems(co.get("title") or "") if s not in STOP and s not in GENERIC and s not in _COMMON]) for co in context.get("change_orders") or []]
-        self.known = {w.lower() for m in self.members for w in str(m["name"]).split()}
+        self.names = [(m, _plain_letters(str(m["name"])).lower().split()) for m in self.members]
+        self.known = {w for _, parts in self.names for w in parts}
+        self._persons: dict[tuple[int, int], Any] = {}
         # A client's own names ("Dana Ellison"), not the words of a company's ("Northline Homes").
-        self.client_names = {w.lower() for w in str((context.get("clients") or [""])[0]).split() if len(w) > 2 and w.lower() not in _COMMON | GENERIC} - self.known
+        self.client_names = {w for w in _plain_letters(str((context.get("clients") or [""])[0])).lower().split() if len(w) > 2 and w not in _COMMON | GENERIC} - self.known
         self.many_days = False
         self.dates: list[dict[str, Any]] = []
         self.date_toks: set[int] = set()
@@ -469,7 +485,7 @@ class _Reader:
             day, k = self._day_number(j)
             if day and not (w in ("may", "march", "mar") and not self._capital(i) and self.low(i - 1) not in ("on", "", "of")):
                 return self._month_day(MONTHS[w], day, k)
-        if w == "the" or self.toks[i].raw[0].isdigit() or w in ORDINALS or w in TENS:
+        if w == "the" or self.toks[i].digit or w in ORDINALS or w in TENS:
             j = i + (w == "the")
             day, k = self._day_number(j)
             ordinal = day and not (toks[j].raw.isdigit() and self.low(j + 1) not in ("st", "nd", "rd", "th"))
@@ -478,7 +494,7 @@ class _Reader:
                 if ordinal or toks[j].raw.isdigit():
                     return self._month_day(MONTHS[self.low(k)], day, k + 1)
             # "the 30th" alone: the last one gone by. "the 2nd floor", "the second sink" aren't days.
-            if ordinal and w == "the" and (toks[j].raw[0].isdigit() or day >= 10 or self.low(i - 1) == "on") and (k >= len(toks) or not toks[k].word or self.low(k) in STOP | WORK_VERBS or self._starts(k, len(toks))):
+            if ordinal and w == "the" and (toks[j].digit or day >= 10 or self.low(i - 1) == "on") and (k >= len(toks) or not toks[k].word or self.low(k) in STOP | WORK_VERBS or self._starts(k, len(toks))):
                 for back in range(0, 62):
                     if (today - timedelta(days=back)).day == day:
                         return today - timedelta(days=back), k, True, ""
@@ -522,7 +538,7 @@ class _Reader:
         if j >= len(self.toks):
             return 0, j
         raw, w = self.toks[j].raw, self.toks[j].low
-        if raw.isdigit() and 1 <= int(raw) <= 31:
+        if self.toks[j].digit and raw.isdigit() and 1 <= int(raw) <= 31:
             suffix = self.low(j + 1) in ("st", "nd", "rd", "th") and self.toks[j + 1].start == self.toks[j].end
             return int(raw), j + 1 + suffix
         if w in ORDINALS:
@@ -539,7 +555,18 @@ class _Reader:
         """The person named at token i, and the token after the name."""
         if i >= end or not self.toks[i].word:
             return None
+        if (i, end) not in self._persons:
+            self._persons[i, end] = self._who(i, end)
+        return self._persons[i, end]
+
+    def _who(self, i: int, end: int) -> Optional[tuple[dict[str, Any], int]]:
         w = self.toks[i].low
+        if w.endswith("'s") and self.low(i + 1) in ("hours", "time"):   # Luis's hours were 8
+            got = self._called(w[:-2], i, i + 1)
+            return got and (got[0], i + 2)
+        return self._called(w, i, end)
+
+    def _called(self, w: str, i: int, end: int) -> Optional[tuple[dict[str, Any], int]]:
         name_at = lambda n: " ".join(t.low for t in self.toks[i:i + n])
         if w in ("me", "myself", "i"):
             me = next((m for m in self.members if m.get("id") and m["id"] == self.ctx.get("me")), None)
@@ -548,25 +575,23 @@ class _Reader:
         if w in ("we", "us"):
             me = next((m for m in self.members if m.get("id") and m["id"] == self.ctx.get("me")), None)
             return {"name": me["name"] if me else "", "member_id": me["id"] if me else "", "sure": False, "why": "\"We\": add who else was there"}, i + 1
-        for m in self.members:
-            parts = str(m["name"]).lower().split()
+        for m, parts in self.names:
             for n in range(min(len(parts), 4), 1, -1):
                 if i + n <= end and name_at(n) == " ".join(parts[:n]):
                     return {"name": m["name"], "member_id": m["id"], "sure": True}, i + n
-        possible = [m for m in self.members if w in (str(m["name"]).lower().split()[0], str(m["name"]).lower().split()[-1])]
+        possible = [m for m, parts in self.names if w in (parts[0], parts[-1])]
         near = False
         if not possible and w in NICKNAMES:
-            possible = [m for m in self.members if str(m["name"]).lower().split()[0] in NICKNAMES[w].split()]
+            possible = [m for m, parts in self.names if parts[0] in NICKNAMES[w].split()]
         if not possible and len(w) >= 4 and not self._ordinary(w):
-            close = lambda m: difflib.SequenceMatcher(None, w, str(m["name"]).lower().split()[0]).ratio()
-            possible = [m for m in self.members if close(m) >= 0.75 and w[0] == str(m["name"]).lower()[0]]
+            possible = [m for m, parts in self.names if w[0] == parts[0][0] and difflib.SequenceMatcher(None, w, parts[0]).ratio() >= 0.75]
             near = True
         if not possible:
             return None
         j = i + 1
         # A last name after a first name that isn't the member's: someone else with that first name.
         surname = self.toks[j] if j < end else None
-        parts = [str(m["name"]).lower().split() for m in possible]
+        parts = [p for m, p in self.names if m in possible]
         if surname and surname.word and self._capital(j) and surname.start == self.toks[i].end + 1 and not self._ordinary(surname.low) and surname.low not in self.known \
                 and self.low(j) not in WEEKDAYS and self.low(j) not in MONTHS:
             close = [m for m, p in zip(possible, parts) if len(p) > 1 and difflib.SequenceMatcher(None, surname.low, p[-1]).ratio() >= 0.75]
@@ -764,7 +789,7 @@ class _Reader:
         """Nothing after token i belongs to the number before it: "me 6" but not "Ben did 2 sinks"."""
         if i >= end or not self.toks[i].word and self.toks[i].raw not in "%\"'":
             return True
-        if self.toks[i].raw[0].isdigit() or self.low(i) == "and" and _number(self.toks, i + 1, end):
+        if self.toks[i].digit or self.low(i) == "and" and _number(self.toks, i + 1, end):
             return False   # "me and Ben 8 and 6": whose is which isn't said plainly enough
         return self.low(i) in ("and", "then", "also", "on", "today", "yesterday", "but", "we", "i", "it", "plus", "at", "with", "the") or bool(self._person(i, end)) or self._starts(i, end)
 
@@ -844,7 +869,7 @@ class _Reader:
                     j = k
         while j - 1 >= floor and i - j < 6:
             w = self.low(j - 1)
-            if not self.toks[j - 1].word and not self.toks[j - 1].raw[0].isdigit():
+            if not self.toks[j - 1].word and not self.toks[j - 1].digit:
                 break
             if w in DETERMINERS or _number(self.toks, j - 1, i) and w not in ("a", "an"):
                 j -= 1
@@ -919,7 +944,7 @@ class _Reader:
         if before in SUBJECTS | {"it"} and self.low(i) not in SUBJECTS:
             return True
         w, nxt = self.low(i), self.low(i + 1)
-        if w in WORK_VERBS and (i + 1 >= len(self.toks) or not self.toks[i + 1].word or nxt in ("and", "then", "today", "yesterday", "in", "on", "at")) and w not in ("started", "worked"):
+        if w in WORK_VERBS and (i + 1 >= len(self.toks) or not (self.toks[i + 1].word or self.toks[i + 1].digit) or nxt in ("and", "then", "today", "yesterday", "in", "on", "at")) and w not in ("started", "worked"):
             return True   # "2 doors hung", "water heater installed": the thing comes first
         if before in ("was", "were", "is", "are", "be", "been", "got", "get", "to", "had", "has", "have", "all", "the", "a", "of", "on", "not", "fully",
                       "never", "being", "almost", "still", "didn't", "couldn't", "about", "half", "percent", "%", "for", "an", "our", "by", "with", "from", "their"):
@@ -981,7 +1006,7 @@ class _Reader:
 
     def _content(self, a: int, b: int) -> list[int]:
         """The tokens of a clause that say something."""
-        return [i for i in range(a, b) if i not in self.date_toks and not (self.low(i) in LABELS and i + 1 < len(self.toks) and self.toks[i + 1].raw == ":") and (self.toks[i].raw[0].isdigit() or self.toks[i].word and self.low(i) not in STOP)]
+        return [i for i in range(a, b) if i not in self.date_toks and not (self.low(i) in LABELS and i + 1 < len(self.toks) and self.toks[i + 1].raw == ":") and (self.toks[i].digit or self.toks[i].word and self.low(i) not in STOP)]
 
     def read_clause(self, c: _Clause) -> None:
         a, b = c.start, c.end
@@ -1300,7 +1325,7 @@ class _Reader:
         while j < b and j - i < 9:
             t = self.toks[j]
             w = t.low
-            if j in self.date_toks or (not t.word and not t.raw[0].isdigit() and t.raw not in "'\"/”″"):
+            if j in self.date_toks or (not t.word and not t.digit and t.raw not in "'\"/”″"):
                 break
             if w in ("and", "then", "plus", "with", "but", "so", "while", "is", "was", "were", "are", "about", "today", "took", "until", "before", "after", "because", "that", "which"):
                 break
@@ -1326,7 +1351,7 @@ class _Reader:
             return (num[0], "", start, i - 1, num[2], False, num[1] + 1) if start < i - 1 else None
         if num:
             value, j, exact = num
-            if value < 1 and self.toks[i].raw[0].isdigit():
+            if value < 1 and self.toks[i].digit:
                 return None   # 5/8 drywall: a size
         elif self.low(i) in ("a", "an", "the", "another") and _number(self.toks, i + 1, b):
             return None
@@ -1566,10 +1591,10 @@ class _Reader:
 
     def jobs_named(self) -> list[dict[str, Any]]:
         """The open jobs the text names, by name, address, client or a word only one of them has."""
-        low = " " + " ".join(t.low for t in self.toks if t.word or t.raw[0].isdigit()) + " "
+        low = " " + " ".join(t.low for t in self.toks if t.word or t.digit) + " "
         jobs = self.ctx.get("jobs") or []
         out: dict[str, dict[str, Any]] = {}
-        norm = lambda s: " ".join(t.low for t in _tokens(str(s or "")) if t.word or t.raw[0].isdigit())
+        norm = lambda s: " ".join(t.low for t in _tokens(str(s or "")) if t.word or t.digit)
         def add(job: dict[str, Any], words: str, by: str) -> None:
             out.setdefault(job["id"], {"job_id": job["id"], "name": job["name"], "from": self._as_written(words), "by": by})
         owners: dict[str, set[str]] = {}
@@ -1608,7 +1633,7 @@ class _Reader:
 
     def _as_written(self, words: str) -> str:
         want = words.split()
-        keep = [t for t in self.toks if t.word or t.raw[0].isdigit()]
+        keep = [t for t in self.toks if t.word or t.digit]
         for n in range(len(keep) - len(want) + 1):
             if all(keep[n + k].low in (w, w + "'s") for k, w in enumerate(want)):
                 return self.text[keep[n].start:keep[n + len(want) - 1].end]
@@ -1715,6 +1740,7 @@ def read_day(text: str, context: Optional[dict[str, Any]] = None) -> dict[str, A
     inspections {who, outcome}, punch {text}. jobs is the open jobs the text names, {job_id, name,
     from, by}, and other_job says they don't include the one picked. said is the text itself."""
     context = context or {}
-    out = _Reader(str(text or "")[:MAX_WORDS_TEXT], context).read()
+    text = unicodedata.normalize("NFC", str(text or "")[:MAX_WORDS_TEXT])   # "é" as one letter, however it was typed
+    out = _Reader(text, context).read()
     out["other_job"] = bool(out["jobs"]) and context.get("job_id", "") not in {j["job_id"] for j in out["jobs"]}
     return out
