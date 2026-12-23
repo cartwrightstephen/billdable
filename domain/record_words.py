@@ -128,7 +128,7 @@ PART_VERBS = _words("""painted primed stained sanded taped mudded formed framed 
 AGAIN_OR_BAD = _words("""cracked broke broken leak leaks leaked leaking wrong bad damaged chipped scratched defective rejected missing except besides minus less
     crooked short not redo redone remove removed failed backordered instead wasn't weren't isn't aren't didn't doesn't""")
 SO_FAR = (("so", "far"), ("to", "date"), ("last", "week"), ("this", "week"), ("all", "week"), ("in", "total"), ("that", "makes"), ("last", "month"), ("this", "month"), ("since", "monday"),
-          ("brings", "us"), ("total", "now"), ("not", "sure"), ("or", "so"), ("less", "than"), ("more", "than"))
+          ("brings", "us"), ("total", "now"), ("not", "sure"), ("out", "of"), ("or", "so"), ("less", "than"), ("more", "than"))
 UNSURE = _words("maybe probably possibly think guess guessing believe figure ? something over under nearly almost least most says said told claims claimed according per helped helping watched")
 ABOUT = _words("about around approximately approx roughly like ish circa")   # right before a number, or after it: "about 400", "60ish"
 CORRECTING = (("no", "wait"), ("wait", "no"), ("i", "mean"), ("i", "meant"), ("scratch", "that"), ("strike", "that"), ("make", "that"), ("make", "it"), ("or", "rather"),
@@ -193,7 +193,7 @@ TRADESMEN = _words("""plumber electrician carpenter painter helper laborer appre
     journeyman tech installer temp""")
 
 # Words that can follow a figure in its own clause and leave it as it was: where, when, what of, and more work.
-FITS_AFTER = (STOP | set(PLACE) | set(SYNONYM) | GENERIC | WORK_VERBS | set(UNITS) | set(ONES) | set(TENS) | set(ORDINALS) | set(WEEKDAYS) | set(MONTHS) | DONE_VERBS | TRADES | CLIENTS | set(STRONG_WEATHER)
+FITS_AFTER = (STOP | set(PLACE) | set(SYNONYM) | GENERIC | WORK_VERBS | set(UNITS) | set(ONES) | set(TENS) | set(ORDINALS) | set(WEEKDAYS) | set(MONTHS) | DONE_VERBS | TRADES | CLIENTS | set(STRONG_WEATHER) | set(WEAK_WEATHER)
               | _words("""percent pct co order change extra owner's client's noon midnight lunch morning afternoon evening am pm am. pm. o'clock story upper lower level levels left right side sides wall
                        floors rooms unit units suite apt lot phase building bldg bay wing stairwell upstairs downstairs roof ceiling ceilings walls bedrooms bathrooms bathroom's good ok fine yesterday
                        starting early hour half quarter dozen hundred thousand couple""")
@@ -2037,7 +2037,7 @@ class _Reader:
             gone = next((w for w in soon if w in ("left", "early", "late")), "")   # "Ben and Jack 8 hours, Jack left early"
             if gone:
                 return f"\"{gone}\" was said after it"
-            bad = next((w for w in before if w in NOT_PLACED or w == "between"), "") or ("for" if before[-1:] == ["for"] else "")   # "charged the client 8 hours for Ben"
+            bad = next((w for w in before if w in NOT_PLACED or w == "between"), "") or (before[-1] if before[-1:] in (["for"], ["by"]) else "")   # "charged the client 8 hours for Ben"
         else:
             within = [self.low(k) for k in range(a, b)]
             rate = next((f"{x} {y}" for x, y in zip(around, around[1:]) if x in ("a", "an", "every") and y in ("room", "unit", "floor", "day", "house", "bathroom", "wall")), "")

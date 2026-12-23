@@ -16,7 +16,7 @@ import day_sayings
 from domain import page_words
 from domain.record_words import read_day
 
-SETS = [name for name in ("SAYINGS", "MORE", "THIRD", "FOURTH", "LAST") if hasattr(day_sayings, name)]
+SETS = [name for name in ("SAYINGS", "MORE", "THIRD", "FOURTH", "LAST", "SIXTH") if hasattr(day_sayings, name)]
 
 
 def figures(saying):
