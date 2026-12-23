@@ -4591,6 +4591,18 @@ def _answerer(c: "Ctx", st: dict) -> "domain.Answerer":
                            owner=c.user.get("role", "owner") == "owner", id=str(c.user.get("id") or ""))
 
 
+def _stays_private(c: "Ctx", st: dict, change) -> dict:
+    """An edit of a job record by someone who can't open payroll and sensitive files: it can't make
+    one of those files a kind that everybody opens (payroll changed to a note, then downloaded)."""
+    if profiles.has_perm(c.user, "sensitive_docs", st):
+        return change()
+    before = profiles.sensitive_file_ids(st)
+    done = change()
+    if before - profiles.sensitive_file_ids(st):
+        raise domain.GateError("Payroll, time sheets, lien waivers and contracts can be changed to another kind only by someone with \"See payroll and sensitive documents\".")
+    return done
+
+
 def _shown(body: dict) -> list | None:
     """The records a page was showing when Confirm was tapped; None from a page that doesn't say."""
     shown = body.get("shown")
@@ -4883,8 +4895,8 @@ JOB_ACTIONS = {
     "pencil-response": (False, lambda h, st, j, i, c: domain.record_pencil_response(st, j, c.body.get("agreed") is True, _text(c.body, "note"), c.actor)),
     "add-evidence": (False, lambda h, st, j, i, c: domain.add_evidence(st, j, _filled(c.body, "label", "Enter what this evidence is."), _text(c.body, "kind", "note"), c.actor)),
     "add-record": (False, lambda h, st, j, i, c: domain.add_job_record(st, j, _text(c.body, "label"), _text(c.body, "kind", "note"), _text(c.body, "note"), c.actor)),
-    "edit-record": (True, lambda h, st, j, i, c: domain.edit_record(st, j, i, _text(c.body, "label"), _text(c.body, "kind"), c.actor, _text(c.body, "note") if "note" in c.body else None,
-                                                                          answerer=_answerer(c, st))),
+    "edit-record": (True, lambda h, st, j, i, c: _stays_private(c, st, lambda: domain.edit_record(st, j, i, _text(c.body, "label"), _text(c.body, "kind"), c.actor, _text(c.body, "note") if "note" in c.body else None,
+                                                                          answerer=_answerer(c, st)))),
     "attach-record": (True, lambda h, st, j, i, c: domain.attach_record_to_packet(st, j, i, _text(c.body, "record_id"), c.actor, read_file=_file_reader(c.company_id, c.read_ahead),
                                                                                    looked=c.body.get("looked") is True, answer=_text(c.body, "answer"), answerer=_answerer(c, st))),
     "packet-confirm": (True, lambda h, st, j, i, c: domain.confirm_packet_item(st, j, i, c.actor, looked=c.body.get("looked") is True, read_file=_file_reader(c.company_id, c.read_ahead),
@@ -4930,9 +4942,9 @@ JOB_ACTIONS = {
     # A quantity past what its line has left asks first (gate_over; over_ok records it anyway, Nov 26).
     "daily-record": (False, lambda h, st, j, i, c: _save_job_record(st, j, c)),
     # Edit on a saved job record (Nov 26): the same form, with the rows it saved (domain.update_job_record).
-    "daily-record-edit": (True, lambda h, st, j, i, c: domain.update_job_record(st, j, i, _text(c.body, "notes"), c.actor, c.body, c.reply)),
+    "daily-record-edit": (True, lambda h, st, j, i, c: _stays_private(c, st, lambda: domain.update_job_record(st, j, i, _text(c.body, "notes"), c.actor, c.body, c.reply, answerer=_answerer(c, st)))),
     "record-delete": (True, lambda h, st, j, i, c: domain.delete_record(st, j, i, c.actor)),
-    "record-update": (True, lambda h, st, j, i, c: domain.update_record(st, j, i, c.actor, c.body, c.reply, answerer=_answerer(c, st))),
+    "record-update": (True, lambda h, st, j, i, c: _stays_private(c, st, lambda: domain.update_record(st, j, i, c.actor, c.body, c.reply, answerer=_answerer(c, st)))),
     "attach": (True, lambda h, st, j, i, c: domain.add_packet_attachment(st, j, i, _text(c.body, "name"), c.actor, file_id=_text(c.body, "file_id"), read_file=_file_reader(c.company_id, c.read_ahead),
                                                                          looked=c.body.get("looked") is True, answer=_text(c.body, "answer"), answerer=_answerer(c, st))),
 }

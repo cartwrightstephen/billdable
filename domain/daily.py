@@ -440,6 +440,7 @@ def clean_record_entries(job: dict[str, Any], raw: Any, actor: str = "", report:
         spec = RECORD_SECTIONS[section]
         clean = {"kind": spec["kind"], "ticket_type": spec.get("ticket_type", ""), "word": spec["word"],
                  "title": "", "note": "", "extra": {}, "attachments": attachments, "section": section,
+                 "kind_given": bool(spec["kind"] or entry.get("kind")),
                  # On Edit (update_job_record): the record this row was saved as.
                  "record_id": str(entry.get("record_id") or "")[:40]}
         if section == "delivery":
@@ -741,8 +742,26 @@ def _drop_typed_record(state: dict[str, Any], job: dict[str, Any], rec: dict[str
     return True
 
 
+def _change_kind(state: dict[str, Any], job: dict[str, Any], rec: dict[str, Any], entry: dict[str, Any], actor: str, answerer: Any) -> None:
+    """The kind picked on Edit for a row saved before, as edit_record changes one (Dec 23 hunt: it was
+    ignored, so a photographed page changed to Certified payroll stayed open to everyone). A lien
+    waiver keeps its question."""
+    from domain import _keep_the_waiver_question, _was_waiver, audit
+    kind = entry["kind"]
+    if entry["kind_given"] and kind != rec.get("kind"):
+        if _was_waiver(rec):
+            _keep_the_waiver_question(state, job, rec, actor, answerer)
+        if rec.get("kind") == "waiver":
+            rec["was_waiver"] = True
+        audit(state, job["id"], "edit_record", f"{actor} changed the record '{rec['label']}' from {rec.get('kind')} to {kind}.", actor)
+        rec["kind"] = kind
+        rec.pop("ticket_type", None)
+        if entry["ticket_type"]:
+            rec["ticket_type"] = entry["ticket_type"]
+
+
 def update_job_record(state: dict[str, Any], job_id: str, daily_id: str, notes: str, actor: str, body: dict[str, Any],
-                      report: dict[str, list] | None = None) -> dict[str, Any]:
+                      report: dict[str, list] | None = None, answerer: Any = None) -> dict[str, Any]:
     """Edit on a saved job record (Stephen, Nov 26): the same form again, with all its parts. The
     body is what New job record sends; rows that came from the saved record carry their record_id.
     The Diary and the day's details are replaced; quantities changed come off the field totals and
@@ -805,6 +824,7 @@ def update_job_record(state: dict[str, Any], job_id: str, daily_id: str, notes: 
         if entry["record_id"]:
             old = linked[entry["record_id"]]
             kept.add(old["id"])
+            _change_kind(state, job, old, entry, actor, answerer)
             head = f"{entry['word']}: {entry['title']}" if entry["word"] and entry["title"] else entry["title"]
             if head:
                 old["label"] = head[:200]
