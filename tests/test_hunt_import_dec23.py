@@ -52,6 +52,16 @@ class NumberTests(Hunt):
     def test_a_unit_that_starts_with_a_number_is_not_joined_to_the_quantity(self):
         rec = self.one("11/30/2026,Oak Street Kitchen,Al,8,1,3,100 ea,")
         self.assertEqual(rec["quantities"], [], "3 of 100 ea is not 3,100 ea")
+        self.assertIn("3 x 100 ea 1", rec["body"]["notes"])
+
+    def test_what_fits_no_one_line_or_is_a_lump_sum_stays_in_words(self):
+        for row in (",Al,8,wire,30,ea,", ",Al,8,1,30,LF,", ",Al,8,Panel and feeders,1,ea,"):
+            rec = self.one("11/30/2026,Oak Street Kitchen" + row)
+            self.assertEqual((rec["quantities"], len(rec["warnings"])), ([], 1), row)
+
+    def test_a_first_name_two_people_share_is_nobody_on_the_team(self):
+        users = [{"id": "u1", "name": "Maria Reyes"}, {"id": "u2", "name": "Maria Lopez"}, {"id": "u3", "name": "Al Day"}, {"id": "u4", "name": "Al Day"}]
+        self.assertEqual([fi._person(users, name, "")["member_id"] for name in ("Maria", "Al Day", "MARIA  lópez")], ["", "", "u2"])
 
     def test_a_quantity_in_words_is_kept(self):
         self.assertIn("a dozen 1", self.one("11/30/2026,Oak Street Kitchen,Al,8,1,a dozen,,")["body"]["notes"])

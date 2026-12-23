@@ -659,7 +659,8 @@ def _quantities(job: dict[str, Any], rows: list[dict[str, Any]], seen: dict[str,
         if not row["qty"]:
             continue
         whole = bool(re.search(r"[A-Za-z%]$", row["qty"])) or not row["unit"]
-        raw = row["qty"] if whole else f"{row['qty']} {row['unit']}"
+        sized = not whole and bool(re.match(r"[\d.,]", row["unit"]))   # a unit of "100 LF"
+        raw = row["qty"] if whole else f"{row['qty']}{' x' if sized else ''} {row['unit']}"
         what = " ".join(x for x in (row["item"], row["description"]) if x) or "no cost code"
         key, who = (_norm(row["item"]), _norm(row["description"]), _norm(raw)), _norm(" ".join(row["people"]) or row["email"])
         if who:
@@ -679,7 +680,7 @@ def _quantities(job: dict[str, Any], rows: list[dict[str, Any]], seen: dict[str,
                 why = f"{line['description']} is a lump sum, billed by % done."
             elif row["odd"]:
                 why = "This file writes 30,5 for 30.5, so its commas can't be told apart."
-            elif not whole and re.match(r"[\d.,]", row["unit"]):
+            elif sized:
                 why = f"Its unit is {row['unit']}, but {qty_import._name(line)} is measured in {line['unit']}."
             else:
                 milli, why = qty_import._amount(line, raw)
