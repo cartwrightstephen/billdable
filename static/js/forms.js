@@ -234,4 +234,5 @@ export function askZipState(form) {
 export function clearAllForms() {
   for (const k of Object.keys(formDraft)) delete formDraft[k];
   for (const k of Object.keys(formErrors)) delete formErrors[k];
+  for (const k of Object.keys(formMarks)) delete formMarks[k];   // else an emptied box still says where its words came from
 }

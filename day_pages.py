@@ -131,9 +131,12 @@ def file_pages(state: dict[str, Any], job_id: str, body: dict[str, Any], user_id
         return 0
     job = _open_job(state, job_id)
     entries = body["entries"] = [dict(e) for e in body.get("entries") or [] if isinstance(e, dict)]
-    gone = 0
+    gone, seen = 0, set()
     for page in pages[:MAX_WAITING]:
         page = page if isinstance(page, dict) else {}
+        if str(page.get("file_id") or "") in seen:   # named twice, it is still one photo on one row
+            continue
+        seen.add(str(page.get("file_id") or ""))
         file_id, kind = str(page.get("file_id") or ""), "delivery" if page.get("as") == "delivery" else "diary"
         meta = held(state, file_id, user_id)
         if meta:

@@ -131,3 +131,10 @@ test("a doubt about a team member's hours marks the hours box", async () => {
   await page.applyWords(draft({ crew: [{ name: "Stephen Cartwright", member_id: "u2", hours: "8", from: "Stephen 8", confidence: "check", why: "\"but\" was said after it" }] }), { users });
   assert.equal(forms.markClass("daily", "ts_hours_0"), " from-check");
 });
+
+test("the form left and emptied keeps no marks, and the words before aren't kept with the next record", async () => {
+  await page.applyWords(draft(), { users });
+  forms.clearAllForms();
+  assert.equal(forms.markHtml("daily", "notes", "x"), "");
+  assert.deepEqual([forms.formMarks.daily, forms.formDraft.daily], [undefined, undefined]);
+});

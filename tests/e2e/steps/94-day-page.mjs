@@ -147,6 +147,37 @@ export default async function ({ browser, BASE, step, signedInPage, errors }) {
       assert.deepEqual(recs.filter((r) => (r.file_ids || []).length).map((r) => [r.kind, r.ticket_type]), [["ticket", "delivery"]]);
       await p.context().close();
     });
+
+    await step("Read a photo of the page: two photos, the job switched, the page left and come back to, and each photo is filed once, on the job saved", async () => {
+      set("mode", "");
+      set("text", PAGE);
+      const { p, id } = await company({ width: 1024, height: 900 });
+      const other = await p.evaluate(async () => (await (await fetch("/api/jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Birch porch", address: "4 Birch St", customer: "Birch Owner",
+        client_type: "owner", approver: "Lou Vance", phone: "(404) 555-0100", ap_email: "lou@example.com", contract_cents: 500000 }) })).json()).jobs.find((j) => j.name === "Birch porch").id);
+      await open(p, id);
+      await p.setInputFiles("#day-page-file", photo("One.png"));
+      await p.locator(".words-result", { hasText: "from the page" }).waitFor();
+      set("text", PAGE.replace("Tuesday log", "Second sheet").replace("Set 2 toilets", "Set 1 toilet"));
+      await p.setInputFiles("#day-page-file", photo("Two.png"));
+      await p.waitForFunction(() => document.querySelector("#daily-ts-hours-0").value === "16", null, { timeout: 45_000 });
+      assert.match(await p.innerText("#daily-ts-pick-0-from"), /Check.*Added to the hours said before/s);
+      // Left for another page of the app and come back: the photos and their words are still there.
+      await p.evaluate(() => history.pushState(null, "", "/jobs"));
+      await p.evaluate(() => dispatchEvent(new PopStateEvent("popstate")));
+      await p.waitForFunction(() => !document.querySelector("#daily-said"));
+      await p.evaluate(() => history.back());
+      await p.locator("#daily-said").waitFor();
+      assert.equal(await p.getByRole("button", { name: "Fill in from this page" }).count(), 2);
+      await p.selectOption("#daily-job", other);
+      await p.waitForFunction((want) => document.querySelector("#daily-job").value === want, other);
+      await p.fill("#daily-notes", "Porch steps");
+      await p.getByRole("button", { name: "Save job record" }).click();
+      await p.locator(".saved-result", { hasText: "the photo of the page" }).waitFor();
+      const filed = await p.evaluate(async (ids) => Promise.all(ids.map(async (j) => (await (await fetch(`/api/jobs/${j}`)).json()).job.records.filter((r) => (r.file_ids || []).length).map((r) => r.file_ids.length))), [id, other]);
+      assert.deepEqual(filed, [[], [1, 1]], "both on the job saved, once each");
+      assert.equal(await p.locator(".day-page").count(), 0);
+      await p.context().close();
+    });
   } finally {
     if (server) {
       server.kill("SIGTERM");

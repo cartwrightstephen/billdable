@@ -214,6 +214,28 @@ class SavedOrLeft(DayPage):
         state = self.state()
         self.assertEqual((len(state["daily_records"]), len([r for r in state["jobs"][0]["records"] if r.get("file_ids")])), (1, 1))
 
+    def test_a_photo_named_twice_is_filed_once(self):
+        file_id = self.sent()
+        status, got = self.save(pages=[{"file_id": file_id, "as": "diary"}, {"file_id": file_id, "as": "delivery", "row": 0}])
+        self.assertEqual(status, 200, got)
+        job = next(j for j in self.state()["jobs"] if j["id"] == self.job_id)
+        self.assertEqual([r["label"] for r in job["records"] if file_id in (r.get("file_ids") or [])], ["Diary page"])
+        self.assertEqual([r for r in job["records"] if r.get("kind") == "ticket"], [])
+        self.assertEqual(self.state().get("day_pages"), [])
+
+    def test_a_save_that_asks_about_more_than_is_left_files_the_photo_once_it_is_answered(self):
+        status, got = self.post(f"/api/jobs/{self.job_id}/sov", {"op_pct": "0", "lines": [{"description": "Water closets", "quantity": "2", "unit": "EA", "rate": "10000"}]})
+        self.assertEqual(status, 200, got)
+        line = next(j for j in self.state()["jobs"] if j["id"] == self.job_id)["sov"]["lines"][0]["id"]
+        file_id = self.sent()
+        body = {"pages": [{"file_id": file_id, "as": "diary"}], "sections": {"quantities": [{"line_id": line, "qty": "5"}]}}
+        status, got = self.save(**body)
+        self.assertEqual((status, bool(got.get("over_schedule"))), (409, True), got)
+        self.assertEqual([e["file"]["id"] for e in self.state()["day_pages"]], [file_id], "still waiting")
+        self.assertEqual(self.save(**body, over_ok=True)[0], 200)
+        records = [r for j in self.state()["jobs"] for r in j["records"] if file_id in (r.get("file_ids") or [])]
+        self.assertEqual((len(records), self.state().get("day_pages")), (1, []))
+
     def test_taken_off_it_is_deleted_with_its_text_and_its_place_in_the_queue(self):
         read, waiting = self.sent(), None
         ocr.run_waiting()
