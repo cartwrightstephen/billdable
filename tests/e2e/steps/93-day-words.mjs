@@ -114,4 +114,109 @@ export default async function ({ BASE, step, signedInPage }) {
     await shot(p, "refilled-phone");
     await p.context().close();
   });
+
+  const records = (p, id) => p.evaluate(async (jid) => (await (await fetch("/api/state")).json()).daily_records.filter((r) => r.job_id === jid), id);
+  const refresh = (p) => p.waitForFunction(() => document.querySelector("#daily-words-fill"));
+
+  await step("Tell us about the day: what the schedule already has, what is left, and doubts all show at their box, and nothing is saved by filling in", async () => {
+    const p = await signedInPage({ width: 1024, height: 900 });
+    const id = await makeJob(p, `Finished lines ${Date.now()}`);
+    await open(p, id);
+    await say(p, "set two toilets, bathroom tile is 60 percent done");
+    await p.locator(".words-result", { hasText: "Filled in" }).waitFor();
+    await p.getByRole("button", { name: "Save job record" }).click();
+    await p.locator(".saved-result").waitFor();
+    assert.equal((await records(p, id)).length, 1);
+    await refresh(p);
+    // The toilets are all in and the tile was further on already: each box is there and says so.
+    await say(p, "tile is 40 percent done, set a toilet, hung 1200 sf of drywall, installed 1 bathroom sink but it leaks");
+    await p.locator(".words-result", { hasText: "Filled in" }).waitFor();
+    const beside = (label) => p.locator("td", { has: p.locator(`input[aria-label^="${label}"]`) }).innerText();
+    assert.equal(await p.inputValue('input[aria-label^="Bathroom tile"]'), "");
+    assert.match(await beside("Bathroom tile"), /Check.*40% was said, but it is at 60% already/s);
+    assert.match(await beside("Water closets"), /Check.*More than the 0 EA left/s);
+    assert.match(await beside("Drywall"), /Check.*More than the 1000 SF left/s);
+    assert.match(await beside("Bathroom sinks"), /Check/);
+    // The same words again change nothing; the box says the same.
+    await p.click('[data-action="daily-words-fill"]');
+    await p.locator(".words-result", { hasText: "Filled in" }).waitFor();
+    assert.equal(await p.inputValue('input[aria-label^="Drywall"]'), "1200");
+    assert.equal((await records(p, id)).length, 1, "filling in saves nothing");
+    await p.context().close();
+  });
+
+  await step("Tell us about the day: words changed after they were filled in are asked about, and Edit after saving changes what is there once", async () => {
+    const p = await signedInPage({ width: 1024, height: 900 });
+    const id = await makeJob(p, `Edited words ${Date.now()}`);
+    await open(p, id);
+    await say(p, "me 8 hours set two toilets");
+    await p.locator(".words-result", { hasText: "Filled in" }).waitFor();
+    await p.fill("#daily-said", "me 7 hours set two toilets");
+    await p.getByRole("button", { name: "Save job record" }).click();
+    const dialog = p.locator("dialog.confirm-dialog");
+    await dialog.getByText("Your words were changed after they were filled in").waitFor();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    assert.equal((await records(p, id)).length, 0);
+    await p.getByRole("button", { name: "Save job record" }).click();
+    await dialog.getByRole("button", { name: "Fill in again" }).click();
+    await p.waitForFunction(() => document.querySelector("#daily-ts-hours-0").value === "7");
+    assert.equal((await records(p, id)).length, 0, "filled in again, it waits to be looked over");
+    await p.getByRole("button", { name: "Save job record" }).click();
+    await p.locator(".saved-result").waitFor();
+    assert.equal(await p.inputValue("#daily-said"), "");
+    const done = () => p.evaluate(async (jid) => (await (await fetch(`/api/jobs/${jid}`)).json()).job.sov_view.lines.find((l) => l.description === "Water closets").done_milli, id);
+    assert.equal(await done(), 2000);
+    // Edit: the form as it was saved, what was said shown, and no words box to fill it in again.
+    await p.goto(`${BASE}/jobs/${id}`);
+    await p.waitForLoadState("networkidle");
+    await p.locator("details.job-records").waitFor();
+    await p.evaluate(() => document.querySelectorAll("details.job-records, details.record-group").forEach((d) => { d.open = true; }));
+    await p.locator('[data-action="daily-edit"]').first().click();
+    await p.getByRole("heading", { name: "Edit job record" }).waitFor();
+    assert.equal(await p.locator("#daily-words-fill").count(), 0);
+    assert.equal(await p.inputValue("#daily-ts-hours-0"), "7");
+    assert.equal(await p.inputValue('input[aria-label^="Water closets"]'), "2");
+    await p.fill("#daily-ts-hours-0", "6");
+    await p.getByRole("button", { name: "Save changes" }).click();
+    await p.waitForFunction(() => !document.querySelector("#daily-notes"));
+    const after = await records(p, id);
+    assert.deepEqual([after.length, after[0].said, await done()], [1, "me 7 hours set two toilets", 2000]);
+    await p.context().close();
+  });
+
+  await step("Tell us about the day: the job changed, or the page left, while the words are read fills in nothing", async () => {
+    const p = await signedInPage({ width: 1024, height: 900 });
+    const stamp = Date.now();
+    const one = await makeJob(p, `Cedar ${stamp}`), two = await makeJob(p, `Dogwood ${stamp}`);
+    await open(p, one);
+    // The answer to Fill in the record is held in the page itself: its service worker sends the
+    // requests, so Playwright's route() never sees them.
+    await p.evaluate(() => {
+      const send = window.fetch;
+      window.fetch = async (path, init) => {
+        const res = await send(path, init);
+        if (path === "/api/record-words") await new Promise((go) => { window.answerNow = go; });
+        return res;
+      };
+    });
+    const answer = async () => { await p.waitForFunction(() => window.answerNow); await p.evaluate(() => { window.answerNow(); window.answerNow = null; }); };
+    await say(p, "me 8 hours set two toilets");
+    await p.getByRole("button", { name: "Save job record" }).click();
+    await p.getByText("Your words are still being read.").waitFor();
+    await p.selectOption("#daily-job", two);
+    await answer();
+    await p.getByText("The job was changed while your words were being read.").waitFor();
+    assert.equal(await p.inputValue("#daily-ts-hours-0"), "");
+    await p.click('[data-action="daily-words-fill"]');
+    await p.evaluate(() => { history.pushState(null, "", "/jobs"); dispatchEvent(new PopStateEvent("popstate")); });
+    await p.waitForFunction(() => !document.querySelector("#daily-said"));
+    await answer();
+    await p.evaluate(() => history.back());
+    await p.locator("#daily-said").waitFor();
+    await p.waitForTimeout(300);
+    assert.equal(await p.inputValue("#daily-ts-hours-0"), "");
+    assert.equal(await p.locator(".from-words").count(), 0, "an emptied form says nothing of the words before");
+    assert.equal((await records(p, one)).length + (await records(p, two)).length, 0);
+    await p.context().close();
+  });
 }

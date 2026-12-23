@@ -14,8 +14,8 @@ import { teamUsers } from "./jobs.js";
 import { readJson, setNetBanner } from "../net.js";
 import { draftValue, clearForm, markClass, markHtml, formMarks, field, moneyField, formValues, formErrors, formDraft, refuseForm } from "../forms.js";
 import { termText } from "../terms.js";
-import { blankWords, dayWordsHtml, fillIn, pickLine, saidToSave, wordsPicksHtml, answerJob } from "../daywords.js";
-import { askPageAgain, dropPages, fillPage, forgetPages, pagesToSave, pageSending, removePage, resumePages } from "../daypage.js";
+import { blankWords, dayWordsHtml, fillIn, pickLine, saidToSave, wordsFilling, wordsPicksHtml, answerJob } from "../daywords.js";
+import { askPageAgain, dropPages, fillPage, forgetPages, mayDropPages, pagesAgain, pagesToSave, pageSending, removePage, resumePages } from "../daypage.js";
 import { state, onSessionEnd, currentView, teamData } from "../state.js";
 import { post, toast, render, emptyState, nav, setState } from "../app-core.js";
 import { focusAfterDraw, askConfirm } from "../dom.js";
@@ -67,9 +67,10 @@ export const RECORD_SECTIONS = [
 // open: the document sections whose chip was tapped; photosDone: photo rows the person said Done to.
 // editing: Edit on a saved job record (Nov 26) — {jobId, dailyId, day, recordIds: {"delivery_0": record
 // id}, files: {"delivery_0": [names]}}; the same form, saved to that record.
+// on: the job the form was last drawn for.
 // pages: the photos of a diary page read into the form (daypage.js), filed by the save.
-export const daily = { checked: new Set(), rows: { co: 1, crew: 1 }, files: {}, uploaded: [], saved: null, open: new Set(), photosDone: new Set(), editing: null, words: blankWords(), pages: [] };
-function resetDaily(saved = false) {
+export const daily = { checked: new Set(), rows: { co: 1, crew: 1 }, files: {}, uploaded: [], saved: null, open: new Set(), photosDone: new Set(), editing: null, words: blankWords(), pages: [], on: "" };
+function resetDaily(saved = null) {
   forgetPages(saved);
   daily.checked = new Set();
   daily.open = new Set();
@@ -80,6 +81,7 @@ function resetDaily(saved = false) {
   daily.saved = null;
   daily.editing = null;
   daily.words = blankWords();
+  daily.on = "";
 }
 onSessionEnd(() => resetDaily());
 
@@ -223,7 +225,7 @@ export function quantitiesNote(lines) {
 function sectionHtml(key, j) {
   if (key === "quantities") {
     // On Edit, a line this record put quantities on stays, even if it is done now.
-    const lines = ((j.sov_view && j.sov_view.lines) || []).filter(l => l.done_milli < l.qty_milli || String(draftValue("daily", `qty_${l.id}`, "")).trim());
+    const lines = ((j.sov_view && j.sov_view.lines) || []).filter(l => l.done_milli < l.qty_milli || String(draftValue("daily", `qty_${l.id}`, "")).trim() || (formMarks.daily || {})[`qty_${l.id}`]);
     // A lump sum asks its % done to date, the figure a foreman knows; the server records the step
     // up from the field total (domain.daily.clean_daily_details). Other lines take today's quantity.
     // A mixed schedule labels each row as it is sent (dailyBody): % done to date, or today's quantity.
@@ -298,10 +300,15 @@ export const views = {
     const openJobs = state.jobs.filter(j => !j.closed);
     // Left for another page and back (which clears forms): the edit is over.
     if (daily.editing && !formDraft.daily) resetDaily();
-    if (!formMarks.daily && !formDraft.daily) daily.words = blankWords();
+    if (!formMarks.daily && !formDraft.daily) { daily.words = blankWords(); pagesAgain(); }
     if (!daily.editing) resumePages();
     const ed = daily.editing && openJobs.some(x => x.id === daily.editing.jobId) ? daily.editing : null;
-    const pick = ed ? ed.jobId : defaultJobId(openJobs, esc(lastDailyJob()));
+    // With something on the form, a job finished meanwhile leaves the job to be picked: what was
+    // typed for it never moves to the only other open job by itself.
+    const last = esc(lastDailyJob());
+    const gone = !ed && !!formDraft.daily && !!last && daily.on === last && !openJobs.some(x => x.id === last);
+    const pick = ed ? ed.jobId : gone ? "" : defaultJobId(openJobs, last);
+    if (!gone) daily.on = pick;
     const j = openJobs.find(x => x.id === pick);
     const hasSov = !!(j && j.sov_view && j.sov_view.present);
     const records = state.daily_records || [];
@@ -669,10 +676,11 @@ export const actions = {
     focusAfterDraw(() => document.getElementById("daily-co-desc-0"));
   },
   // Edit on a saved job record: the same form, filled in (Nov 26).
-  "daily-edit": (el, id) => {
+  "daily-edit": async (el, id) => {
     const j = state.jobs.find(x => x.id === id);
     const dr = (state.daily_records || []).find(x => x.id === el.dataset.item);
     if (!j || !dr) { toast("That job record isn't here any more. Reload the page."); return; }
+    if (daily.pages.length && !(await mayDropPages())) return;
     dropPages();
     resetDaily();
     const p = editPrefill(j, dr);
@@ -683,10 +691,11 @@ export const actions = {
     focusAfterDraw(() => document.getElementById("daily-notes"));
   },
   // Edit on any other record: the same form, with its own section (Nov 27 audit).
-  "record-full-edit": (el, id) => {
+  "record-full-edit": async (el, id) => {
     const j = state.jobs.find(x => x.id === id);
     const r = j && (j.records || []).find(x => x.id === el.dataset.item);
     if (!j || !r) { toast("That record isn't here any more. Reload the page."); return; }
+    if (daily.pages.length && !(await mayDropPages())) return;
     dropPages();
     resetDaily();
     const p = recordPrefill(j, r);
@@ -752,6 +761,7 @@ async function saveRecord() {
     if (!job) { toast("Pick a job."); document.querySelector("#daily-job")?.focus(); return; }
     const v = { ...formValues("daily"), notes };
     const users = teamUsers();
+    if (!ed && wordsFilling()) { toast("Your words are still being read. Save again in a moment."); return; }
     if (!ed && await saidToSave(v, "stop")) return;
     if (!ed && pageSending()) { toast("The photo of the page is still being sent. Save again in a moment, or cancel it."); return; }
     const pages = ed ? [] : pagesToSave();
@@ -789,7 +799,7 @@ async function saveRecord() {
     }
     if (r && r.ok) {
       const gone = Number(r.data.pages_gone) || 0;
-      resetDaily(true); clearForm("daily");   // saved: the form is empty for the next one, on the same job
+      resetDaily(pages.map(p => p.file_id)); clearForm("daily");   // saved: the form is empty for the next one, on the same job
       const words = [savedWords(notes.trim(), entries), pages.length > gone ? `the photo of the page` : ""].filter(Boolean).join(", ");
       const name = j ? j.name : "";
       const last = (state.daily_records || []).filter(x => x.job_id === job).slice(-1)[0];

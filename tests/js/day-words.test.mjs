@@ -92,3 +92,49 @@ test("a figure that fits several lines waits for one, and the words kept are tho
   assert.equal(saidHtml({}), "");
   assert.match(saidHtml({ said: "2 sinks" }), /What was said.*2 sinks/);
 });
+
+const TOILETS = (over = {}) => draft({ crew: [], deliveries: [], ...over });
+
+test("other people's hours and other work are not the first words corrected", () => {
+  assert.ok(!page.sameWords("Ben 8 hours set 2 toilets", "Jack 8 hours set 2 tubs"));
+  assert.ok(page.sameWords("Ben 8 hours", "Ben 7 hours"));
+  assert.ok(page.sameWords("Ben 8 hours set 2 toilets", "Ben 6 hours set 3 toilets and rained"));
+});
+
+test("what the person typed is theirs, though the words say the same: reading other words leaves it", async () => {
+  forms.formDraft.daily = { weather: "Rain", ts_pick_0: "u2", ts_hours_0: "8" };
+  await page.applyWords(draft({ weather: sure("rained", { value: "Rain" }), deliveries: [] }), { users });
+  await page.applyWords(TOILETS(), { users, again: true });
+  const d = forms.formDraft.daily;
+  assert.deepEqual([d.weather, d.ts_pick_0, d.ts_hours_0], ["Rain", "u2", "8"]);
+});
+
+test("said in other words after the first: hours add up and a day or a % changed says so, all to check", async () => {
+  const more = { day: sure("yesterday", { value: "2026-01-05" }), quantities: [sure("tile 40%", { line_id: "tile", qty: "40", to_date: true })] };
+  await page.applyWords(draft({ ...more, deliveries: [] }), { users });
+  await page.applyWords(TOILETS({ day: sure("Monday", { value: "2026-01-04" }), quantities: [sure("tile 60%", { line_id: "tile", qty: "60", to_date: true })],
+    crew: [sure("Stephen 2 hours", { name: "Stephen Cartwright", member_id: "u2", hours: "2" })] }), { users });
+  const d = forms.formDraft.daily, m = forms.formMarks.daily;
+  assert.deepEqual([d.ts_hours_0, d.qty_tile, d.date], ["10", "60", "2026-01-04"]);
+  for (const name of ["ts_pick_0", "ts_hours_0", "qty_tile", "date"]) assert.equal(m[name].check, true, name);
+  assert.match(m.qty_tile.why, /40 was said before/);
+});
+
+test("a row the person corrected isn't made again by the same words", async () => {
+  await page.applyWords(draft(), { users });
+  forms.formDraft.daily.delivery_what_0 = "the vanity, white";
+  await page.applyWords(draft(), { users, again: true });
+  assert.deepEqual([forms.formDraft.daily.delivery_what_0, forms.formDraft.daily.delivery_what_1], ["the vanity, white", undefined]);
+});
+
+test("a doubt about a team member's hours marks the hours box", async () => {
+  await page.applyWords(draft({ crew: [{ name: "Stephen Cartwright", member_id: "u2", hours: "8", from: "Stephen 8", confidence: "check", why: "\"but\" was said after it" }] }), { users });
+  assert.equal(forms.markClass("daily", "ts_hours_0"), " from-check");
+});
+
+test("the form left and emptied keeps no marks, and the words before aren't kept with the next record", async () => {
+  await page.applyWords(draft(), { users });
+  forms.clearAllForms();
+  assert.equal(forms.markHtml("daily", "notes", "x"), "");
+  assert.deepEqual([forms.formMarks.daily, forms.formDraft.daily], [undefined, undefined]);
+});

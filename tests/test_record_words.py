@@ -76,8 +76,8 @@ SAYINGS = [
     ("jack didn't show up", {}),
     ("drywall 8 hours", {}),
     ("cleanup took 3 hours", {}),
-    ("me and ben 8 and 6", {}),
-    ("Stephen and his brother worked 8 hours", {}),
+    ("me and ben 8 and 6", {"crew": [f"{ME} 8?", f"{BEN} 6?"]}),
+    ("Stephen and his brother worked 8 hours", {"crew": [f"{STE} 8", "Brother 8?"]}),
     # days
     ("yesterday Ben 8 hours", {"day": "2026-12-21", "crew": [f"{BEN} 8"]}),
     ("Monday 8 hrs me, 8 hrs Stephen, 6 hrs Ben", {"day": "2026-12-21", "crew": [f"{ME} 8", f"{STE} 8", f"{BEN} 6"]}),
@@ -87,7 +87,7 @@ SAYINGS = [
     ("On the 2nd floor we hung 3 doors", {"qty": ["door 3"]}),
     ("inspector booked for Thursday", {}),
     ("12/15 Stephen 8hrs", {"day": "2026-12-15?", "crew": [f"{STE} 8"]}),
-    ("11/3 hung drywall and on 11/4 Ben 8 hours", {"day": "2026-11-03?", "crew": [f"{BEN} 8"]}),
+    ("11/3 hung drywall and on 11/4 Ben 8 hours", {"day": "2026-11-03?", "crew": [f"{BEN} 8?"]}),
     # weather
     ("it rained until 10", {"weather": "Rain"}),
     ("yesterday it was cold and windy", {"day": "2026-12-21", "weather": "Wind?"}),
@@ -108,7 +108,7 @@ SAYINGS = [
     ("hung 200 feet of drywall", {"qty": ["dw 200?"]}),
     ("hung 12 sheets of drywall", {"qty": ["dw ?"]}),
     ("installed 5/8 drywall 300 sf in the hall", {"qty": ["dw 300"]}),
-    ("bathroom tile about 60 percent done", {"qty": ["tile 60%"]}),
+    ("bathroom tile about 60 percent done", {"qty": ["tile 60%?"]}),
     ("60% of the tile is done", {"qty": ["tile 60%"]}),
     ("tile is 10 percent done", {"qty": ["tile %?"]}),
     ("demo is finished", {"qty": ["demo 100%?"]}),
@@ -166,10 +166,10 @@ SAYINGS = [
       "talk": ["owner asked me to move the vanity and wants a second outlet"], "insp": ["|electrical rough in passed"]}),
     ("alright so stephen eight hours me nine hours jack four hours we hung like three hundred fifty square feet of drywall tile in the bathroom is about forty percent done "
      "picked up grout from home depot the owner came by and asked if we can add an outlet in the garage told her thats a change order weather was nice",
-     {"crew": [f"{STE} 8", f"{ME} 9", f"{JACK} 4"], "weather": "Clear", "qty": ["dw 350", "tile 40%"], "materials": ["grout from home depot"],
+     {"crew": [f"{STE} 8", f"{ME} 9", f"{JACK} 4"], "weather": "Clear", "qty": ["dw 350?", "tile 40%?"], "materials": ["grout from home depot"],
       "talk": ["the owner came by and asked if we can add an outlet in the garage told her thats a change order"]}),
     ("so today me and ben and jack were on site from seven to three thirty we hung about four hundred square feet of drywall in the kitchen and set the two toilets um the tile guy showed up at noon",
-     {"day": "2026-12-22", "crew": [f"{ME} 8.5?", f"{BEN} 8.5?", f"{JACK} 8.5?"], "qty": ["dw 400", "wc 2"]}),
+     {"day": "2026-12-22", "crew": [f"{ME} 8.5?", f"{BEN} 8.5?", f"{JACK} 8.5?"], "qty": ["dw 400?", "wc 2"]}),
     ("okay so monday it was raining all morning stephen did eight hours ben did six installed three interior doors and the lumber got delivered from abc supply also the super said we need to be out by friday",
      {"day": "2026-12-21", "weather": "Rain", "crew": [f"{STE} 8", f"{BEN} 6"], "qty": ["door 3"], "deliveries": ["abc supply||the lumber"], "talk": ["the super said we need to be out by friday"]}),
     # the founders' own example (the walkthrough)
@@ -261,6 +261,24 @@ class SayingTests(unittest.TestCase):
             read_day(text, CONTEXT)
             read_day(text)
             self.assertLess(time.monotonic() - began, 10, text[:20])
+
+
+class LettersAndDigitsTests(unittest.TestCase):
+    def test_a_raised_two_is_no_day_of_the_month(self):
+        self.assertEqual(short(read_day("hung 400 ft² of drywall", CONTEXT)), {"qty": ["dw 400"]})
+        for text in ("on the ² we set it", "①", "٣ toilets", "½", "Ⅷ hours"):
+            read_day(text, CONTEXT)
+
+    def test_a_vulgar_fraction_is_part_of_its_number(self):
+        self.assertEqual(short(read_day("Ben 8½ hours", CONTEXT)), {"crew": [f"{BEN} 8.5"]})
+
+    def test_names_with_accents_match_with_and_without(self):
+        team = {**CONTEXT, "members": [{"id": "a", "name": "José Ramírez"}]}
+        for said in ("José 8 hours", "Jose Ramirez 8 hours", "JOSE\u0301 8 hours"):
+            self.assertEqual([(r["member_id"], r["hours"], r["confidence"]) for r in read_day(said, team)["crew"]], [("a", "8", "sure")], said)
+
+    def test_a_verb_before_a_number_starts_its_own_clause(self):
+        self.assertEqual(short(read_day("removed 300 sf of drywall and hung 100 sf of drywall", CONTEXT)), {"qty": ["dw 100"]})
 
 
 class ContextTests(unittest.TestCase):

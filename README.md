@@ -266,7 +266,7 @@ Tests write to a temporary directory, never to `data/`. GitHub Actions (`.github
 ## Project layout
 
 - `domain/`: money rules, supporting document gates, status labels, client settings, the Dashboard's rows and the daily email's, email log (`domain/__init__.py`), and the audit chain (`domain/trail.py`); every name imports from `domain`
-- `domain/record_words.py`: reads the day in someone's own words into a draft of the New job record form (`read_day(text, context)`, pure); `static/js/daywords.js` puts it in the form
+- `domain/record_words.py`: reads the day in someone's own words into a draft of the New job record form (`read_day(text, context)`, pure); `static/js/daywords.js` puts it in the form. A figure is missing or marked Check, never wrong and unmarked: `tests/day_sayings.py` holds sentences as foremen say them, and `python3 tests/test_day_sayings.py report` counts what is wrong
 - `day_pages.py`, `domain/page_words.py`, `static/js/daypage.js`: Read a photo of the page: the photo waiting for its job record, its words tidied, and the button
 - `auth.py`: users and roles, password hashes, sessions, login throttling, reset/verify/invite tokens
 - `storage.py`: data directory and atomic JSON writes

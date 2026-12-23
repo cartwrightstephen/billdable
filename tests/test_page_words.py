@@ -145,5 +145,19 @@ class Hostile(unittest.TestCase):
             self.assertLess(time.monotonic() - began, 2, page[:6])
 
 
+class OffAPhotoTests(unittest.TestCase):
+    def test_every_value_off_a_photo_is_to_be_checked_repaired_or_not(self):
+        said = "Ben 8 hrs. Set 2 toilets. Rained till ten."
+        draft = mark(read_day(said, CONTEXT), said, [], page=True)
+        found = [r for part in draft.values() for r in (part if isinstance(part, list) else [part]) if isinstance(r, dict) and "confidence" in r]
+        self.assertGreaterEqual(len(found), 3)
+        self.assertEqual({r["confidence"] for r in found}, {"check"})
+        self.assertTrue(all(r["why"] for r in found))
+        self.assertIn("against your page", draft["crew"][0]["why"])
+        two = mark(read_day("Set 2 sinks", CONTEXT), "Set 2 sinks", [], page=True)
+        for c in [c for q in two["quantities"] for c in q.get("candidates") or []]:
+            self.assertIn("against your page", c["why"])
+
+
 if __name__ == "__main__":
     unittest.main()
