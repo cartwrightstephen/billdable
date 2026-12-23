@@ -194,4 +194,7 @@ def mark(draft: dict[str, Any], text: str, fixes: Any) -> dict[str, Any]:
             if hits and row.get("why") and row["why"] not in why:
                 why += f"; {row['why']}"
             row["confidence"], row["why"] = rw.CHECK, why
+            for c in row.get("candidates") or []:   # a line picked for the figure is to be checked too
+                if isinstance(c, dict) and "line_id" in c:
+                    c["why"] = "; ".join(w for w in (c.get("why"), why) if w)
     return draft

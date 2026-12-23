@@ -76,8 +76,8 @@ SAYINGS = [
     ("jack didn't show up", {}),
     ("drywall 8 hours", {}),
     ("cleanup took 3 hours", {}),
-    ("me and ben 8 and 6", {}),
-    ("Stephen and his brother worked 8 hours", {}),
+    ("me and ben 8 and 6", {"crew": [f"{ME} 8?", f"{BEN} 6?"]}),
+    ("Stephen and his brother worked 8 hours", {"crew": [f"{STE} 8", "Brother 8?"]}),
     # days
     ("yesterday Ben 8 hours", {"day": "2026-12-21", "crew": [f"{BEN} 8"]}),
     ("Monday 8 hrs me, 8 hrs Stephen, 6 hrs Ben", {"day": "2026-12-21", "crew": [f"{ME} 8", f"{STE} 8", f"{BEN} 6"]}),
@@ -87,7 +87,7 @@ SAYINGS = [
     ("On the 2nd floor we hung 3 doors", {"qty": ["door 3"]}),
     ("inspector booked for Thursday", {}),
     ("12/15 Stephen 8hrs", {"day": "2026-12-15?", "crew": [f"{STE} 8"]}),
-    ("11/3 hung drywall and on 11/4 Ben 8 hours", {"day": "2026-11-03?", "crew": [f"{BEN} 8"]}),
+    ("11/3 hung drywall and on 11/4 Ben 8 hours", {"day": "2026-11-03?", "crew": [f"{BEN} 8?"]}),
     # weather
     ("it rained until 10", {"weather": "Rain"}),
     ("yesterday it was cold and windy", {"day": "2026-12-21", "weather": "Wind?"}),

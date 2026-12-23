@@ -19,7 +19,9 @@ delivery, materials, change order work, a punchlist item, photos, or work done.
 
 from __future__ import annotations
 
+import bisect
 import difflib
+import functools
 import re
 import unicodedata
 from datetime import date, timedelta
@@ -47,7 +49,10 @@ WEEKDAYS = {d: n for n, names in enumerate((("monday", "mon"), ("tuesday", "tues
 ONES = {w: n for n, w in enumerate("""zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen
     seventeen eighteen nineteen""".split())}
 TENS = {w: n * 10 for n, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)}
-FRACTIONS = {"half": Decimal("0.5"), "quarter": Decimal("0.25")}
+_PARTS = (("and a half", "0.5"), ("and half", "0.5"), ("and a quarter", "0.25"), ("and one quarter", "0.25"), ("and three quarter", "0.75"), ("and three quarters", "0.75"))
+_PARTS = tuple((words.split(), Decimal(part)) for words, part in _PARTS)
+# Shares said in words, as a percent.
+SHARES = {("three", "quarters"): 75, ("three", "quarter"): 75, ("a", "quarter"): 25, ("one", "quarter"): 25, ("a", "third"): 33, ("one", "third"): 33, ("two", "thirds"): 67}
 ORDINALS = {w: n for n, w in enumerate("""first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth
     fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth""".split(), 1)}
 ORDINALS.update({"thirtieth": 30})
@@ -67,7 +72,7 @@ UNIT_WORDS = {"SF": "square feet", "LF": "linear feet", "FT": "feet", "SY": "squ
 LOOSE_UNITS = {("FT", "LF"): True, ("FT", "SF"): False, ("YD", "CY"): True, ("YD", "SY"): False, ("SQ", "SF"): False}   # True: sure
 
 # Different words for one thing on a schedule. The first is the name the rest are read as.
-_SYNONYMS = """toilet commode wc | sink lavatory lav basin | outlet receptacle recep plug | drywall sheetrock gypsum gyp gwb wallboard drywalled
+_SYNONYMS = """toilet commode wc | sink lavatory lav basin | outlet receptacle recep recept plug | drywall sheetrock gypsum gyp gwb wallboard drywalled
  | tile tiling tiled | floor flooring lvp hardwood | paint painting painted primed primer | demolition demo demoed demolished demolishing gutted
  | frame framing framed stud | wire wiring wired cable romex conductor | conduit emt | panel panelboard loadcenter | trim baseboard casing molding moulding
  | door | window | cabinet cabinetry casework | countertop counter | insulation insulated insulate batt | concrete slab | roof roofing roofed shingle
@@ -75,7 +80,7 @@ _SYNONYMS = """toilet commode wc | sink lavatory lav basin | outlet receptacle r
  | roughin roughed | vanity | mirror | fan | heater hwh | siding | gutter | deck decking | stair | rail railing handrail | fence fencing
  | plumbing plumbed | electric electrical | fixture | feeder | breaker | footing | foundation | excavation excavated excavate dug digging | grading graded
  | backfill backfilled | grout grouted grouting | caulk caulking caulked | ceiling | wall | cleanup cleaning cleaned | thermostat | condenser | furnace
- | sprinkler | hardware | appliance | stucco | brick masonry block | mud mudded taped"""
+ | sprinkler | hardware | appliance | stucco | brick masonry block | mud mudded mudding tape taped taping"""
 SYNONYM = {w: group.split()[0] for group in _SYNONYMS.split("|") for w in group.split()}
 _PLACE_GROUPS = """bathroom bath restroom washroom | kitchen | bedroom | basement cellar | hall hallway corridor | garage | attic | living | dining | laundry
  | office | upstairs | downstairs | lobby | master primary | powder | guest | exterior outside outdoor | interior inside | closet | porch | patio
@@ -111,7 +116,32 @@ NOT_DONE = _words("""not never no waiting tomorrow will won't can't couldn't did
     supposed scheduled gonna late delayed backordered without unable missing wrong pending expecting plan planning don't doesn't cant couldnt didnt
     hasnt havent wasnt wont dont ready requested waited booked coming due ordered""")
 NOT_DONE_PAIRS = (("going", "to"), ("have", "to"), ("has", "to"), ("still", "have"), ("next", "week"), ("left", "to"), ("want", "to"), ("wants", "to"), ("trying", "to"))
-HOURS_UNITS = _words("hours hour hrs hr h")
+HOURS_UNITS = _words("hours hour hrs hr h horas hora")
+
+# ----- words that put a figure in doubt -----
+# Bought, moved, counted or lost isn't put in place: with one of these over it, a figure is no quantity of work.
+NOT_PLACED = _words("""paid pay pays paying ordered order quoted quote billed bill invoiced invoice priced bid sold sell returned bought owes owed deposit discount
+    carried stored unboxed short broke broken dropped lost stolen capped sent shipped counted upfront refund refunded wants asked approved charged charge""")
+# These do one part of the job on a thing, or the job over again: "primed 400 sf" isn't 400 sf painted. Sure only on a line that says the word.
+PART_VERBS = _words("""painted primed stained sanded taped mudded formed framed cut cored drilled prepped wrapped caulked grouted insulated tiled roughed replaced reset
+    stripped sealed textured patched repaired fixed trenched dug excavated graded backfilled roofed sided cleaned tested energized landed terminated leveled""")
+AGAIN_OR_BAD = _words("""cracked broke broken leak leaks leaked leaking wrong bad damaged chipped scratched defective rejected missing except besides minus less
+    crooked short redo redone remove removed failed backordered instead wasn't weren't isn't aren't didn't doesn't""")
+SO_FAR = (("so", "far"), ("to", "date"), ("last", "week"), ("this", "week"), ("all", "week"), ("in", "total"), ("that", "makes"), ("last", "month"), ("this", "month"), ("since", "monday"),
+          ("brings", "us"), ("total", "now"), ("not", "sure"), ("or", "so"), ("less", "than"), ("more", "than"))
+UNSURE = _words("maybe probably possibly think guess guessing believe figure ? something over under nearly almost least most says said told claims claimed according per helped helping watched")
+CORRECTING = (("no", "wait"), ("wait", "no"), ("i", "mean"), ("i", "meant"), ("scratch", "that"), ("strike", "that"), ("make", "that"), ("make", "it"), ("or", "rather"),
+              ("sorry",), ("correction",), ("actually",), ("wait",), ("nope",), ("no",))
+# After a person's hours: time that wasn't worked on the job, and time that is told apart from the rest.
+NOT_WORKED = _words("late away early behind ahead pto vacation sick holiday off")
+TOLD_APART = _words("reg regular straight ot overtime double doubletime minus less plus except unpaid travel lunch")
+OLD_OR_OUT = _words("old existing back temp temporary spare")   # "pulled 400 feet of old wire"
+KIN = _words("brother son daughter wife husband cousin nephew uncle dad father buddy friend partner")
+AHEAD = _words("tomorrow tomorrow's forecast supposed scheduled calling might chance if hopefully forgot")   # not yet, or not known
+# A number after one of these is a name or a place: "room 204", "at 7", "step 3".
+NUMBERS_A_THING = _words("""line item number # $ until till at by before after room rooms unit units suite apt apartment floor lot phase building bldg code ext phone page
+    level gauge type grade step stage no line step from to through psi address section zone area order co""")
+MEASURES = _words("psi inch inches in amp amps gauge volt volts degrees am pm \" ' ” ″ ’ x by ga awg coats coat stories story lbs pounds")
 
 STRONG_WEATHER = {"rain": "Rain", "rained": "Rain", "raining": "Rain", "rainy": "Rain", "drizzle": "Rain", "drizzled": "Rain", "drizzling": "Rain",
                   "thunderstorm": "Rain", "thunderstorms": "Rain", "storming": "Rain", "stormed": "Rain", "stormy": "Rain", "sleet": "Snow", "sleeting": "Snow",
@@ -122,7 +152,8 @@ WEAK_WEATHER = {"clear": "Clear", "sun": "Clear", "dry": "Clear", "nice": "Clear
                 "clouds": "Cloudy", "fog": "Cloudy", "poured": "Rain", "pouring": "Rain", "storm": "Rain", "storms": "Rain", "wet": "Rain", "muggy": "Heat"}
 NOT_WEATHER_NEXT = _words("""gutter gutters head heads screen screens barrier drain drains door doors window windows pipe pipes guard guards clip clips water
     line lines mop side tap coat glass anodized jacket leader leaders collar shower valve bus leg wire work pump trace pumps weather-resistant stop stops
-    out concrete footings footing slab air up the""")
+    out concrete footings footing slab air up the date dates blower plow plows shovel gear suit suits coats boots boot fence delay's tarp tarps barrel barrels
+    joint joints saw patch mix welder hoist chime load loads rating""")
 WEATHER_ORDER = ("Rain", "Snow", "Wind", "Heat", "Cold", "Cloudy", "Clear")   # with several named, the one that mattered most to the work
 WEATHER_FILL = _words("""weather it it's was is the a an and or but with day morning afternoon evening night noon midnight lunch all most of some for till
     until around about in out outside bit light heavy hard really very pretty little mostly partly on off then again stopped started starting by after
@@ -146,7 +177,7 @@ _COMMON = _words("""took take takes spent lost waited wait waiting break lunch c
     arrived received picked bought used ordered passed failed inspection inspector photos pictures photo picture punch list punchlist phone call called
     asked wants needs truck trailer lift ladder saw tools tool material materials stuff thing things area room house building percent complete started
     stopped finish start end plus minus day days shift rework repair repairs setup demo mobilization supervision site onsite there water power permit
-    meeting inspection waited hammer job note notes weather line gas crew: date hrs. foreman's onsite regular double straight""")
+    meeting inspection waited hammer job note notes weather line gas reg ot pto vacation holiday crew: date hrs. foreman's onsite regular double straight""")
 NICKNAMES = {"steve": "stephen steven", "ben": "benjamin bennett", "mike": "michael", "bob": "robert", "rob": "robert", "bobby": "robert", "bill": "william",
              "will": "william", "billy": "william", "jim": "james", "jimmy": "james", "joe": "joseph", "tom": "thomas", "tommy": "thomas", "dave": "david",
              "dan": "daniel", "danny": "daniel", "matt": "matthew", "chris": "christopher christian christina", "tony": "anthony", "nick": "nicholas",
@@ -158,6 +189,13 @@ NICKNAMES = {"steve": "stephen steven", "ben": "benjamin bennett", "mike": "mich
 PEOPLE_WORDS = _words("guys guy men man people helpers helper laborers laborer workers worker carpenters electricians plumbers painters techs apprentices hands of")
 TRADESMEN = _words("""plumber electrician carpenter painter helper laborer apprentice foreman roofer tiler mason welder operator framer drywaller driver
     journeyman tech installer temp""")
+
+# Words that can follow a figure in its own clause and leave it as it was: where, when, what of, and more work.
+FITS_AFTER = (STOP | set(PLACE) | set(SYNONYM) | GENERIC | WORK_VERBS | set(UNITS) | set(ONES) | set(TENS) | set(ORDINALS) | set(WEEKDAYS) | set(MONTHS) | DONE_VERBS | TRADES | CLIENTS | set(STRONG_WEATHER)
+              | _words("""percent pct co order change extra owner's client's noon midnight lunch morning afternoon evening am pm am. pm. o'clock story upper lower level levels left right side sides wall
+                       floors rooms unit units suite apt lot phase building bldg bay wing stairwell upstairs downstairs roof ceiling ceilings walls bedrooms bathrooms bathroom's good ok fine yesterday
+                       starting early hour half quarter dozen hundred thousand couple""")
+              ) - _words("have had has too off still back like more another same") - (NOT_PLACED - {"order"}) - AGAIN_OR_BAD - UNSURE - NOT_DONE
 
 # Headings on a written diary page.
 LABELS = {"date": "", "crew": "", "labor": "", "weather": "", "work": "", "notes": "", "note": "", "job": "", "hours": "", "diary": "", "inspection": "", "inspections": "",
@@ -175,10 +213,11 @@ def _plain_letters(text: str) -> str:
 
 
 class _Tok:
-    __slots__ = ("raw", "low", "start", "end", "fixed")
+    __slots__ = ("raw", "low", "start", "end", "quoted", "fixed")
 
     def __init__(self, raw: str, start: int, end: int = 0, fixed: str = ""):
         self.start, self.end = start, end or start + len(raw)
+        self.quoted = self.end   # where it ends when quoted: after the words that corrected it, if any did
         self.raw = _VULGAR.get(raw, raw)
         self.low = _plain_letters(self.raw).lower().replace("’", "'")
         self.fixed = fixed   # a number the person corrected as they spoke: why it is to be checked
@@ -196,6 +235,7 @@ def _tokens(text: str) -> list[_Tok]:
     return [_Tok(m.group(0), m.start()) for m in _TOKEN.finditer(text)]
 
 
+@functools.lru_cache(maxsize=4096)
 def _stem(word: str) -> str:
     """The word as schedules and speech are compared: lower case, one of its thing's names, singular."""
     w = _plain_letters(word).lower().replace("’", "'")
@@ -219,6 +259,9 @@ def _stem(word: str) -> str:
 _PAIRS = (("water closet", "toilet"), ("rough in", "roughin"), ("rough-in", "roughin"), ("hot water heater", "heater"), ("water heater", "heater"),
           ("light fixture", "light"), ("recessed can", "light"), ("load center", "panel"), ("tear out", "demolition"), ("tear-out", "demolition"),
           ("wall board", "drywall"), ("sheet rock", "drywall"), ("counter top", "countertop"), ("bath room", "bathroom"), ("base board", "trim"))
+
+
+_PAIR_STEM = {pair: SYNONYM.get(one, one) for pair, one in _PAIRS if " " in pair}
 
 
 def _joined_pairs(text: str) -> str:
@@ -262,8 +305,8 @@ def _number(toks: list[_Tok], i: int, end: int) -> Optional[tuple[Decimal, int, 
             return None
         if nxt and value == int(value) and "/" not in t.raw and nxt.digit and "/" in nxt.raw and _digits(nxt.raw) is not None:
             return value + _digits(nxt.raw), i + 2, True
-        j = _and_a_half(toks, i + 1, end)
-        return (value + Decimal("0.5"), j, True) if j else (value, i + 1, True)
+        part, j = _and_part(toks, i + 1, end)
+        return (value + part, j, True) if j else (value, i + 1, True)
     if t.low in ("a", "an") and i + 1 < end:
         nxt = toks[i + 1].low
         if nxt == "couple":
@@ -280,9 +323,13 @@ def _number(toks: list[_Tok], i: int, end: int) -> Optional[tuple[Decimal, int, 
     return _spoken(toks, i, end)
 
 
-def _and_a_half(toks: list[_Tok], i: int, end: int) -> int:
+def _and_part(toks: list[_Tok], i: int, end: int) -> tuple[Decimal, int]:
+    """"and a half", "and a quarter", "and three quarters" at token i: (the part, the token after it), else (0, 0)."""
     low = [t.low for t in toks[i:min(end, i + 3)]]
-    return i + 3 if low[:3] == ["and", "a", "half"] else i + 2 if low[:2] == ["and", "half"] else 0
+    for words, part in _PARTS:
+        if low[:len(words)] == words:
+            return part, i + len(words)
+    return Decimal(0), 0
 
 
 def _spoken(toks: list[_Tok], i: int, end: int) -> Optional[tuple[Decimal, int, bool]]:
@@ -321,14 +368,50 @@ def _spoken(toks: list[_Tok], i: int, end: int) -> Optional[tuple[Decimal, int, 
     if not seen:
         return None
     value = Decimal(total + current)
-    k = _and_a_half(toks, j, end)
-    return (value + Decimal("0.5"), k, True) if k else (value, j, True)
+    part, k = _and_part(toks, j, end)
+    return (value + part, k, True) if k else (value, j, True)
 
 
 def _plain(value: Decimal) -> str:
     """12, 8.5: as it goes in the form's box."""
     text = format(value.quantize(Decimal("0.001")).normalize(), "f")
     return text
+
+
+def _corrected(toks: list[_Tok]) -> list[_Tok]:
+    """"8 hours, no wait, 7": the last figure said takes the place of the first, marked as corrected.
+    The words that said so belong to it from then on, so they are quoted with it."""
+    i = 1
+    while i < len(toks):
+        j = i
+        while j < len(toks):   # "no wait, make that"
+            said = next((c for c in CORRECTING if tuple(t.low for t in toks[j:j + len(c)]) == c), None)
+            if not said and not (j > i and toks[j].raw in ",.-–—"):
+                break
+            j += len(said) if said else 1
+        new = _number(toks, j, len(toks)) if j > i else None
+        old, k = None, max(0, i - 9)
+        while new and k < i:
+            got = _number(toks, k, i)
+            old, k = ((k, got[1]), got[1]) if got else (old, k + 1)
+        if old:
+            a, b, stop = old[1], new[1], i
+            while stop > a and toks[stop - 1].raw in ",.-–—":
+                stop -= 1
+            while a < stop and b < len(toks) and _stem(toks[a].raw) == _stem(toks[b].raw):   # the same thing named again
+                a, b = a + 1, b + 1
+            after = toks[b].low if b < len(toks) else ""
+            alone = not after or not (toks[b].word or toks[b].digit) or after in ("and", "then", "also", "today", "we", "i") or after in WORK_VERBS or (after in HOURS_UNITS and old[1] == stop)
+            if alone and toks[old[0]].low != toks[j].low:
+                why = f"Corrected as it was said: “{toks[old[0]].raw}”, then “{toks[j].raw}”"
+                put = [_Tok(t.raw, toks[old[0]].start, toks[old[1] - 1].end, why) for t in toks[j:new[1]]]
+                keep = toks[:old[0]] + put + toks[old[1]:stop]
+                keep[-1].quoted = toks[b - 1].quoted
+                toks = keep + toks[b:]
+                i = len(keep)
+                continue
+        i = max(i + 1, j)
+    return toks
 
 
 # ---------- the context ----------
@@ -376,7 +459,7 @@ class _Clause:
 class _Reader:
     def __init__(self, text: str, context: dict[str, Any]):
         self.text = text
-        self.toks = _tokens(text)
+        self.toks = _corrected(_tokens(text))
         self.ctx = context
         try:
             self.today = date.fromisoformat(str(context.get("today") or "")[:10])
@@ -391,6 +474,9 @@ class _Reader:
         # A client's own names ("Dana Ellison"), not the words of a company's ("Northline Homes").
         self.client_names = {w for w in _plain_letters(str((context.get("clients") or [""])[0])).lower().split() if len(w) > 2 and w not in _COMMON | GENERIC} - self.known
         self.many_days = False
+        self.last_crew: Optional[tuple[list[dict[str, Any]], int]] = None
+        self.last_thing: Optional[tuple[int, int]] = None   # what the last % was of
+        self.edges: list[tuple[int, int]] = []   # every clause, for what is said right after a figure
         self.dates: list[dict[str, Any]] = []
         self.date_toks: set[int] = set()
         self.out: dict[str, Any] = {"said": text, "day": None, "weather": None, "weather_note": None, "crew": [], "quantities": [], "materials": [],
@@ -405,10 +491,22 @@ class _Reader:
             start += 1
         while end > start and (self.toks[end - 1].raw in ",.;:-–—•*!?(" or self.toks[end - 1].low in ("and", "then", "also", "but", "so", "plus", "um", "uh")):
             end -= 1
-        return self.text[self.toks[start].start:self.toks[end - 1].end] if start < end else ""
+        return self.text[self.toks[start].start:self.toks[end - 1].quoted] if start < end else ""
+
+    def plain(self, start: int, end: int) -> str:
+        """The same words for the word lists: a thing said twice while correcting a figure is there once."""
+        return " ".join(t.raw for t in self.toks[start:end])
 
     def low(self, i: int) -> str:
         return self.toks[i].low if 0 <= i < len(self.toks) else ""
+
+    def stem(self, i: int) -> str:
+        """The thing token i names; both words of "water closets" are the toilet."""
+        for a, b in ((i, i + 1), (i - 1, i)):
+            one = _PAIR_STEM.get(f"{self.low(a)} {self.low(b).rstrip('s')}")
+            if one:
+                return one
+        return _stem(self.low(i))
 
     def sentences(self) -> list[tuple[int, int]]:
         out, start = [], 0
@@ -447,15 +545,33 @@ class _Reader:
             before = self.low(start - 1) if start else ""
             word = self.low(start)
             sentence_start = next((s for s, e in self.sents if s <= i < e), 0)
-            ahead = before in ("by", "until", "till", "before", "next", "after", "due", "since", "from", "through", "to") or (word == "for" and start > sentence_start)
+            ahead = before in ("by", "until", "till", "before", "next", "after", "due", "since", "from", "through", "to") or (word == "for" and start > sentence_start and self.low(i) != "yesterday")
             future = day > self.today
             lead = start <= sentence_start + 1
             around = {t.low for t in self.toks[max(sentence_start, start - 6):start]}
-            if not ahead and not future and (lead or word in ("today", "yesterday") or not (around & (NOT_DONE | {"goes", "scheduled", "back"}))) and \
+            if not ahead and not future and not {"rain", "date"} <= around and (lead or word in ("today", "yesterday") or not (around & (NOT_DONE | AHEAD | {"goes", "back"}))) and \
                     (lead or not any(self._client_at(k) for k in range(max(sentence_start, start - 12), start))):
+                # The day it is all about opens the telling; one named later may only be mentioned.
+                # "... on the 30th of November" at the end of the only sentence is said of all of it.
+                opens = not self._content(0, start) or self.low(start - 1) == ":" or (len(self.sents) == 1 and self.low(start) == "on" and
+                                                                                      self.low(i) not in WEEKDAYS and not self._content(end, len(self.toks)))
+                if sure and day != self.today and not opens:
+                    sure, why = False, "Is the whole record for this day?"
+                elif sure and self.low(i) in WEEKDAYS and end <= i + 2 and not self._told_of(end):
+                    sure, why = False, "Read as the last one gone by"
                 self.dates.append({"value": day.isoformat(), "from": self.words(start, end), "confidence": SURE if sure else CHECK, **({"why": why} if why else {})})
                 self.date_toks.update(range(start, end))
             i = end
+
+    def _told_of(self, end: int) -> bool:
+        """After a weekday at token end: what was done then, not what is planned, nor "Sunday crew"."""
+        stop = next((e for s, e in self.sents if s <= end < e), len(self.toks))
+        if end < len(self.toks) and not self.toks[end].word and not self.toks[end].digit and end + 1 in self.sent_starts | {s for s, _ in self.sents}:   # "Tuesday. Ben 8."
+            return True
+        nxt = self.toks[end] if end < stop else None
+        follows = nxt and (not nxt.word or nxt.low in STOP | WORK_VERBS | SUBJECTS | set(STRONG_WEATHER) | set(ONES) or self._person(end, stop) or self._others(end, stop))
+        told = (WORK_VERBS | HOURS_UNITS | SAID_VERBS | set(STRONG_WEATHER) | {"was", "were"}) - {"is", "will", "would"}
+        return bool(follows) and not self._put_off(end, min(stop, end + 6)) and not self._has(end, stop, AHEAD) and self._has(end, min(stop, end + 14), told)
 
     def _date_at(self, i: int) -> Optional[tuple[date, int, bool, str]]:
         toks, today, w = self.toks, self.today, self.toks[i].low
@@ -653,7 +769,7 @@ class _Reader:
                 if self.low(j) == "of" and self.low(j + 1) == "us":
                     j += 2
                 return [{"name": f"Worker {n}", "member_id": "", "sure": False, "why": "Who was it? No name was said"} for n in range(1, count + 1)], j
-        if w in ("a", "the", "one", "our") and self.low(i + 1) in TRADESMEN:
+        if w in ("a", "the", "one", "our", "his", "her", "my", "their") and self.low(i + 1) in TRADESMEN | KIN and i + 1 < end:
             return [{"name": self.toks[i + 1].raw.capitalize(), "member_id": "", "sure": False, "why": "No name was said"}], i + 2
         # In small letters an unknown word is a name only where one would start: "tony 8 hours", not "gas line 4 hours".
         opens = self._capital(i) or i in self.sent_starts or (i - 1) in self.date_toks or not self.toks[i - 1].word or \
@@ -682,7 +798,7 @@ class _Reader:
                       if first and " ".join(self.low(first[1] + m) for m in range(n)) in words), 0)
         if first and joint:
             second = self._clock(first[1] + joint, end)
-            if second:
+            if second and self.low(second[1]) not in HOURS_UNITS:   # "7-8 hours" is a guess, not a start and a stop
                 start, stop = first[0], second[0]
                 if stop <= start:
                     stop += 12
@@ -692,12 +808,18 @@ class _Reader:
         if not num:
             return None
         value, j, exact = num
+        if self.low(j) in ("-", "–", "to", "or") and _number(self.toks, j + 1, end):
+            return None   # "8 or 9 hours"
         said = j < end and self.low(j) in HOURS_UNITS
         if said:
             j += 1 + (self.low(j + 1) == "." and j + 1 < end)
-            k = _and_a_half(self.toks, j, end)   # eight hours and a half
+            part, k = _and_part(self.toks, j, end)   # eight hours and a half
             if k:
-                value, j = value + Decimal("0.5"), k
+                value, j = value + part, k
+            k = j + (self.low(j) == "and")           # 8 hours 30 minutes
+            extra = _number(self.toks, k, end)
+            if extra and extra[0] < 60 and extra[1] < end and self.low(extra[1]) in ("minutes", "min", "mins"):
+                value, j = value + extra[0] / 60, extra[1] + 1
         if value <= 0 or value > 24:
             return None
         return value, j, exact, said, "" if exact else "Not an exact number"
@@ -728,6 +850,9 @@ class _Reader:
 
     def crew_at(self, i: int, end: int) -> Optional[tuple[list[dict[str, Any]], int]]:
         """Crew rows starting at token i ("Ben and Jack worked 8 each"), and the token after them."""
+        same = self._same_hours(i, end)
+        if same:
+            return same
         # 8 hours for Ben, 8 hrs Stephen
         lead = self._hours(i, end)
         if lead and lead[3] and self.low(i) not in ("from",):
@@ -756,8 +881,19 @@ class _Reader:
                 continue
             break
         time = self._hours(k, end)
+        turns = self._in_turn(people, k, end)
+        if turns and not (needs_hours and not turns[2]):
+            rows = [r for p, t in zip(people, turns[0]) for r in self._crew_rows([p], t, i, turns[1], False)]
+            return rows, turns[1]
+        if time and self.low(time[1] + (self.low(time[1]) in ("of", "paid", "personal"))) in NOT_WORKED:
+            return None   # "Ben 2 hours late", "Ben 8 hours PTO"
         if time:
             value, after, exact, said, why = time
+            if not said and any(self.low(n) in ("at", "on", "in", "started", "site") for n in range(j, k)):
+                return None   # "call Ben at 8", "Ben is on 3": a time or a place
+            after_hours = self.last_crew and i - self.last_crew[1] <= 2   # "Stephen did 8 hours, Ben did 6"
+            if not said and self.low(k - 1) == "did" and self.low(after) not in ("each", "apiece") and not after_hours:
+                time = (value, after, False, said, why or f"{_plain(value)} read as hours")
             if after < end and self.low(after) in ("each", "apiece", "both"):
                 each, after = True, after + 1
             elif self.low(after) == "a" and self.low(after + 1) == "piece" and after + 1 < end:
@@ -766,7 +902,7 @@ class _Reader:
                 total, after = True, after + 1
             if after < end and self.toks[after].raw == ")":
                 after += 1
-            bare_ok = not needs_hours and (each or self._shut(after, end)) and "." not in self.words(j, k)
+            bare_ok = not needs_hours and not (len(people) > 1 and self._more_hours(after, end)) and (each or self._shut(after, end)) and "." not in self.words(j, k)
             if said or bare_ok:
                 if people[0].get("name") == "" and not said:
                     return None
@@ -777,6 +913,53 @@ class _Reader:
             after = j + 2 + (self.low(j + 1) == "on") + (self.low(j + 1) == "on" and self.low(j + 2) == "the")
             return self._crew_rows(people, (None, after, False, False, "No hours were said"), i, min(after, end), False), min(after, end)
         return None
+
+    def _more_hours(self, i: int, end: int) -> Optional[tuple]:
+        """Another length of time right after one, joined by "and" or a comma: "8 and 6"."""
+        k = i
+        while k < end and (self.toks[k].raw in ",&/" or self.low(k) == "and"):
+            k += 1
+        return self._hours(k, end) if k > i else None
+
+    def _in_turn(self, people: list[dict[str, Any]], i: int, end: int) -> Optional[tuple[list[tuple], int, bool]]:
+        """"me and Ben 8 and 6": as many figures as people, taken in turn, to check: (each one's time, the token after, "hours" said)."""
+        times = [self._hours(i, end)] if len(people) > 1 else []
+        while times and times[-1] and len(times) < len(people):
+            times.append(self._more_hours(times[-1][1], end))
+        if not times or not times[-1]:
+            return None
+        after, said = times[-1][1], times[-1][3]
+        after += self.low(after) == "respectively"
+        if not said and not self._shut(after, end):
+            return None
+        return [(t[0], t[1], False, t[3], "Hours taken in the order the names were said") for t in times], after, said
+
+    def _same_hours(self, i: int, end: int) -> Optional[tuple[list[dict[str, Any]], int]]:
+        """"jack same", "same for me": the hours of the people named just before."""
+        if not self.last_crew:
+            return None
+        rows, at = self.last_crew
+        same = lambda n: self.low(n) in ("same", "ditto") and n < end
+        if same(i):
+            j = i + 1 + (self.low(i + 1) == "hours")
+            j += self.low(j) == "goes"
+            named = self._people(j + 1, end) if self.low(j) in ("for", "with") else None
+            after = named[1] if named else 0
+        else:
+            named = self._people(i, end)
+            if not named:
+                return None
+            j = named[1]
+            while j < end and self.low(j) in ("the", "also", "was", "were", ",", ":", "-"):
+                j += 1
+            after = j + 1 + (self.low(j + 1) == "hours") if same(j) else 0
+        if not named or not after or not self._shut(after, end):
+            return None
+        hours = {r["hours"] for r in rows}
+        sure = len(hours) == 1 and i - at <= 6 and all(r["confidence"] == SURE for r in rows)
+        value = Decimal(rows[-1]["hours"]) if rows[-1]["hours"] else None
+        why = "" if sure else "The same as whose? Read as the hours said just before"
+        return self._crew_rows(named[0], (value, after, sure, True, why), i, after, False), after
 
     def _hours_after(self, i: int, end: int) -> Optional[Decimal]:
         """The hours that follow a name, so "8 hours Ben 6 hours" gives Ben his own 6."""
@@ -800,8 +983,8 @@ class _Reader:
         for p in people:
             hours = (value / len(people)).quantize(Decimal("0.01")) if shared else value
             why = [p.get("why", ""), why_hours, f"{_plain(value)} hours in all, split evenly" if shared else ""]
-            sure = p["sure"] and exact and not shared
-            row = {"name": p["name"], "member_id": p["member_id"], "hours": _plain(hours) if hours else "", "from": self.words(start, end), "confidence": SURE if sure else CHECK}
+            sure = p["sure"] and exact and not shared and not why_hours
+            row = {"name": p["name"], "member_id": p["member_id"], "hours": _plain(hours) if hours else "", "from": self.words(start, end), "confidence": SURE if sure else CHECK, "span": (start, end)}
             why = "; ".join(w for w in why if w)
             if why:
                 row["why"] = why
@@ -851,9 +1034,9 @@ class _Reader:
     def _two_things(self, k: int) -> bool:
         """Token k and the thing after it are billed apart on the schedule, run together in speech:
         "drywall tile", "drywall bathroom tile"."""
-        a, b = _stem(self.low(k)), _stem(self.low(k + 1))
+        a, b = self.stem(k), self.stem(k + 1)
         if b in PLACE.values():
-            b = _stem(self.low(k + 2))
+            b = self.stem(k + 2)
         return a != b and any(a in l["heads"] and b not in l["stems"] for l in self.lines) and any(b in l["heads"] and a not in l["stems"] for l in self.lines)
 
     def _noun_start(self, i: int, floor: int, places: bool = False) -> int:
@@ -892,6 +1075,7 @@ class _Reader:
                 cuts.add(i)
                 crews[i] = got
                 i = got[1]
+                self.last_crew = got
                 if i < end and self._starts(i, end):
                     cuts.add(i)
                 continue
@@ -971,6 +1155,9 @@ class _Reader:
                 for row in c.crew:
                     row["at"] = prev.start
                 c.start = prev.start
+            # "Tomorrow | we set 3 toilets": the day is said of what follows.
+            if out and not out[-1].crew and out[-1].end == c.start and self._only_ahead(out[-1].start, out[-1].end):
+                c.start, c.crew = out.pop().start, []
             # "Spoke with Dana, she wants white grout": what the client said goes on.
             if out and not c.crew and self.low(c.start) in ("he", "she", "they") and self.low(c.start + 1) in SAID_VERBS | {"also", "just"} and out[-1].end == c.start \
                     and any(self._client_at(k) for k in range(out[-1].start, out[-1].end)) and self._has(out[-1].start, out[-1].end, TALK_VERBS | SAID_VERBS):
@@ -978,6 +1165,10 @@ class _Reader:
                 continue
             out.append(c)
         return out
+
+    def _only_ahead(self, a: int, b: int) -> bool:
+        lows = [self.low(i) for i in range(a, b) if self.toks[i].word]
+        return bool(lows) and (lows[-1] in ("tomorrow", "forecast") or lows[-2:] == ["next", "week"]) and all(w in STOP | {"tomorrow", "next", "week", "morning"} for w in lows)
 
     # ----- what a clause is -----
 
@@ -987,7 +1178,7 @@ class _Reader:
     def _put_off(self, a: int, b: int) -> bool:
         """Not done, or not yet: "couldn't hang the drywall", "waiting on tile", "tomorrow"."""
         lows = [self.low(i) for i in range(a, b)]
-        return any(w in NOT_DONE for w in lows) or any(pair in NOT_DONE_PAIRS for pair in zip(lows, lows[1:]))
+        return any(w in NOT_DONE or w in ("if", "forgot") or w.endswith("'ll") for w in lows) or any(pair in NOT_DONE_PAIRS for pair in zip(lows, lows[1:]))
 
     def _is_co(self, a: int, b: int) -> bool:
         lows = [self.low(i) for i in range(a, b)]
@@ -1105,14 +1296,24 @@ class _Reader:
         lows = [self.low(i) for i in range(a, b)]
         spoken = "weather" in lows or lows[:1] == ["it"] and lows[1:2] in (["was"], ["is"], ["got"]) or lows[:1] == ["it's"]
         found: list[tuple[str, int]] = []
+        # A forecast, or another day's weather, isn't the day's.
+        if set(lows) & (AHEAD | {"yesterday's"}) or ("last", "night") in zip(lows, lows[1:]) or self.low(b) == "tomorrow":
+            return False
+        doubt = "looked" in lows or "held" in lows or self.low(b) in WORK_VERBS and lows[-1] in ("wind", "winds", "storm", "rain", "snow")   # "the wind | knocked down the fence"
         for n, w in enumerate(lows):
             nxt = lows[n + 1] if n + 1 < len(lows) else ""
             if n and lows[n - 1] in ("no", "not", "didn't", "never", "without"):
                 continue   # "no rain today"
+            after = self.toks[a + n + 1:a + n + 3]
+            if after and after[0].raw[0].isupper() and self.toks[a + n].raw[0].isupper() and not self.toks[a + n].raw.isupper() and after[0].low not in STRONG_WEATHER and after[0].start == self.toks[a + n].end + 1:
+                continue   # Sunny Hill Supply
+            doubt = doubt or len(after) == 2 and after[0].low == "in" and after[1].raw[0].isupper() and after[1].low not in PLACE   # snowed in Boston
             if nxt in NOT_WEATHER_NEXT and not (nxt in ("out", "the") and w in ("rained", "raining")) and not (nxt == "up" and w in ("cloudy",)):
                 continue
             if w in STRONG_WEATHER:
                 found.append((STRONG_WEATHER[w], n))
+            elif w in ("poured", "pouring") and not (n and lows[n - 1] in ("it", "rain", "was", "started")):
+                continue   # "poured 16": concrete
             elif w in WEAK_WEATHER and (spoken or lows[max(0, n - 1)] in ("it", "pretty", "really", "very", "sunny", "cloudy", "windy", "too") or
                                         all(x in WEATHER_FILL or x in WEAK_WEATHER or x in STRONG_WEATHER or x[0].isdigit() or x in ONES or x in TENS or not x[0].isalpha() for x in lows)):
                 found.append((WEAK_WEATHER[w], n))
@@ -1130,9 +1331,11 @@ class _Reader:
             kinds = [was["value"], kind]
             kind = min(kinds, key=WEATHER_ORDER.index)
         mixed = len(kinds) > 1
+        noun = all(lows[n] in ("rain", "snow", "wind", "winds", "storm", "storms") for _, n in found) and [w for w in lows if w[0].isalpha() and w not in WEATHER_FILL | set(STRONG_WEATHER) | set(WEAK_WEATHER)]
+        unsure = f"{' and '.join(kinds)} were both said" if mixed else "Was this the day's weather?" if doubt or noun else ""
         if not was or was["value"] != kind or mixed:
-            self.out["weather"] = {"value": kind, "from": text if not was else f"{was['from']} … {text}", "confidence": CHECK if mixed else SURE,
-                                   **({"why": f"{' and '.join(kinds)} were both said"} if mixed else {})}
+            self.out["weather"] = {"value": kind, "from": text if not was else f"{was['from']} … {text}", "confidence": CHECK if unsure else SURE,
+                                   **({"why": unsure} if unsure else {})}
         elif text not in was["from"]:
             was["from"] += f" … {text}"
         others = [w for w in lows if w[0].isalpha() and w not in WEATHER_FILL and w not in ONES and w not in TENS and w not in STRONG_WEATHER and w not in WEAK_WEATHER]
@@ -1249,7 +1452,7 @@ class _Reader:
         text = self.words(a if not crew else a, b)
         text = re.sub(r"(?i)^(?:on|for|of|doing)\s+(?:the\s+)?", "", text) if crew else text
         lows = [self.low(i) for i in range(a, b)]
-        hours = ""
+        hours, span = "", None
         if crew:
             values = [Decimal(r["hours"]) for r in crew if r["hours"]]
             hours = _plain(sum(values)) if values else ""
@@ -1257,7 +1460,7 @@ class _Reader:
             for i in range(a, b):
                 got = self._hours(i, b)
                 if got and got[3]:
-                    hours = _plain(got[0])
+                    hours, span = _plain(got[0]), (i, got[1])
                     break
         co, why, candidates = None, "", []
         number = next((lows[n + 1 + (lows[n + 1] == "#")] for n, w in enumerate(lows[:-1]) if w in ("order", "co") and n + 1 + (lows[n + 1] == "#") < len(lows)
@@ -1282,7 +1485,7 @@ class _Reader:
                 candidates = self.cos
                 why = "Which change order? Left as new work, not priced yet" if self.cos else "Left as new work, not priced yet: there is no change order on this job"
         self.out["co_work"].append({"co_id": co["id"] if co else "", "description": text[:500], "hours": hours, "from": self.words(whole, b),
-                                    "confidence": CHECK if why else SURE, **({"why": why} if why else {}),
+                                    "confidence": CHECK if why else SURE, "span": span, "crew": crew, **({"why": why} if why else {}),
                                     **({"candidates": [{"co_id": c["id"], "label": f"CO {c['number']} {c['title']}".strip()} for c in candidates[:6]]} if candidates else {})})
 
     # ----- quantities -----
@@ -1294,12 +1497,18 @@ class _Reader:
         i, found = a, False
         verbs = [k for k in range(a, b) if self.low(k) in WORK_VERBS]
         real = [k for k in verbs if self.low(k) not in ("got", "did", "worked", "moved") and not (self.low(k) == "put" and self.low(k + 1) not in ("in", "up", "on", "down"))]
-        no_count = any(self.low(k) in NO_COUNT_VERBS for k in verbs) and all(self.low(k) in NO_COUNT_VERBS | {"got", "did", "put", "worked"} for k in verbs)
+        demo = self._demo_line(a, b)
         while i < b:
             pct = self._percent(i, a, b)
             if pct:
                 value, start, end, said_a, said_b, today, why = pct
-                self._place(self.words(said_a, said_b), said_a, said_b, start, end, a, percent=value, today=today, why=why)
+                if self._has(a, b, NOT_PLACED - {"short"}):   # "paid 50% on the framing", "a 10 percent discount"
+                    i = end
+                    continue
+                over = self._over(a, start, start, start)   # "grouted 60 percent of the tile"
+                if over in PART_VERBS and not _says({"description": self.plain(said_a, said_b), "stems": _stems(self.plain(said_a, said_b))}, over):
+                    why = why or f"{over.capitalize()}: is that all of the work on this line?"
+                self._place(self.plain(said_a, said_b), said_a, said_b, start, end, a, percent=value, today=today, why=why)
                 found, i = True, max(end, said_b)
                 continue
             item = self._counted(i, b) if i not in self.date_toks else None
@@ -1307,19 +1516,32 @@ class _Reader:
                 item = None
             if item:
                 value, unit, n_a, n_b, exact, article, stop = item
-                if not no_count or self._demo_line(a, b):
-                    found = self._place(self.words(n_a, n_b), n_a, n_b, i, stop, a, count=value, unit=unit, exact=exact, article=article,
-                                        why="" if real else "Was this put in place today?") or found
+                over = self._over(a, b, i, max(stop, n_b))
+                if over in NOT_PLACED or over in NO_COUNT_VERBS and not demo:
+                    found = True   # a figure, but not of work in place: the words stay in the Diary
+                else:
+                    # "covers on 14 receptacles", but "put in 14 receptacles"
+                    on = self.low(i - 1) in ("on", "for", "to", "in", "from", "with", "into", "through") and i > a and self.low(i - 2) not in WORK_VERBS and n_a > i
+                    had = self.low(i - 1) in ("have", "has", "had", "got") and i > a and self.low(i - 1) != "got"
+                    why = "" if real and not on and not had else "Was this put in place today?"
+                    found = self._place(self.plain(n_a, n_b), n_a, n_b, i, stop, a, count=value, unit=unit, exact=exact, article=article, why=why, over=over) or found
                 i = max(i + 1, stop)
                 continue
             i += 1
         if not found:
             self._all_done(a, b, verbs)
 
+    def _over(self, a: int, b: int, start: int, end: int) -> str:
+        """The word that says what was done with the figure at start..end: the nearest before it, else after it."""
+        says = WORK_VERBS | NOT_PLACED | AGAIN_OR_BAD & {"broke", "removed"}
+        before = [self.low(k) for k in range(a, start) if self.low(k) in says and self.low(k) not in ("got", "did", "put", "worked")]
+        # "2 toilets short", "the 2 tubs we paid for"
+        return before[-1] if before else next((self.low(k) for k in range(start + 1, min(b, end + 4)) if self.low(k) in says and (k >= end or self.low(k) in NOT_PLACED)), "")
+
     def _demo_line(self, a: int, b: int) -> bool:
         return any("demolition" in line["stems"] for line in self.lines) and "demolition" in _stems(self.words(a, b))
 
-    def _noun_end(self, i: int, b: int) -> int:
+    def _noun_end(self, i: int, b: int, many: bool = False) -> int:
         """Where the thing named from token i ends: before the next number, verb, "and" or comma."""
         j, prep = i, False
         while j < b and j - i < 9:
@@ -1331,7 +1553,7 @@ class _Reader:
                 break
             if j > i and (w in WORK_VERBS and w not in ("set", "wiring", "framing", "painting", "roofing", "plumbing", "flooring", "tiling", "finishing", "cut") or w in SUBJECTS):
                 break
-            if j > i and self._two_things(j - 1):
+            if j > i and self._two_things(j - 1) and (not many or self.low(j - 1).endswith("s")):   # "2 door frames" are frames
                 break
             if w in ("in", "on", "at", "for", "to", "from"):
                 prep = True
@@ -1353,6 +1575,7 @@ class _Reader:
             value, j, exact = num
             if value < 1 and self.toks[i].digit:
                 return None   # 5/8 drywall: a size
+            exact = exact and not (self.low(i - 1) in ("-", "–", "to", "or") and i > 1 and _number(self.toks, i - 2, i - 1))   # 20-25
         elif self.low(i) in ("a", "an", "the", "another") and _number(self.toks, i + 1, b):
             return None
         elif self.low(i) in ("a", "an", "the", "another") and i + 1 < b and not (self.low(i) == "the" and self._has(max(0, i - 2), i, DONE_VERBS)):
@@ -1361,7 +1584,8 @@ class _Reader:
                 return None
         else:
             return None
-        if value <= 0 or i and self.low(i - 1) in ("line", "item", "number", "#", "$", "until", "till", "at", "by"):
+        glued = i and self.toks[i].digit and self.toks[i - 1].word and self.toks[i - 1].end == self.toks[i].start   # R13
+        if value <= 0 or i and (self.low(i - 1) in NUMBERS_A_THING - {"to", "no", "through", "in", "before", "after"} or glued or (self.low(i - 2), self.low(i - 1)) in (("all", "but"), ("r", "-"))):
             return None
         j += self.low(j) == "more"
         unit = ""
@@ -1380,12 +1604,14 @@ class _Reader:
             unit, j = UNITS[self.low(j)], j + 1
             if self.low(j) == ".":
                 j += 1
+        if unit == "FT" and self.low(j) in ("2", "²") and self.toks[j].start == self.toks[j - 1].end:   # ft2
+            unit, j = "SF", j + 1
         if unit in ("HR", "DAY", "WEEK", "MIN", "USD", "IN"):
             return None
         j += self.low(j) == "of" and j < b
         j += self.low(j) in ("the", "new", "our") and j < b
-        end = self._noun_end(j, b)
-        if unit and (end == j or not [k for k in range(j, end) if self.toks[k].word and self.low(k) not in STOP and _stem(self.low(k)) not in PLACE.values()]):
+        end = self._noun_end(j, b, many=value > 1 and not unit)
+        if unit and (end == j or not [k for k in range(j, end) if self.toks[k].word and self.low(k) not in STOP and self.low(k) not in WORK_VERBS and _stem(self.low(k)) not in PLACE.values()]):
             # "Drywall - 400 SF": the thing comes before the figure.
             back = i
             while back > 0 and self.toks[back - 1].raw in ":-–—,":
@@ -1413,9 +1639,19 @@ class _Reader:
             value, end, why = Decimal(50), i + 1, "\"Half\" read as 50%"
             end += self.low(end) in ("way",)
         else:
-            return None
+            share = SHARES.get((self.low(i), self.low(i + 1)))
+            value, end = (Decimal(share), i + 2) if share else (num[0] * 100, num[1]) if num and num[0] < 1 else (Decimal(0), 0)
+            if not value or end >= b or self.low(end) not in ("done", "finished", "complete", "of"):
+                return None
+            why = f"\"{self.words(i, end)}\" read as {_plain(value.quantize(Decimal(1)))}%"
+            value = value.quantize(Decimal(1))
         if value > 100:
             return None
+        if self.low(end) in ("left", "remaining") or (self.low(end), self.low(end + 1)) == ("to", "go"):
+            why, value = f"{_plain(value)}% left read as {_plain(100 - value)}% done", 100 - value
+            end += 1 + (self.low(end) == "to")
+        elif self.low(end) in ("to", "-", "–") and _number(self.toks, end + 1, b):
+            why = "Two figures were said: which is it at now?"
         while end < b and self.low(end) in ("done", "complete", "completed", "finished", "through", "installed", "in"):
             end += 1
         today = self._has(a, b, ("today", "another", "more")) and not self._has(a, b, ("done", "complete", "at", "now", "finished", "is"))
@@ -1435,14 +1671,23 @@ class _Reader:
             while n_a > a and n_b - n_a < 7 and (self.toks[n_a - 1].word or self.toks[n_a - 1].raw in "-/") and self.low(n_a - 1) not in ("and", "percent", "done", "complete", "so", "then", "we", "it", "with", "got") \
                     and not (n_a < n_b and self._two_things(n_a - 1)):
                 n_a -= 1
+        if n_b <= n_a and self.low(end) in WORK_VERBS and self.last_thing:   # "drywall 60% hung and 30% taped"
+            n_a, n_b = self.last_thing
         if n_b <= n_a:
             return None
+        # "framing 80%", "tile is 60 percent done". Said of something else about it, a person looks.
+        if self._has(n_a, n_b, PASSED | {"came", "went", "test", "tests", "tested", "not", "under", "than"}):
+            why = why or "Is this how much of the work is done?"
+        after = self.low(end) if end < b else ""
+        if after in WORK_VERBS | {"there"} and self.stem(end) not in _stems(self.words(n_a, n_b)):
+            why = why or f"{_plain(value)}% {after}: is that all of the work on the line?"
+        self.last_thing = (n_a, n_b)
         return value, i, end, n_a, n_b, today, why
 
     def _all_done(self, a: int, b: int, verbs: list[int]) -> None:
         """"Finished the bathroom tile", "the framing is done": everything left on the line, to check."""
         done = next((k for k in range(a, b) if self.low(k) in ("finished", "completed", "done", "complete")), None)
-        if done is None or self._has(a, b, ("almost", "nearly", "mostly", "part", "some", "partly", "half", "for")):
+        if done is None or done and (_number(self.toks, done - 1, done) or self.low(done - 1).startswith(("quarter", "third"))) or self._has(a, b, ("almost", "nearly", "mostly", "part", "some", "partly", "half", "for")):
             return
         after = done + 1
         while after < b and self.low(after) in ("the", "all", "of", "up", "with", "our", "rest", "installing", "hanging", "painting", "last"):
@@ -1456,9 +1701,9 @@ class _Reader:
         else:
             return
         if n_b > n_a:
-            self._place(self.words(n_a, n_b), n_a, n_b, a, b, a, percent=Decimal(100), today=False, why="Said to be finished: read as all of the line")
+            self._place(self.plain(n_a, n_b), n_a, n_b, a, b, a, percent=Decimal(100), today=False, why="Said to be finished: read as all of the line")
 
-    def _match(self, thing: str, clause: str) -> tuple[Optional[dict[str, Any]], bool, list[dict[str, Any]], str]:
+    def _match(self, thing: str, clause: str, over: str = "") -> tuple[Optional[dict[str, Any]], bool, list[dict[str, Any]], str]:
         """The schedule line a thing is on: (line, sure, candidates, why)."""
         # The head noun is the last word before "in", "for" and the like: "exhaust fan in the bathroom".
         parts = re.split(r"\b(?:in|on|at|for|of|from|to)\b", _joined_pairs(thing))
@@ -1478,7 +1723,7 @@ class _Reader:
         def fit(line: dict[str, Any]) -> tuple:
             stems = set(line["stems"])
             line_places = stems & set(PLACE.values())
-            return (len(set(said) & stems), head in line["heads"], -len(line_places - around), len(around & stems))
+            return (len(set(said) & stems), _says(line, over), head in line["heads"], -len(line_places - around), len(around & stems))
         ranked = sorted(hits, key=fit, reverse=True)
         best = [l for l in ranked if fit(l) == fit(ranked[0])]
         if len(best) > 1:
@@ -1488,7 +1733,9 @@ class _Reader:
         # Told apart from the others only by where the count of words fell isn't enough to be sure.
         rivals = [l for l in ranked[1:] if head in l["heads"] and len(set(said) & set(l["stems"])) >= len(set(said) & stems)]
         clash = places - stems and stems & set(PLACE.values())
-        extra = [s for s in heads[:-1] if s not in stems]
+        extra = [s for s in heads[:-1] if s not in stems] + [s for s in said if s not in stems and any(s in l["heads"] for l in self.lines)]   # concrete in the footings
+        if rivals and _says(line, over) and not any(_says(l, over) for l in rivals):
+            rivals = []
         if rivals:
             return line, False, [line] + rivals[:5], "More than one line fits"
         if head not in line["heads"]:
@@ -1501,10 +1748,11 @@ class _Reader:
         return line, True, [], ""
 
     def _place(self, thing: str, n_a: int, n_b: int, f_a: int, f_b: int, clause_a: int, count: Optional[Decimal] = None, unit: str = "", exact: bool = True,
-               article: bool = False, percent: Optional[Decimal] = None, today: bool = False, why: str = "") -> bool:
+               article: bool = False, percent: Optional[Decimal] = None, today: bool = False, why: str = "", over: str = "") -> bool:
         """Match one figure and add its row. False when it is nothing on the schedule."""
         clause_end = max(n_b, f_b)
-        line, sure, candidates, unsure = self._match(thing, self.words(clause_a, clause_end))
+        over = over or (self.low(f_b) if percent is not None and self.low(f_b) in WORK_VERBS else "")
+        line, sure, candidates, unsure = self._match(thing, self.words(max(clause_a, clause_end - 60), clause_end), over)
         verb = next((k for k in range(clause_a, min(n_a, f_a)) if self.low(k) in WORK_VERBS and self.low(k) not in ("got", "did", "put")), None)
         if line is None and not candidates and verb is not None and percent is None and count is not None and unit not in ("", "EA", "SHEET"):
             line, sure, candidates, unsure = self._match(self.words(verb, verb + 1), "")   # painted 300 sf of ceiling, on a line called Painting
@@ -1517,11 +1765,17 @@ class _Reader:
             clause_end += 2   # "a toilet was installed"
         source = self.words(min(n_a, f_a) if percent is not None or n_a < f_a else (verb if verb is not None and f_a - verb <= 2 and all(self.toks[k].word for k in range(verb, f_a)) else f_a), clause_end)
         whys = [w for w in (why, unsure) if w]
-        row: dict[str, Any] = {"line_id": line["id"] if line and not (len(candidates) > 1) else "", "qty": "", "to_date": False, "from": source}
+        if line and percent is None and _part_of(line, over):
+            whys.append(_part_of(line, over))
+        row: dict[str, Any] = {"line_id": line["id"] if line and not (len(candidates) > 1) else "", "qty": "", "to_date": False, "from": source, "span": (min(n_a, f_a), clause_end)}
         if line is None or len(candidates) > 1:
             # Several fit: no line is filled in. The figure is kept for whichever is picked.
             row["said"] = f"{_plain(percent)}%" if percent is not None else f"{_plain(count)} {UNIT_WORDS.get(unit, '')}".strip()
-            row["candidates"] = [{"line_id": l["id"], "label": l["description"], **self._figure(l, count, unit, exact, percent, today)} for l in candidates]
+            row["candidates"] = []
+            for l in candidates:   # what is in doubt about the figure is in doubt on whichever line is picked
+                figure = self._figure(l, count, unit, exact, percent, today)
+                open_ = [w for w in (why, "" if exact else "Not an exact number", _part_of(l, over) if percent is None else "", figure.pop("why", "")) if w]
+                row["candidates"].append({"line_id": l["id"], "label": l["description"], **figure, **({"why": "; ".join(open_)} if open_ else {})})
             row.update(confidence=CHECK, why="; ".join(whys))
             self.out["quantities"].append(row)
             return True
@@ -1531,7 +1785,9 @@ class _Reader:
         row.update(qty=figure["qty"], to_date=figure["to_date"])
         if article and not exact:
             whys.append("One, going by \"the\"")
-        sure = sure and exact and not whys
+        if not exact and not whys:
+            whys.append("Not an exact number")
+        sure = sure and not whys
         row.update(confidence=SURE if sure else CHECK, **({"why": "; ".join(whys)} if whys else {}))
         self._add_quantity(row)
         return True
@@ -1647,24 +1903,138 @@ class _Reader:
         self.find_dates()
         for a, b in self.sents:
             for clause in self.clauses(a, b):
+                self.edges.append((clause.crew[0]["span"][0] if clause.crew else clause.start, clause.end))
                 self.read_clause(clause)
         out = self.out
+        out["jobs"] = self.jobs_named()
         self._one_day()
+        self._second_look()
         self._same_people()
         out["notes"] = self._notes()
-        out["jobs"] = self.jobs_named()
         return out
 
     def _one_day(self) -> None:
         if not self.dates:
             return
         days = list(dict.fromkeys(d["value"] for d in self.dates))
-        # "Today" said in passing doesn't argue with a date given in full.
         given = [d for d in self.dates if d["from"].lower() not in ("today", "this morning", "this afternoon")] or self.dates
         self.out["day"] = dict(given[0])
-        if len(dict.fromkeys(d["value"] for d in given)) > 1:
+        if len(days) > 1:
             self.out["day"].update(confidence=CHECK, why="More than one day was said", candidates=days)
             self.many_days = True
+
+    def _second_look(self) -> None:
+        """What is said around a figure can undo it: "2 toilets, one is cracked", "8 hours but only
+        6 here". A figure stays sure only when nothing near it, and nothing about the whole telling
+        (two days, two jobs), leaves it open."""
+        out = self.out
+        # Two jobs for one client: the client's name is the picked one's too.
+        mine = {j["from"] for j in out["jobs"] if j["job_id"] == self.ctx.get("job_id", "")}
+        named = {j["job_id"] for j in out["jobs"] if j["from"] not in mine}
+        everything = "More than one day was said" if self.many_days else "Another job was named: is this for this one?" if named else ""
+        spans = [r["span"] for r in out["crew"] + [q for q in out["quantities"] if q["line_id"]]]
+        starts, ends = sorted({s for s, _ in spans}), sorted({e for _, e in spans})
+        for key in ("crew", "quantities", "co_work"):
+            for row in out[key]:
+                span = row.pop("span", None)
+                fixed = next((self.toks[k].fixed for k in range(*span) if self.toks[k].fixed), "") if span else ""
+                if fixed and row.get("why"):
+                    row["why"] = f"{fixed}; {row['why']}"
+                why = everything or fixed or (self._undone(span, key == "crew", starts, ends) if span else "")
+                if key == "co_work" and not why:   # its hours are its crew's
+                    why = next((r["why"] for r in row.pop("crew", []) if r["confidence"] == CHECK and r.get("why") and r["hours"]), "")
+                row.pop("crew", None)
+                if why and row["confidence"] == SURE:
+                    row.update(confidence=CHECK, why=why)
+                for c in row.get("candidates") or [] if why and key == "quantities" else []:
+                    c["why"] = "; ".join(w for w in (c.get("why"), why) if w)
+        if out["day"] and out["day"]["confidence"] == CHECK and out["weather"] and out["weather"]["confidence"] == SURE:
+            out["weather"].update(confidence=CHECK, why="Was this the weather on that day?")
+
+    def _undone(self, span: tuple[int, int], hours: bool, starts: list[int], ends: list[int]) -> str:
+        """Why the figure at span needs a look, going by the words around it; "" when nothing does."""
+        a, b = span
+        after = bisect.bisect_left(starts, b)
+        figures = set(starts[after:after + 9])                      # the next ones on, near enough to matter
+        ended = bisect.bisect_right(ends, a)
+        here = bisect.bisect_right([s for s, _ in self.edges], a) - 1
+        start, stop = self.edges[here]
+        # A clause that only hangs on this one is still about it: "but only 6 here", "One is cracked."
+        for s, e in self.edges[here + 1:here + 2]:
+            first = next((k for k in range(s, e) if self.toks[k].word or self.toks[k].digit), s)
+            if first not in figures and not self._client_at(first) and not hours and self._loose_number(s, e, hours):
+                stop = e   # "ran out and got 100 ft more"
+            if s <= stop + 2 and (self.low(first) in ("but", "except", "only", "one", "both", "all", "they", "it", "minus", "less", "plus", "actually") or
+                                  self.low(first) in AGAIN_OR_BAD or self.toks[first].digit) and first not in figures:
+                stop = e
+        stop = min([stop, b + 16] + [f for f in figures if f >= b] + ([k for k in range(b, stop) if self._person(k, stop)] if hours else []))
+        opens = max(next(s for s, e in self.sents if s <= a < e), ends[ended - 1] if ended else 0, a - 8)
+        before = [self.low(k) for k in range(opens, a)]
+        tail = [self.low(k) for k in range(b, stop)]
+        around = before + [self.low(k) for k in range(a, stop)]
+        if "tomorrow" in tail[:3] or "tomorrow" in before[-2:] or self.low(a - 1) == "tomorrow":
+            return "Tomorrow was said with this"
+        period = next((" ".join(p) for p in SO_FAR if p in zip(around, around[1:])), "")
+        if period or (not hours and "total" in around):
+            return f"\"{period or 'total'}\": is this all from this day?"
+        doubt = next((w for w in around if w in UNSURE), "") or next((w for w in before if w == "if" or w.endswith("'ll")), "")
+        if doubt or self.text[self.toks[b - 1].end:self.toks[b - 1].end + 1] == "?":
+            return f"\"{doubt or '?'}\" was said with this"
+        if "but" in tail[:4] and tail[tail.index("but") + 1:][:1] != ["it"]:
+            return "\"but\" was said after it"
+        if hours:
+            bad = next((w for w in before if w in NOT_PLACED or w == "between"), "") or ("for" if before[-1:] == ["for"] else "")   # "charged the client 8 hours for Ben"
+        else:
+            within = [self.low(k) for k in range(a, b)]
+            rate = next((f"{x} {y}" for x, y in zip(around, around[1:]) if x in ("a", "an", "every") and y in ("room", "unit", "floor", "day", "house", "bathroom", "wall")), "")
+            bad = rate or next((w for w in within if w in OLD_OR_OUT), "") or ("each" if "each" in within + tail else "")
+        if bad:
+            return f"\"{bad}\" was said with this"
+        bad = next((w for w in tail if w in AGAIN_OR_BAD or hours and w in TOLD_APART), "")
+        if bad:
+            return f"\"{bad}\" was said with this"
+        loose = self._loose_number(b, stop, hours) or self._not_followed(next((k for k in range(a, b) if self.low(k) in ("in", "on", "at", "for", "to", "from")), b), min(stop, self.edges[here][1]))
+        return f"\"{loose}\" was said after it" if loose else ""
+
+    def _not_followed(self, a: int, b: int) -> str:
+        """The first word right after a figure, in its own clause, that this reader can't place: what it
+        does to the figure isn't known ("3 doors for the owner to look at"), so a person looks."""
+        for k in range(a, b):
+            if self.toks[k].raw in ".;" or k in self.date_toks:
+                break
+            w = self.low(k)
+            if self.toks[k].word and w not in FITS_AFTER and self.stem(k) not in SYNONYM.values() and not any(self.stem(k) in l["stems"] for l in self.lines) \
+                    and not any(self.stem(k) in c["stems"] for c in self.cos) and not self._person(k, b) and w not in MEASURES:
+                return self.words(a, k + 1)
+        return ""
+
+    def _loose_number(self, a: int, b: int, hours: bool) -> str:
+        """A number after a figure that counts nothing named: "one is cracked", "but only 6 here"."""
+        k = a
+        while k < b:
+            got = _number(self.toks, k, b) if k not in self.date_toks else None
+            if not got:
+                k += 1
+                continue
+            j, before, after = got[1], self.low(k - 1), self.low(got[1]) if got[1] < b else ""
+            if after in ("percent", "%"):
+                return self.words(k, j + 1)
+            if after == "more" and self._has(j, min(b, j + 5), ("go", "left", "tomorrow")):   # "4 doors, 2 more to go"
+                k = j
+                continue
+            glued = self.toks[k - 1].end == self.toks[k].start and self.toks[k].digit and before not in ("(", ",")
+            if not (before in NUMBERS_A_THING - {"no", "no."} or before in ORDINALS or before in ("no", "every", "each", "this", "that", "of") or glued or after in MEASURES and not (after == "in" and self.low(j + 1) in DETERMINERS) or after == "(" or
+                    after == ":" or self.toks[k].low == "zero"):
+                words = [self.low(n) for n in range(j, min(b, j + 3))]
+                if after in UNITS and UNITS[after] not in ("EA", "HR", "IN"):   # "40 feet short", "100 ft more"
+                    after = self.low(j + 1) if j + 1 < b else ""
+                elif got[0] > 1 and after not in MEASURES and not any(w.endswith("s") or w in ("feet", "men", "people") for w in words):
+                    after = ""   # "2 dead": nothing is counted
+                own = after in ("overtime", "ot", "extra") or after in HOURS_UNITS | {"minutes", "min", "mins"}
+                if hours and own or not after or not own and (after in STOP | WORK_VERBS | NOT_DONE | AGAIN_OR_BAD | set(PLACE) - {"master"} | {"of"} or not self.toks[j].word and not self.toks[j].digit):
+                    return self.words(k, min(j + 2, b))
+            k = j
+        return ""
 
     def _same_people(self) -> None:
         """Someone named twice keeps one row, the hours added up, to check."""
@@ -1705,6 +2075,27 @@ class _Reader:
                 parts.append(words)
         value = ". ".join(parts)
         return {"value": value, "from": value, "confidence": SURE}
+
+
+def _root(verb: str) -> str:
+    return {"hung": "hang", "dug": "excavat", "taped": "tap", "ran": "run", "laid": "lay"}.get(verb) or re.sub(r"(?:ing|ed|e)$", "", verb)
+
+
+def _says(line: dict[str, Any], verb: str) -> bool:
+    """Whether a schedule line names the doing itself: "hung" on Drywall hang, "taped" on Tape and finish."""
+    return bool(verb) and any(w.startswith(_root(verb)) for w in re.findall(r"[a-z]+", line["description"].lower())) or verb in SYNONYM and SYNONYM[verb] in line["stems"] and verb != "primed"
+
+
+def _only_says(line: dict[str, Any], verb: str) -> bool:
+    """Whether that doing is all the line is for: taping isn't all of Tape and finish."""
+    return _says(line, verb) and not (verb in ("taped", "mudded", "sanded", "roughed") and re.search(r"(?i)finish|trim", line["description"]))
+
+
+def _part_of(line: dict[str, Any], verb: str) -> str:
+    """Why a figure said with this verb may not be all of the line's work, or ""."""
+    if verb in PART_VERBS and not _only_says(line, verb):
+        return f"{verb.capitalize()}: is that all of the work on this line?"
+    return "Pulled out, or put in?" if verb == "pulled" and _unit_of(line["unit"]) == "EA" else ""
 
 
 def _unit_of(unit: str) -> str:
