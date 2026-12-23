@@ -13,7 +13,7 @@ from typing import Any
 
 __all__ = [
     "CLIENT_TYPES", "client_type_role", "client_type_of", "START_BACK_DAYS", "START_AHEAD_DAYS", "parse_start_date", "parse_end_date",
-    "local_today", "own_day", "earliest_day", "job_started_on", "JOB_STAGES", "job_stage", "job_key_dates", "payer_jobs", "payer_extras",
+    "local_today", "earliest_day", "job_started_on", "JOB_STAGES", "job_stage", "job_key_dates", "payer_jobs", "payer_extras",
     "RETAINAGE_BY_TYPE", "default_retainage_pct", "us_federal_holidays", "is_business_day", "business_day_on_or_before",
     "business_day_on_or_after", "next_payapp_due", "pay_period", "period_end_day", "PERIOD_END_MAX",
 ]
@@ -110,13 +110,6 @@ def local_today(value: Any = "", now: datetime | None = None) -> str:
     except ValueError:
         return utc.isoformat()
     return day.isoformat() if abs((day - utc).days) <= 1 else utc.isoformat()
-
-
-def own_day(value: Any) -> str:
-    """The person's own day to keep with something dated now (a send, work marked done): the
-    page's date through local_today, or "" when no page said (a script): what reads it then
-    falls back to the UTC time beside it."""
-    return local_today(value) if str(value or "").strip() else ""
 
 
 def earliest_day(at: Any) -> str:

@@ -653,7 +653,7 @@ def mark_done(state: dict[str, Any], job_id: str, actor: str = "owner", notes: s
     if not job.get("completed_at"):
         job["completed_at"] = utcnow()
         # The person's own day (8:30 pm in Atlanta is tomorrow in UTC): the lien clock reads this one.
-        job["completed_on"] = own_day(today)
+        job["completed_on"] = local_today(today)
     job["done_at_invoice"] = len(job["invoices"])   # pay apps from here on are the final one(s)
     job["done_notes"] = notes or job.get("done_notes", "")
     # The notes are kept on the job record (and in History, through the audit line below), not
@@ -1653,7 +1653,7 @@ def approve_and_send(
     invoice["sent_at"] = utcnow()
     # The sender's own day (today, the page's date): the date printed on the pay app, and the day
     # a Georgia waiver going with it starts its 90 days. sent_at is UTC: a US evening is tomorrow there.
-    invoice["sent_on"] = own_day(today)
+    invoice["sent_on"] = local_today(today)
     invoice["approved_by"] = actor   # shown as "sent by" (R4-05)
     _settlements_follow(state, job, f"{invoice['number']} went out")
     # The contract as it went out: later change orders and releases don't change this pay app.
@@ -2759,7 +2759,7 @@ def chase_retainage(state: dict[str, Any], job_id: str, actor: str = "duracash",
     )
     # What it asked for stays on the email: a Georgia waiver going with it waits for that sum (ga_waivers).
     _record_email(state, job_id, "retainage", to, subject, body, actor, attachments=files,
-                  payapp_invoice_id=newest["id"] if newest else None, extra={"retainage_asked_cents": amount, "day": own_day(today)})
+                  payapp_invoice_id=newest["id"] if newest else None, extra={"retainage_asked_cents": amount, "day": local_today(today)})
     if override:
         job.setdefault("retainage_overrides", []).append({"by": actor, "at": utcnow(), "reason": override, "record_ids": [r["id"] for r in unconditional]})
         audit(state, job_id, "unconditional_override",

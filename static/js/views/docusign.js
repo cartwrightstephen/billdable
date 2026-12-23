@@ -48,15 +48,21 @@ const BACK_WORDS = {
   ttl_expired: "That DocuSign link was used or expired. Press Sign with DocuSign again.",
 };
 
-export function backFromDocusign(search) {
+const NOT_FINISHED = "DocuSign didn't finish the signing. Try again.";
+
+// status: /api/docusign/status as it was just read (null when it couldn't be). "Signed in
+// DocuSign" is said only when the server has DocuSign set up and connected: anyone can type
+// ?docusign=signing_complete into the address, and nothing is called signed there that wasn't.
+export function backFromDocusign(search, status = docusignStatus) {
   const event = new URLSearchParams(search || "").get("docusign");
   if (!event) return "";
-  return BACK_WORDS[event] || "DocuSign didn't finish the signing. Try again.";
+  if (event === "signing_complete" && !(status && status.configured && status.connected)) return NOT_FINISHED;
+  return BACK_WORDS[event] || NOT_FINISHED;
 }
 
-function sayWhereFrom() {
+function sayWhereFrom(status = docusignStatus) {
   if (typeof location === "undefined") return;
-  const words = backFromDocusign(location.search);
+  const words = backFromDocusign(location.search, status);
   if (!words) return;
   try { history.replaceState(history.state, "", location.pathname); } catch (_) { /* the words still show */ }
   toast(words);
@@ -73,7 +79,12 @@ export async function loadDocusignStatus() {
     const data = res.ok ? await readJson(res) : null;
     if (me !== who) return;
     docusignStatus = data ? escDeep(data) : { configured: false, connected: false };
-  } catch (_) { if (me === who) asked = false; setNetBanner(true); return; }
+  } catch (_) {
+    // The status couldn't be read: nothing here says it was signed.
+    if (me === who) { asked = false; sayWhereFrom(null); }
+    setNetBanner(true);
+    return;
+  }
   sayWhereFrom();
   render();
 }
