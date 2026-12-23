@@ -1119,8 +1119,8 @@ def _undo_blocked(state: dict[str, Any], entry: dict[str, Any]) -> tuple[list[tu
 def undo(state: dict[str, Any], import_id: str, actor: str) -> dict[str, Any]:
     """Undo import: every job record it made comes off, as Delete takes one off, or none do when one
     may be billed or a line's field total was changed by hand since. An open draft that billed them is
-    drafted again without them (domain.draft_after_undo). The file stays with the import, marked undone."""
-    from domain import GateError, audit, delete_job_record, draft_after_undo, utcnow
+    drafted again without them (domain.draft_follows_records). The file stays with the import, marked undone."""
+    from domain import GateError, audit, delete_job_record, draft_follows_records, utcnow
     from domain.daily import _added_rows
     entry = next((e for e in state.get("field_imports") or [] if e["id"] == import_id and e["status"] != "waiting"), None)
     if not entry:
@@ -1134,8 +1134,8 @@ def undo(state: dict[str, Any], import_id: str, actor: str) -> dict[str, Any]:
     added = {(job["id"], row["line_id"]) for job, rec in there for row in _added_rows(rec)}
     before = {i: {line["id"]: sov.field_total(line) for line in sov.lines(job) if (i, line["id"]) in added} for i, job in jobs.items()}
     for job, rec in there:
-        delete_job_record(state, job["id"], rec["id"], actor)
-    drafts = [said for i, job in jobs.items() if (said := draft_after_undo(state, job, before[i]))]
+        delete_job_record(state, job["id"], rec["id"], actor, follow=False)   # the draft once, after all of them
+    drafts = [said for i, job in jobs.items() if (said := draft_follows_records(state, job, before[i], "this import", why="after an import was undone"))]
     for i, job in jobs.items():
         audit(state, i, "field_import_undone", f"{actor} undid the import of {entry['name']}.", actor)
     entry["status"], entry["undone"] = "undone", {"by": actor, "at": utcnow(), "drafts": drafts}

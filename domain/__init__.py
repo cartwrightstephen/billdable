@@ -3220,6 +3220,12 @@ def light_snapshot(state: dict[str, Any], now: datetime | None = None, perms: li
     # gc_forms: the client card asks for its own (gcforms.py); so does Import for what came from field apps (field_import.py).
     heavy = {"jobs", "audit", "email_log", "inbox", "gc_forms", "field_imports", "field_import_maps", "day_pages"}
     out = {k: deepcopy(v) for k, v in state.items() if k not in heavy}
+    # The open draft each job record is billed on, named before the record is deleted or its quantity lowered.
+    from domain.daily import _added_rows
+    drafting = {j["id"]: j for j in state["jobs"] if not j.get("closed") and any(i.get("status") in DRAFT_STATUSES for i in j.get("invoices", []))}
+    for rec in out.get("daily_records") or []:
+        if rec.get("job_id") in drafting and (added := _added_rows(rec)) and (number := draft_billing_record(drafting[rec["job_id"]], added)):
+            rec["draft_bills"] = number
     full, jobs = [], []
     closed_count, closed_collected = 0, 0
     # Each client's days to paid (domain/paydate.py), for the Client playbook.
@@ -7182,49 +7188,87 @@ def _field_totals_change(state: dict[str, Any], job: dict[str, Any], changes: li
     return "" if any(inv["status"] in DRAFT_STATUSES for inv in job["invoices"]) else f" {draft['number']} came off: nothing is left to bill."
 
 
-def draft_after_undo(state: dict[str, Any], job: dict[str, Any], before: dict[str, int]) -> str:
-    """Undo import took quantities off these lines (`before`: each one's field total until then). An open draft
+def _draft_beside_records(job: dict[str, Any], before: dict[str, int], after: dict[str, int]) -> dict[str, Any]:
+    """How the open draft stands once these lines' field totals go from `before` to `after`: {draft, how, lower:
+    [(line, the quantity it goes to)], typed: [lines whose figure on it was typed]}. how: "" (it bills
+    nothing that came off), "client", "typed", "amounts" (left alone, each for that reason) or "again"
+    (to be drafted again; with no draft, only the lines go down). Changes nothing."""
+    draft = next((inv for inv in job["invoices"] if inv["status"] in DRAFT_STATUSES), None)
+    out: dict[str, Any] = {"draft": draft, "how": "", "lower": [], "typed": []}
+    if job.get("work_status") == "complete" or (draft and draft.get("retainage_release")):
+        return out   # a finished job's pay app bills every line whole; a retainage release bills no work
+    billed_qty = sov.billed(job, skip=draft)["qty_by_line"]
+    on_draft = {e["line_id"]: e for e in (draft or {}).get("sov_sheet") or []}
+    for line in sov.lines(job):
+        if line["id"] not in before:
+            continue
+        want = max(after[line["id"]], billed_qty.get(line["id"], 0))   # as sov.suggested_done
+        if line["done_milli"] <= want:
+            continue
+        at_draft = on_draft.get(line["id"], {}).get("field_milli_at_draft", before[line["id"]])
+        if draft and line["done_milli"] != at_draft:
+            out["typed"].append(line)
+        else:
+            out["lower"].append((line, want))
+    if not out["lower"] and not out["typed"]:
+        return out
+    if draft and _with_client(draft):
+        out["how"] = "client"
+    elif not out["lower"]:
+        out["how"] = "typed"
+    else:
+        out["how"] = "again"
+        chosen = (draft or {}).get("sov_overrides") or {}
+        if chosen:
+            goes = {line["id"]: want for line, want in out["lower"]}
+            trial = {**job, "sov": {**job["sov"], "lines": [{**l, "done_milli": goes.get(l["id"], l["done_milli"])} for l in sov.lines(job)]}}
+            pending = sum(co["amount_cents"] for co in unsigned_cos_in_billing(job))
+            left = sov.this_period(trial, skip=draft)["total_cents"] + pending
+            if left > 0 and sov.with_amounts(trial, sov.this_period(trial, skip=draft), chosen, skip=draft)["total_cents"] + pending <= 0:
+                out["how"] = "amounts"   # draft_invoice would go back to the suggested amounts (it can't draft $0)
+    return out
+
+
+def draft_billing_record(job: dict[str, Any], rows: list[dict[str, Any]]) -> str:
+    """The number of the open draft that would be drafted again if these quantities, as a job record
+    added them, came off; "" when none would. What Delete's question and the Edit form say first."""
+    adds: dict[str, int] = {}
+    for row in rows:
+        adds[row["line_id"]] = adds.get(row["line_id"], 0) + int(row["qty_milli"])
+    now = {line["id"]: sov.field_total(line) for line in sov.lines(job) if adds.get(line["id"])}
+    plan = _draft_beside_records(job, now, {i: max(0, total - adds[i]) for i, total in now.items()})
+    return plan["draft"]["number"] if plan["draft"] and plan["how"] == "again" else ""
+
+
+def draft_follows_records(state: dict[str, Any], job: dict[str, Any], before: dict[str, int], what: str = "this job record",
+                          billed: str = "", why: str = "") -> str:
+    """Quantities came off these lines (`before`: each one's field total until then), by Undo import, or by
+    Delete or a lower quantity on Edit of a job record. An open draft
     that bills them is drafted again without them, by the path a correction by hand takes (_redraft): its
     number, paperwork, notes and choices stay and its signatures don't. A figure typed on it stays, and
     a draft with the client, or whose changed amounts a redraft would lose, is left alone. Returns
     what became of it in words, "" when it billed none of them."""
     from domain.daily import field_as_first
-    draft = next((inv for inv in job["invoices"] if inv["status"] in DRAFT_STATUSES), None)
-    if job.get("work_status") == "complete" or (draft and draft.get("retainage_release")):
-        return ""   # a finished job's pay app bills every line whole; a retainage release bills no work
-    billed_qty = sov.billed(job, skip=draft)["qty_by_line"]
-    on_draft = {e["line_id"]: e for e in (draft or {}).get("sov_sheet") or []}
-    lower, typed = [], []
-    for line in sov.lines(job):
-        if line["id"] not in before or line["done_milli"] <= sov.suggested_done(line, billed_qty.get(line["id"], 0)):
-            continue
-        at_draft = on_draft.get(line["id"], {}).get("field_milli_at_draft", before[line["id"]])
-        (typed if draft and line["done_milli"] != at_draft else lower).append(line)
-    if not lower and not typed:
+    billed = billed or f"what {what} added"
+    plan = _draft_beside_records(job, before, {line["id"]: sov.field_total(line) for line in sov.lines(job)})
+    draft, typed, lower = plan["draft"], plan["typed"], [line for line, _ in plan["lower"]]
+    if not plan["how"]:
         return ""
-    if draft and _with_client(draft):
-        return (f"{draft['number']} wasn't changed: it is with the client for review and still bills what this import added. "
+    if plan["how"] == "client":
+        return (f"{draft['number']} wasn't changed: it is with the client for review and still bills {billed}. "
                 "Record their answer or delete the draft, then correct it.")
     kept = " and ".join(f"{_qty_words(line, line['done_milli'])} of {sov_line_name(line)}" for line in typed)
-    if not lower:
-        return f"{draft['number']} wasn't changed: {kept} {'was' if len(typed) == 1 else 'were'} typed on it by hand. Check it, and enter the right quantity on it if it counted this import."
-    was = {line["id"]: line["done_milli"] for line in lower}
-    for line in lower:
-        line["done_milli"] = sov.suggested_done(line, billed_qty.get(line["id"], 0))
-    chosen = (draft or {}).get("sov_overrides") or {}
-    if chosen:
-        pending = sum(co["amount_cents"] for co in unsigned_cos_in_billing(job))
-        left = sov.this_period(job, skip=draft)["total_cents"] + pending
-        if left > 0 and sov.with_amounts(job, sov.this_period(job, skip=draft), chosen, skip=draft)["total_cents"] + pending <= 0:
-            for line in lower:   # draft_invoice would go back to the suggested amounts (it can't draft $0)
-                line["done_milli"] = was[line["id"]]
-            return (f"{draft['number']} wasn't changed: drafting it again would lose the amounts changed on it by hand, and it still bills what this import added. "
-                    "Change its amounts, or delete the draft.")
-    for line in lower:
+    if plan["how"] == "typed":
+        return f"{draft['number']} wasn't changed: {kept} {'was' if len(typed) == 1 else 'were'} typed on it by hand. Check it, and enter the right quantity on it if it counted {what}."
+    if plan["how"] == "amounts":
+        return (f"{draft['number']} wasn't changed: drafting it again would lose the amounts changed on it by hand, and it still bills {billed}. "
+                "Change its amounts, or delete the draft.")
+    for line, want in plan["lower"]:
+        line["done_milli"] = want
         field_as_first(line)
     if not draft:
         return ""
-    _redraft(state, job, draft, "after an import was undone")
+    _redraft(state, job, draft, why or f"after {what} was deleted")
     new = next((inv for inv in job["invoices"] if inv["status"] in DRAFT_STATUSES), None)
     if not new:
         return f"{draft['number']} came off: nothing is left to bill."
