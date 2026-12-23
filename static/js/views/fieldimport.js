@@ -225,7 +225,8 @@ export const actions = {
     if (!r.ok) { showRefused(r.data, el); return; }
     clearJobDetails();
     setState(r.data);
-    toast("The import is undone.");
+    const drafts = r.data.field_import?.drafts || [];
+    toast(drafts.length ? `The import is undone. ${drafts.join(", ")} ${drafts.length === 1 ? "is a draft that still bills" : "are drafts that still bill"} what it added: change the quantity there.` : "The import is undone.");
     render();
     await loadFieldImports();
   },

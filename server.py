@@ -2602,7 +2602,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         actor, company_id = user.get("name") or user.get("email") or "owner", user["company_id"]
         try:
-            sheet = field_import.read(field_import.text_of(Path(filename).suffix.lower(), data))
+            sheet = field_import.read_file(Path(filename).suffix.lower(), data)
             meta = importer.store_bytes(company_id, filename, data, actor)
         except domain.GateError as exc:
             self._json(409, _gate(exc))
@@ -2631,7 +2631,7 @@ class Handler(BaseHTTPRequestHandler):
             data = b""
         if not data:
             raise domain.GateError("That file is no longer on the server. Choose it again.")
-        return field_import.read(field_import.text_of(meta["ext"], data))
+        return field_import.read_file(meta["ext"], data)
 
     def _p_field_preview(self, m, ctx: "Ctx") -> None:
         with company_lock(ctx.company_id):

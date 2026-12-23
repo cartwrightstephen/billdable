@@ -49,6 +49,7 @@ MAX_HISTORY = 100           # imports listed per company
 WAIT_DAYS = 7               # a file never imported is deleted when the next one comes
 NOTES_MAX = 5_000           # a diary entry, as the form takes
 CREW_PER_SHEET = 50         # rows on one time sheet (domain/daily.py _LIST_MAX)
+LONG_DAY = 16_000           # thousandths of an hour: a person's day past this is said (a clock with no AM or PM reads long)
 SKIP = "skip"               # a job pick: leave these rows out
 
 # What a column can be, in the order the mapping screen asks.
@@ -169,10 +170,10 @@ def _said(text: str, words: set[str]) -> bool:
 # ---------- the file ----------
 
 def text_of(ext: str, data: bytes) -> str:
-    """The file as CSV text: an Excel file's first sheet, or the text as written (UTF-8, the UTF-16
+    """The file as CSV text: the first sheet an Excel file shows, or the text as written (UTF-8, the UTF-16
     Excel saves as Unicode Text, else Windows-1252)."""
     if ext == ".xlsx":
-        text = qbo_csv.xlsx_to_csv(data, digits=3)
+        text = qbo_csv.xlsx_to_csv(data, digits=3, times=True)
         if not text:
             raise _refused("That Excel file couldn't be read. Save it as CSV and try again.")
         return text
@@ -197,7 +198,9 @@ def _records(text: str) -> tuple[list[tuple[int, list[str]]], bool]:
     than are read. A quoted cell may run over lines, up to MAX_LINES_IN_CELL."""
     lines = [line + "\n" for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
     top = [line for line in lines if line.strip()][:15]
-    delimiter = max(",\t;", key=lambda d: sum(line.count(d) for line in top))
+    # The one that takes a line apart into the most column names known here; the commonest otherwise
+    # (a note full of commas doesn't make a semicolon file a comma one).
+    delimiter = max(",\t;", key=lambda d: (max((sum(1 for c in line.split(d) if _head(c) in _KNOWN) for line in top), default=0), sum(line.count(d) for line in top)))
     out: list[tuple[int, list[str]]] = []
     at = 0
     while at < len(lines):
@@ -206,15 +209,20 @@ def _records(text: str) -> tuple[list[tuple[int, list[str]]], bool]:
             continue
         window = lines[at:at + MAX_LINES_IN_CELL]
         used = 1
-        row: list[str] = []
         if '"' in lines[at]:
-            reader = csv.reader(window + ["\n"], delimiter=delimiter)
-            try:
-                row = next(reader, [])
-                used = reader.line_num
-            except csv.Error:
-                used = len(window) + 1
-        if '"' not in lines[at] or used > len(window):
+            # Strictly first: a quote left open that a later row's quote closes would take that row
+            # into this one's cell. Then this line alone, as written.
+            row = []
+            for source, strict in ((window, True), (window[:1], False)):
+                reader = csv.reader(source + ["\n"], delimiter=delimiter, strict=strict)
+                try:
+                    row = next(reader, [])
+                    used = reader.line_num
+                except csv.Error:
+                    used = len(source) + 1
+                if used <= len(source):
+                    break
+        if '"' not in lines[at] or used > 1 and used > len(source):
             # No quotes, or one never closed: this line alone, so the rows after it are still read.
             row, used = lines[at].rstrip("\n").split(delimiter), 1
         cells = [c.strip()[:MAX_CELL] for c in row[:MAX_COLS]]
@@ -245,6 +253,13 @@ def read(text: str) -> dict[str, Any]:
     if not rows:
         raise _refused("That file has column names and no rows under them. Pick a range of dates with entries and export it again.")
     return {"columns": columns, "heads": [_head(c) for c in columns], "rows": rows[:MAX_ROWS], "more": more or len(rows) > MAX_ROWS}
+
+
+def read_file(ext: str, data: bytes) -> dict[str, Any]:
+    """`read`, from the file itself; with the sheets of an Excel file a person sees (sheets, the one read first)."""
+    sheet = read(text_of(ext, data))
+    sheet["sheets"] = qbo_csv.shown_sheets(data) if ext == ".xlsx" else []
+    return sheet
 
 
 def _signature(heads: list[str]) -> str:
@@ -316,6 +331,14 @@ def clean_mapping(raw: Any, sheet: dict[str, Any]) -> dict[str, Any]:
         errors["person"] = "Pick the column with who worked the hours."
     if not timed and not any(f in out for f in ("quantity", "notes", "weather", "deliveries", "workers")):
         errors["hours"] = "Pick the column with the hours, or a quantity or notes column."
+    # Hours counted twice: one column picked for two kinds of hours, or overtime on top of a total.
+    used = {out["hours"]} if "hours" in out else set()
+    for field in ("ot_hours", "dt_hours"):
+        if field in out and out[field] in used:
+            errors[field] = "This column is picked already. Its hours would count twice."
+        elif field in out and "hours" in out and re.search(r"\b(all|total|totals)\b", sheet["heads"][out["hours"]]):
+            errors[field] = f"{sheet['columns'][out['hours']][:60]} counts these hours already. Leave this one out."
+        used.add(out.get(field, -1))
     if errors:
         raise _refused("Pick the columns below.", fields=errors)
     return out
@@ -326,6 +349,31 @@ def clean_mapping(raw: Any, sheet: dict[str, Any]) -> dict[str, Any]:
 _MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
 
 
+_SLASHED = re.compile(r"(?<!\d)(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}|\d{2})(?!\d)")
+_ISO = re.compile(r"(?<!\d)\d{4}[-/]\d{1,2}[-/]\d{1,2}(?!\d)")
+
+
+def day_first(sheet: dict[str, Any], mapping: dict[str, Any]) -> str:
+    """A date of the file that can only be read day first ("30/11/2026"), when no other can only be
+    read month first; or "". Then 03/11/2026 beside it is November 3, not March 11: none are guessed."""
+    seen = ""
+    for _, cells in sheet["rows"]:
+        hit = _SLASHED.search(cells[mapping["date"]][:60]) if mapping["date"] < len(cells) else None
+        if hit and not _ISO.match(cells[mapping["date"]]):
+            first, second = int(hit.group(1)), int(hit.group(2))
+            if first <= 12 < second <= 31:
+                return ""
+            if second <= 12 < first <= 31:
+                seen = seen or hit.group(0)
+    return seen
+
+
+def _days_named(raw: str) -> int:
+    """How many different days a cell names: "11/23/2026 - 11/29/2026" is two."""
+    text = raw[:60]
+    return len(set(_ISO.findall(text)) or {hit.group(0) for hit in _SLASHED.finditer(text)})
+
+
 def day_of(raw: str) -> str:
     """The day a cell names, YYYY-MM-DD, or "". US order (month first) for 11/3/2026; a time after
     the day is ignored; a bare number of five digits is an Excel day."""
@@ -333,7 +381,7 @@ def day_of(raw: str) -> str:
     y = m = d = 0
     if hit := re.match(r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?!\d)", text):
         y, m, d = (int(g) for g in hit.groups())
-    elif hit := re.search(r"(?<!\d)(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}|\d{2})(?!\d)", text):
+    elif hit := _SLASHED.search(text):
         m, d, y = (int(g) for g in hit.groups())
     elif hit := re.search(r"\b([A-Za-z]{3,9})\.? (\d{1,2})(?:st|nd|rd|th)?,? (\d{4})\b", text):
         m, d, y = _MONTHS.get(hit.group(1)[:3].lower(), 0), int(hit.group(2)), int(hit.group(3))
@@ -347,22 +395,28 @@ def day_of(raw: str) -> str:
         return ""
 
 
+_NUMBER = r"-?(?:\d{1,3}(?:,\d{3})+|\d+)?(?:\.\d+)?"   # a comma only between thousands: "7,5" is not 75
+_ODD_COMMA = re.compile(r"\d,(?!\d{3}(?!\d))")          # "7,5", "30,50"
+_NOTHING = re.compile(r"[-\u2013\u2014]*|n/?a|none|nil", re.I)   # what a sheet puts in an empty number cell
+
+
 def hours_of(raw: str, minutes: bool = False) -> int | None:
-    """Hours in thousandths: "8", "7.75", "7:45", "7h 45m", "8 hrs"; minutes when the column is in
-    minutes. None when it isn't a time."""
+    """Hours in thousandths: "8", "7.75", "7:45", "7h 45m", "8 hrs", "45 min"; a bare number is in
+    minutes when the column is. None when it isn't a time."""
     text = raw.strip().lower()[:30]
     if hit := re.fullmatch(r"(\d{1,3}):([0-5]\d)(?::[0-5]\d)?", text):
         value = Decimal(hit.group(1)) + Decimal(hit.group(2)) / 60
     elif hit := re.fullmatch(r"(\d{1,3}) ?h(?:ours?|rs?)?,? ?(\d{1,2}) ?m(?:in(?:ute)?s?)?", text):
         value = Decimal(hit.group(1)) + Decimal(hit.group(2)) / 60
     else:
+        hit = re.fullmatch(rf"({_NUMBER}) ?(?:(h(?:ours?|rs?)?)|(m(?:in(?:ute)?s?)?))?", text)
         try:
-            value = Decimal(re.sub(r" ?(hours?|hrs?|h|minutes?|mins?|m)$", "", text).replace(",", ""))
+            value = Decimal(hit.group(1).replace(",", "") if hit else "")
         except InvalidOperation:
             return None
-        if not value.is_finite() or abs(value) > 1_000_000:
+        if abs(value) > 1_000_000:
             return None
-        if minutes:
+        if hit.group(3) or minutes and not hit.group(2):
             value /= 60
     return int((value * 1000).to_integral_value())
 
@@ -392,11 +446,29 @@ def names_of(raw: str, many: bool = False) -> list[str]:
     return [text[:80].strip()] if text.strip() else []
 
 
+_TOTAL = re.compile(r"(?:(?:sub|grand|daily|weekly|day|week|job|report)[\s-]*)?totals?(?:\s*[:=-].*|\s+(?:for|hours|hrs|of)\b.*)?|.*[\s:-](?:sub[\s-]?)?totals?:?", re.I)
+
+
+def _is_total(cell: str) -> bool:
+    """A total or subtotal row's words, first or last ("Total: 16", "Maria Reyes Total"); never a
+    name that only begins so ("Total Comfort Heating", "Overhead Door Co")."""
+    return bool(_TOTAL.fullmatch(cell.strip()[:MAX_NAME]))
+
+
+def _listed(numbers: list[int]) -> str:
+    """"2, 3 and 4", or the first few and how many more."""
+    words = [str(n) for n in numbers[:5]] + ([f"{len(numbers) - 5} more"] if len(numbers) > 5 else [])
+    return " and ".join(filter(None, (", ".join(words[:-1]), words[-1])))
+
+
 def _hours_text(milli: int) -> str:
     return sov.fmt_qty(milli).replace(",", "")
 
 
 # ---------- matching ----------
+
+LIKELY = "Looks like it: check"   # a guess: said on each record it makes too
+
 
 def match_job(state: dict[str, Any], name: str, number: str, address: str) -> tuple[str, str]:
     """The open job a row's own words name, and how it was matched, or "" and why not. Its number,
@@ -414,24 +486,30 @@ def match_job(state: dict[str, Any], name: str, number: str, address: str) -> tu
     hits = {
         "number": [j for j in jobs if codes & {_norm(j.get("code")), _norm(j.get("contract_number"))} - {""}],
         "name": [j for j in jobs if _norm(j.get("name")) in names],
-        "address": [j for j in jobs if _norm(address) and (_norm(j.get("address")) == _norm(address) or (
-            importer._street(address) and importer._street(j.get("address") or "") == importer._street(address)))],
+        # In full, or as the start of the job's own ("12 Oak St"); 12 Oak Avenue is only likely, below.
+        "address": [j for j in jobs if _norm(address) and f"{_norm(j.get('address'))} ".startswith(f"{_norm(address)} ")],
     }
     found = {j["id"]: j for group in hits.values() for j in group}
+    closed = [j for j in state.get("jobs", []) if j.get("closed")]
+    numbered = next((j for j in closed if codes & {_norm(j.get("code")), _norm(j.get("contract_number"))} - {""}), None)
+    finished = numbered or next((j for j in closed if _norm(j.get("name")) in names), None)
+    if numbered and not hits["number"]:
+        found = {}   # the number is a finished job's: an open one of the same name isn't it
     if len(found) == 1:
         how = next(k for k, group in hits.items() if group)
         return next(iter(found)), f"Same {how}"
     if found:
         return "", "More than one job fits."
-    said = " ".join(x for x in (name, number, address) if x).strip()
-    done = next((j for j in state.get("jobs", []) if j.get("closed") and _norm(j.get("name")) in names), None)
-    if done:
-        return "", f"{done['name']} is finished, so it takes no new job records."
-    if said:
-        guess = importer.match_job(state, said)
-        if guess.get("job_id") and not re.search(r"\bclient\b|job code", guess.get("reason", "")):
-            return guess["job_id"], "Looks like it: check"
-    return "", "No open job has this name, number or address." if said else "The file names no job."
+    if finished:
+        return "", f"{finished['name']} is finished, so it takes no new job records."
+    # Each on its own: a number beside an address ("12", "Oak Lane") isn't the street 12 Oak.
+    guesses = [importer.match_job(state, said) for said in (name, address) if said.strip()]
+    likely = {g["job_id"] for g in guesses if g.get("job_id") and not re.search(r"\bclient\b|job code", g.get("reason", ""))}
+    if len(likely) == 1:
+        return likely.pop(), LIKELY
+    if likely:
+        return "", "More than one job fits."
+    return "", "No open job has this name, number or address." if (name + number + address).strip() else "The file names no job."
 
 
 def _person(users: list[dict[str, Any]], name: str, email: str) -> dict[str, str]:
@@ -445,11 +523,16 @@ def _person(users: list[dict[str, Any]], name: str, email: str) -> dict[str, str
     return {"name": (name or email.strip())[:80], "member_id": ""}
 
 
+def _had(milli: int, recorded: list[int]) -> bool:
+    """The day's figure is recorded already: by one record, or by all of the day's together."""
+    return bool(recorded) and (milli in recorded or milli == sum(recorded))
+
+
 def _recorded(state: dict[str, Any], job: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """What the job's records already hold for each day: {day: {crew: [(name, member, milli)],
-    quantities: {(line, milli)}, words: what every diary entry says (_parts)}}."""
+    quantities: {line: [milli]}, words: what every diary entry says (_parts)}}."""
     out: dict[str, dict[str, Any]] = {}
-    day_for = lambda day: out.setdefault(str(day or "")[:10], {"crew": [], "quantities": set(), "words": set()})
+    day_for = lambda day: out.setdefault(str(day or "")[:10], {"crew": [], "quantities": {}, "words": set()})
     for rec in job.get("records", []):
         if rec.get("kind") != "ticket" or rec.get("ticket_type") != "time_sheet":
             continue
@@ -462,7 +545,8 @@ def _recorded(state: dict[str, Any], job: dict[str, Any]) -> dict[str, dict[str,
         if rec.get("id") not in ids:
             continue
         entry = day_for(record_day(rec))
-        entry["quantities"].update((q["line_id"], q["qty_milli"]) for q in (rec.get("sections") or {}).get("quantities") or [])
+        for q in (rec.get("sections") or {}).get("quantities") or []:
+            entry["quantities"].setdefault(q["line_id"], []).append(q["qty_milli"])
         for k in ("notes", "weather_note", "deliveries"):
             entry["words"] |= _parts(rec.get(k))
     return out
@@ -475,6 +559,10 @@ def _parse_rows(sheet: dict[str, Any], mapping: dict[str, Any], app: str, today:
     from domain import START_BACK_DAYS
     many = bool((PRESETS.get(app) or {}).get("many_people"))
     earliest = (date.fromisoformat(today) - timedelta(days=START_BACK_DAYS)).isoformat()
+    backwards = day_first(sheet, mapping)
+    figures = [mapping[f] for f in ("hours", "ot_hours", "dt_hours", "quantity") if f in mapping]
+    # One 7,5 in the file and its 1,250 may be one and a quarter: neither is read.
+    decimal_comma = any(_ODD_COMMA.search(cells[at]) for _, cells in sheet["rows"] for at in figures if at < len(cells))
     good, left = [], []
     for n, cells in sheet["rows"]:
         def cell(field: str) -> str:
@@ -487,27 +575,45 @@ def _parse_rows(sheet: dict[str, Any], mapping: dict[str, Any], app: str, today:
         first = next((c for c in cells if c), "")
         name = cell("person") or " ".join(x for x in (cell("first_name"), cell("last_name")) if x)
         day = day_of(cell("date"))
-        if sov.TOTAL_RE.match(first) and not day or sov.TOTAL_RE.match(name):
+        if any(_is_total(cell(f)) for f in ("date", "person", "last_name", "job", "job_no", "item", "description")) or not day and (
+                _is_total(first) or sov.TOTAL_RE.match(first)):
             leave("It looks like a total.")
             continue
         if not day:
             leave(f"\"{cell('date')[:40]}\" isn't a date." if cell("date") else "It has no date.")
             continue
+        if _days_named(cell("date")) > 1:
+            leave("It names more than one day.")
+            continue
+        if backwards and _SLASHED.search(cell("date")) and not _ISO.match(cell("date")):
+            leave(f"Its day could be read two ways: this file's dates look day first, like {backwards}.")
+            continue
         if day > today or day < earliest:
             leave("Its date is in the future." if day > today else "Its date is too long ago.")
             continue
-        if hours_of(cell("time_off")):
+        off = "" if _NOTHING.fullmatch(cell("time_off")) or cell("time_off").lower() in ("no", "false") else cell("time_off")
+        if off and hours_of(off) != 0:
             leave("It is time off, not work on a job.")
             continue
         hours: int | None = 0
+        less = False
         if "hours" in mapping:
-            for f in ("hours", "ot_hours", "dt_hours"):
-                part = hours_of(cell(f), mapping["minutes"]) if cell(f) else 0
+            said = {f: "" if _NOTHING.fullmatch(cell(f)) else cell(f) for f in ("hours", "ot_hours", "dt_hours")}
+            comma = next((c for c in said.values() if _ODD_COMMA.search(c) or decimal_comma and "," in c), "")
+            if comma:
+                leave(f"Its hours, \"{comma[:20]}\", have a comma in them. Write them like 7.5.")
+                continue
+            for f in said:
+                part = hours_of(said[f], mapping["minutes"]) if said[f] else 0
+                less = less or (part or 0) < 0
                 hours = None if part is None or hours is None else hours + part
         elif cell("start") and cell("end"):
             start, end = _clock(cell("start")), _clock(cell("end"))
             pause = hours_of(cell("break"), True) if cell("break") else 0
             hours = None if start is None or end is None or pause is None else round(((end - start) % 1440) * 1000 / 60) - pause
+        if less:
+            leave("Its hours are less than zero. Take a correction off by hand, on the job record it corrects.")
+            continue
         if hours is None or hours < 0:
             leave("Its hours couldn't be read.")
             continue
@@ -519,13 +625,14 @@ def _parse_rows(sheet: dict[str, Any], mapping: dict[str, Any], app: str, today:
                 continue
             workers = count // 1000
         qty = cell("quantity")
-        if qty and not re.search(r"[1-9]", qty):
+        if _NOTHING.fullmatch(qty) or re.search(r"\d", qty) and not re.search(r"[1-9]", qty):
             qty = ""
         short = lambda field: cell(field)[:MAX_NAME]
         row = {"n": n, "day": day, "people": names_of(name[:MAX_NAME * 3], many), "email": short("email"), "hours": hours, "workers": workers,
                "job": short("job"), "job_no": short("job_no"), "address": short("address"), "item": short("item"), "description": short("description"),
                "qty": qty[:40], "unit": short("unit")[:20], "notes": " ".join(cell("notes").split()), "weather": " ".join(short("weather").split()),
-               "deliveries": " ".join(cell("deliveries").split())}
+               "deliveries": " ".join(cell("deliveries").split()), "cells": tuple(cells), "wide": any(cells[len(sheet["columns"]):]),
+               "odd": bool(decimal_comma and "," in qty)}
         if hours and not row["people"] and not row["email"] and not workers:
             leave("It has hours and nobody's name.")
             continue
@@ -540,7 +647,7 @@ def _job_key(row: dict[str, Any]) -> str:
     return " | ".join(_norm(row[k]) for k in ("job", "job_no", "address"))[:300]
 
 
-def _quantities(job: dict[str, Any], rows: list[dict[str, Any]], seen: set, prepared: Any, blocked: str) -> tuple[list[dict[str, Any]], list[str], list[str]]:
+def _quantities(job: dict[str, Any], rows: list[dict[str, Any]], seen: dict[str, list[int]], prepared: Any, blocked: str) -> tuple[list[dict[str, Any]], list[str], list[str]]:
     """One day's quantities on the job's schedule lines, added up per line; what fits none, in words
     for the diary entry; and warnings. An app that repeats the day's quantity on each person's row
     (same code, quantity and unit, another name) means it once."""
@@ -551,7 +658,8 @@ def _quantities(job: dict[str, Any], rows: list[dict[str, Any]], seen: set, prep
     for row in rows:
         if not row["qty"]:
             continue
-        raw = row["qty"] if re.search(r"[A-Za-z%]$", row["qty"]) or not row["unit"] else f"{row['qty']} {row['unit']}"
+        whole = bool(re.search(r"[A-Za-z%]$", row["qty"])) or not row["unit"]
+        raw = row["qty"] if whole else f"{row['qty']} {row['unit']}"
         what = " ".join(x for x in (row["item"], row["description"]) if x) or "no cost code"
         key, who = (_norm(row["item"]), _norm(row["description"]), _norm(raw)), _norm(" ".join(row["people"]) or row["email"])
         if who:
@@ -569,6 +677,10 @@ def _quantities(job: dict[str, Any], rows: list[dict[str, Any]], seen: set, prep
         if line:
             if qty_import._lump(line) and not raw.endswith("%"):
                 why = f"{line['description']} is a lump sum, billed by % done."
+            elif row["odd"]:
+                why = "This file writes 30,5 for 30.5, so its commas can't be told apart."
+            elif not whole and re.match(r"[\d.,]", row["unit"]):
+                why = f"Its unit is {row['unit']}, but {qty_import._name(line)} is measured in {line['unit']}."
             else:
                 milli, why = qty_import._amount(line, raw)
         if why or not line:
@@ -582,7 +694,11 @@ def _quantities(job: dict[str, Any], rows: list[dict[str, Any]], seen: set, prep
     by_id = {line["id"]: line for line in lines}
     for entry in by_line.values():
         entry["add"] = qty_import.qty_text(by_id[entry["line_id"]], entry["milli"])
-        entry["duplicate"] = (entry["line_id"], entry["milli"]) in seen
+        had = seen.get(entry["line_id"], [])
+        entry["duplicate"] = _had(entry["milli"], had)
+        if had and not entry["duplicate"]:
+            line = by_id[entry["line_id"]]
+            warnings.append(f"{entry['line']} already has {qty_import.qty_text(line, sum(had))} recorded on this day; this adds {entry['add']}.")
         out.append(entry)
     if len(out) > CREW_PER_SHEET:
         kept.extend(f"{e['add']} {e['line']}" for e in out[CREW_PER_SHEET:])
@@ -596,7 +712,7 @@ def _quantities(job: dict[str, Any], rows: list[dict[str, Any]], seen: set, prep
 def _build(state: dict[str, Any], job: dict[str, Any], day: str, rows: list[dict[str, Any]], recorded: dict[str, Any], again: bool,
            users: list[dict[str, Any]], prepared: Any, blocked: str, source: str) -> dict[str, Any]:
     """One job record: what the page shows of it, and `body`, what save_job_record is given."""
-    had = recorded.get(day) or {"crew": [], "quantities": set(), "words": set()}
+    had = recorded.get(day) or {"crew": [], "quantities": {}, "words": set()}
     warnings: list[str] = []
     crew: dict[str, dict[str, Any]] = {}
     notes: list[str] = []
@@ -622,15 +738,25 @@ def _build(state: dict[str, Any], job: dict[str, Any], day: str, rows: list[dict
             notes.append(row["notes"] if row["workers"] or not who else f"{who}: {row['notes']}")
     for key, p in list(crew.items()):
         same = [h for h in had["crew"] if (p["member_id"] and h[1] == p["member_id"]) or h[0] == _norm(p["name"])]
-        p["duplicate"] = any(h[2] == p["milli"] for h in same)
+        p["duplicate"] = _had(p["milli"], [h[2] for h in same])
         if same and not p["duplicate"]:
             warnings.append(f"{p['name']} already has {_hours_text(sum(h[2] for h in same))} h recorded on this day; this adds {_hours_text(p['milli'])} h.")
         if p["milli"] > 168_000:
             warnings.append(f"{p['name']} has {_hours_text(p['milli'])} h on one day, more than a time sheet takes, so it goes in the diary entry.")
             notes.append(f"{p['name']}: {_hours_text(p['milli'])} h")
             del crew[key]
-        elif p["milli"] > 24_000:
+        elif p["milli"] > LONG_DAY:
             warnings.append(f"{p['name']} has {_hours_text(p['milli'])} h on one day.")
+    seen_rows: dict[tuple, list[int]] = {}
+    for row in rows:
+        if row["hours"] or row["qty"] or row["workers"]:
+            seen_rows.setdefault(row["cells"], []).append(row["n"])
+    for same_rows in [ns for ns in seen_rows.values() if len(ns) > 1][:10]:
+        warnings.append(f"Rows {_listed(same_rows)} say exactly the same, and each is counted. If one is a copy, take it out of the file.")
+    wide = [row["n"] for row in rows if row["wide"]]
+    if wide:
+        warnings.append(f"Row{'' if len(wide) == 1 else 's'} {_listed(wide)} ha{'s' if len(wide) == 1 else 've'} more cells than there are column names. "
+                        "A comma that isn't in quotes moves every figure after it: check them.")
     quantities, kept, more = _quantities(job, rows, had["quantities"], prepared, blocked)
     warnings += more
     unique = lambda texts: list(dict.fromkeys(t for t in texts if t))
@@ -689,6 +815,32 @@ def _percent_or_qty(job: dict[str, Any], q: dict[str, Any]) -> str:
     return _hours_text(q["milli"] * 100 if qty_import._lump(line) else q["milli"])
 
 
+def _digest(sheet: dict[str, Any]) -> str:
+    """The file's rows, whatever its name or type."""
+    return hashlib.sha256(json.dumps([sheet["heads"], [cells for _, cells in sheet["rows"]]]).encode()).hexdigest()[:32]
+
+
+def _billed_before(state: dict[str, Any], job: dict[str, Any], rec: dict[str, Any]) -> list[str]:
+    """A pay app that went to the client and ran to this day or later, billing a line this record
+    adds to: the work may be on it already, typed there by hand, and would be billed again."""
+    from domain import DRAFT_STATUSES
+    lines = {q["line_id"]: q["line"] for q in rec["quantities"] if rec["again"] or not q["duplicate"]}
+    out = []
+    for inv in sov.live_invoices(job):
+        ran_to = str(inv.get("period_to") or inv.get("sent_at") or "")[:10]
+        if inv.get("status") in DRAFT_STATUSES or ran_to < rec["day"]:
+            continue
+        billed = [lines[e["line_id"]] for e in inv.get("sov_lines") or [] if e["line_id"] in lines and e.get("amount_cents")]
+        if billed:
+            out.append(f"{inv['number']} ran to {_day_words(ran_to)} and billed {', '.join(billed[:5])}. If this day's work is on it already, importing it bills it twice: leave this job record out.")
+    return out[:3]
+
+
+def _day_words(day: str) -> str:
+    import domain
+    return domain._day_words(day)
+
+
 def _source_words(entry: dict[str, Any], app: str) -> str:
     preset = PRESETS.get(app)
     return f"{preset['name'].split(':')[0]} ({entry['name']})" if preset else entry["name"]
@@ -735,6 +887,8 @@ def preview(state: dict[str, Any], entry: dict[str, Any], sheet: dict[str, Any],
             groups.setdefault((row["day"], job_id), []).append(row)
     if len(groups) > MAX_RECORDS:
         raise _refused(f"That file would make {len(groups)} job records; {MAX_RECORDS} at a time is the most. Export a shorter range of dates.")
+    # The day each job was put in Duracash: a start date nobody gave is that day, and says nothing.
+    made_on = {a.get("job_id"): str(a.get("at") or "")[:10] for a in state.get("audit", []) if a.get("action") == "create_job"}
     records = []
     of_job: dict[str, tuple] = {}
     source = _source_words(entry, app)
@@ -747,6 +901,12 @@ def preview(state: dict[str, Any], entry: dict[str, Any], sheet: dict[str, Any],
         key = f"{job_id}|{day}"
         rec = _build(state, job, day, rows, recorded, key in again, users, prepared, blocked, source)
         rec["on"] = key not in off and not rec["nothing_new"]
+        guessed = [named[k]["text"] for k in dict.fromkeys(_job_key(row) for row in rows) if named[k]["how"] == LIKELY]
+        rec["warnings"][:0] = [f'The file says "{text}". Check that it is {job["name"]}.' for text in guessed[:3]]
+        started = str(job.get("started_on") or "")[:10]
+        if started and day < started != made_on.get(job_id):
+            rec["warnings"].append(f"This day is before the job started, {_day_words(started)}.")
+        rec["warnings"] += _billed_before(state, job, rec)
         if rec["on"]:
             # The New job record form asks before going over a line (its soft gate); here it is said first.
             by_id = {line["id"]: line for line in sov.lines(job)}
@@ -761,7 +921,17 @@ def preview(state: dict[str, Any], entry: dict[str, Any], sheet: dict[str, Any],
                 added[line["id"]] = added.get(line["id"], 0) + min(q["milli"], room)
         records.append(rec)
     waiting = sum(j["rows"] for j in named.values() if not j["job_id"])
-    warnings = [f"Only the first {MAX_ROWS:,} rows were read. Export a shorter range of dates for the rest."] if sheet["more"] else []
+    warnings = []
+    same = next((e for e in reversed(state.get("field_imports") or []) if e["status"] == "done" and e.get("digest") == _digest(sheet)), None)
+    if same:
+        warnings.append(f"The same rows were imported on {_day_words(same['at'])} by {same['by']}, to {', '.join(same['jobs'])[:200]}. Importing them to another job, or again, counts them twice.")
+    if backwards := day_first(sheet, mapping):
+        warnings.append(f"The dates in this file look day first, like {backwards}, so 03/11/2026 can't be told from March 11. "
+                        "Those rows are left out. Export the file again with dates like 11/30/2026 or 2026-11-30.")
+    if len(sheet.get("sheets") or []) > 1:
+        others = [f'"{name}"' for name in sheet["sheets"][1:6]]
+        warnings.append(f'Only the sheet "{sheet["sheets"][0]}" was read, not {" or ".join(others)}. Save another sheet as its own file to import it.')
+    warnings += [f"Only the first {MAX_ROWS:,} rows were read. Export a shorter range of dates for the rest."] if sheet["more"] else []
     result = {
         "id": entry["id"], "name": entry["name"], "app": app, "app_name": guess["name"], "saved": guess["saved"], "columns": sheet["columns"],
         "mapping": mapping, "jobs": sorted(named.values(), key=lambda j: (bool(j["job_id"]), j["text"].lower())),
@@ -850,11 +1020,15 @@ def apply(state: dict[str, Any], import_id: str, sheet: dict[str, Any], body: di
     for job_id in jobs:
         n = sum(1 for m in made if m["job_id"] == job_id)
         audit(state, job_id, "field_import", f"{actor} imported {n} job record{'' if n == 1 else 's'} from {source}.", actor)
-    entry.update(status="done", at=now, app=result["app"], source=source, made=made, jobs=list(jobs.values()),
+    entry.update(status="done", at=now, app=result["app"], source=source, made=made, digest=_digest(sheet), jobs=list(jobs.values()),
                  left_out=result["left_out_total"] + result["skipped_rows"], duplicates=sum(r["duplicates"] for r in result["records"] if not r["again"]))
     _keep_columns(state, sheet, result, entry, now)
     done = [e for e in state["field_imports"] if e["status"] != "waiting"]
     old = {e["id"] for e in done[:-MAX_HISTORY]}
+    gone = {e["file_id"] for e in done[:-MAX_HISTORY]}
+    for meta in state.get("files", []):
+        if meta["id"] in gone:
+            meta["time_sheets"] = True   # off the list, and still people's hours (profiles.sensitive_file_ids)
     state["field_imports"] = [e for e in state["field_imports"] if e["id"] not in old]
     return {"id": entry["id"], "records": len(made), "jobs": list(jobs.values())}
 
@@ -867,7 +1041,7 @@ def _keep_columns(state: dict[str, Any], sheet: dict[str, Any], result: dict[str
     old = next((m for m in maps if m["signature"] == signature), {})
     jobs = {**(old.get("jobs") or {}), **{j["key"]: j["job_id"] for j in result["jobs"] if j["job_id"] != SKIP and j["key"].strip(" |")}}
     kept = {"signature": signature, "name": result["app_name"] or entry["name"], "app": result["app"], "mapping": result["mapping"],
-            "jobs": dict(list(jobs.items())[-MAX_JOBS:]), "at": now, "by": entry["by"]}
+            "jobs": dict(list(jobs.items())[-MAX_JOBS:]), "at": now, "by": entry["by"], "from": entry["id"]}
     state["field_import_maps"] = ([m for m in maps if m is not old] + [kept])[-MAX_MAPS:]
 
 
@@ -897,7 +1071,8 @@ def _undo_blocked(state: dict[str, Any], entry: dict[str, Any]) -> tuple[list[tu
 def undo(state: dict[str, Any], import_id: str, actor: str) -> dict[str, Any]:
     """Undo import: every job record it made comes off, as Delete takes one off, or none do when one
     may be billed. The file stays with the import, marked undone."""
-    from domain import GateError, delete_job_record, utcnow
+    from domain import DRAFT_STATUSES, GateError, delete_job_record, utcnow
+    from domain.daily import _added_rows
     entry = next((e for e in state.get("field_imports") or [] if e["id"] == import_id and e["status"] != "waiting"), None)
     if not entry:
         raise GateError("That import isn't here any more.")
@@ -906,10 +1081,16 @@ def undo(state: dict[str, Any], import_id: str, actor: str) -> dict[str, Any]:
     there, why = _undo_blocked(state, entry)
     if why:
         raise GateError("This import can't be undone, and nothing was changed.", why)
+    added = {row["line_id"] for _, rec in there for row in _added_rows(rec)}
     for job, rec in there:
         delete_job_record(state, job["id"], rec["id"], actor)
     entry["status"], entry["undone"] = "undone", {"by": actor, "at": utcnow()}
-    return {"id": entry["id"], "records": len(there)}
+    # What this import taught (the columns, each name's job) may be why it is undone: asked again.
+    state["field_import_maps"] = [m for m in state.get("field_import_maps") or [] if m.get("from") != entry["id"]]
+    jobs = {job["id"]: job for job, _ in there}
+    drafts = [inv["number"] for job in jobs.values() for inv in job.get("invoices", []) if inv.get("status") in DRAFT_STATUSES
+              and any(e.get("qty_milli_to_date", 0) > sov.field_total(line) for e in inv.get("sov_sheet") or [] for line in sov.lines(job) if line["id"] == e["line_id"] in added)]
+    return {"id": entry["id"], "records": len(there), "drafts": drafts}
 
 
 def history(state: dict[str, Any], limit: int = 10) -> list[dict[str, Any]]:
