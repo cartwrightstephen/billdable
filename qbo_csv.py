@@ -276,17 +276,6 @@ def _open_workbook(z: zipfile.ZipFile, names: set[str]) -> tuple[str, list[str],
     return first if first in names else parts[0] if parts else "", [], book.day_zero
 
 
-def shown_sheets(data: bytes) -> list[str]:
-    """The names of an Excel file's sheets that aren't hidden, the one xlsx_to_csv reads first."""
-    try:
-        if contract_import._zip_directory_size(data) > contract_import.MAX_ZIP_DIRECTORY:
-            return []
-        with zipfile.ZipFile(io.BytesIO(data)) as z:
-            return _open_workbook(z, set(z.namelist()))[1]
-    except (zipfile.BadZipFile, KeyError, ValueError, OSError, EOFError, zlib.error, NotImplementedError, RuntimeError):
-        return []
-
-
 class _SheetRows:
     """A worksheet's rows, written out as CSV as the parser goes by."""
 
@@ -295,6 +284,9 @@ class _SheetRows:
         self.out = io.StringIO()
         self.writer = csv.writer(self.out, lineterminator="\n")
         self.rows = 0
+        self.line = 1                              # the line of the text the next row starts on
+        self.hidden: set[int] = set()              # the lines of rows Excel hides
+        self.row_hidden = False
         self.cells: dict[int, str] | None = None   # the row being read
         self.cell: dict[str, str] | None = None    # the cell being read: its attributes
         self.value: list[str] | None = None        # its <v>, the first if there are more
@@ -307,6 +299,7 @@ class _SheetRows:
                 raise _Enough()
             self.rows += 1
             self.cells = {}
+            self.row_hidden = attrs.get("hidden") in ("1", "true")
         elif tag == _XL + "c" and self.cells is not None:
             self.cell, self.value, self.inline, self.size = attrs, None, [], 0
         elif self.cell is not None:
@@ -329,7 +322,11 @@ class _SheetRows:
             self.cell = None
         elif tag == _XL + "row" and self.cells is not None:
             if self.cells:
-                self.writer.writerow([self.cells.get(i, "") for i in range(max(self.cells) + 1)])
+                row = [self.cells.get(i, "") for i in range(max(self.cells) + 1)]
+                self.writer.writerow(row)
+                if self.row_hidden:
+                    self.hidden.add(self.line)
+                self.line += 1 + sum(len(re.findall(r"\r\n|\r|\n", cell)) for cell in row)
                 if self.out.tell() > MAX_XLSX_TEXT:
                     raise ValueError("too large")
             self.cells = None
@@ -376,15 +373,22 @@ class _SheetRows:
 
 
 def xlsx_to_csv(data: bytes, digits: int | None = None, times: bool = False) -> str:
+    """read_xlsx's text."""
+    return read_xlsx(data, digits, times)["text"]
+
+
+def read_xlsx(data: bytes, digits: int | None = None, times: bool = False) -> dict[str, Any]:
     """The first sheet a person sees of an Excel file as CSV text, read with the standard library (R5-04), under
-    the same kind of limits as a Word file (contract_import.docx_text).
+    the same kind of limits as a Word file (contract_import.docx_text): {text, sheets: the names of the
+    sheets that aren't hidden, the one read first, hidden: the lines of the text whose rows Excel hides, as a filter does}.
     Numbers stay as written, or with `digits` are rounded to that many decimals (Excel keeps 0.1 * 3
     as 0.30000000000000004), and a percent keeps its %; a cell in a date format becomes MM/DD/YYYY.
     With `times` a time is written as one, 8:30, not as the part of a day Excel keeps (0.354), and a
-    date with a time has both. Anything unreadable, or past the limits, gives ""."""
+    date with a time has both. Anything unreadable, or past the limits, gives the text ""."""
+    nothing: dict[str, Any] = {"text": "", "sheets": [], "hidden": set()}
     try:
         if contract_import._zip_directory_size(data) > contract_import.MAX_ZIP_DIRECTORY:
-            return ""
+            return nothing
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             names = set(z.namelist())
             shared = _SharedStrings()
@@ -393,14 +397,14 @@ def xlsx_to_csv(data: bytes, digits: int | None = None, times: bool = False) -> 
             styles = _NumberStyles()
             if "xl/styles.xml" in names:
                 _read_part(z, "xl/styles.xml", styles)
-            sheet, _, day_zero = _open_workbook(z, names)
+            sheet, sheets, day_zero = _open_workbook(z, names)
             if not sheet:
-                return ""
+                return nothing
             rows = _SheetRows(shared.strings, styles.found(), digits, times, day_zero)
             _read_part(z, sheet, rows)
-            return rows.out.getvalue()
+            return {"text": rows.out.getvalue(), "sheets": sheets, "hidden": rows.hidden}
     except (zipfile.BadZipFile, KeyError, ValueError, OSError, EOFError, zlib.error, NotImplementedError, RuntimeError):
-        return ""
+        return nothing
 
 
 def text_of(ext: str, data: bytes) -> str:

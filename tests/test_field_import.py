@@ -361,7 +361,8 @@ class UndoTests(Company):
         inv = self.job["invoices"][-1]
         inv["created_at"] = inv["sent_at"] = "2026-12-05T12:00:00+00:00"   # after the day worked, before the import
         with mock.patch.object(domain, "utcnow", lambda: "2026-12-22T12:00:00+00:00"):
-            entry, _ = self.bring(sheet(ImportTests.HOURS))
+            s = sheet(ImportTests.HOURS)   # it ran past this day, so the record is ticked by hand
+            entry, _ = self.bring(s, {"on": [self.look(s)["records"][0]["key"]]})
         fi.undo(self.state, entry["id"], "Ann")
         self.assertEqual(sov.field_total(self.line()), 50_000)
 

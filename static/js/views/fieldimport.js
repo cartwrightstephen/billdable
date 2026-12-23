@@ -15,7 +15,7 @@ const MAX_FILE = 5 * 1024 * 1024;   // field_import.MAX_FILE_BYTES
 const SKIP = "skip";
 
 // The file being imported: { look: the upload's answer, step: "columns" | "preview", mapping, jobs, off,
-// again, shown: the last preview } as the server sent them, escaped only when drawn.
+// on, again, shown: the last preview } as the server sent them, escaped only when drawn.
 let work = null;
 let imports = null;      // the last imports (escaped), once asked for
 let asking = false;
@@ -90,6 +90,7 @@ function recordHtml(r, n) {
   const id = `fi-on-${n}`;
   return `<div class="list-item fi-record">
     <label for="${id}"><input type="checkbox" id="${id}" data-fi-on="${n}"${r.on ? " checked" : ""}${r.nothing_new ? " disabled" : ""}> <strong>${r.job}</strong> · ${fmtDate(r.day)}</label>
+    ${r.held && !r.on ? `<p class="sub">${r.held}</p>` : ""}
     ${r.nothing_new ? `<p class="sub">Everything here is already on a job record for this day.</p>` : ""}
     <ul>${[...crew, ...qty, ...lines].join("")}</ul>
     ${r.warnings.length ? `<div class="sov-warn">${r.warnings.map(w => `<div>${w}</div>`).join("")}</div>` : ""}
@@ -102,7 +103,7 @@ function previewHtml() {
   const jobs = openJobs(state.jobs);
   const pick = (j, n) => `<tr${j.job_id ? "" : ` class="fi-pick"`}><td class="qty-text">${j.text || "No job on these rows"}</td><td class="num">${j.rows}</td>
       <td><select data-fi-job="${n}" id="fi-job-${n}" aria-label="Job for ${j.text || "rows that name no job"}">
-        <option value="">Pick a job…</option>${jobs.map(x => `<option value="${x.id}"${x.id === j.job_id ? " selected" : ""}>${x.name}</option>`).join("")}
+        <option value="">Pick a job…</option>${[...jobs].sort((a, b) => (b.id === j.guess) - (a.id === j.guess)).map(x => `<option value="${x.id}"${x.id === j.job_id ? " selected" : ""}>${x.name}</option>`).join("")}
         <option value="${SKIP}"${j.job_id === SKIP ? " selected" : ""}>Leave these rows out</option></select></td><td class="qty-text">${j.how}</td></tr>`;
   const go = `Import ${p.can_import} job record${p.can_import === 1 ? "" : "s"}`;
   return `<p><strong>${p.name}</strong>${p.app_name ? ` · ${p.app_name}` : ""}${p.saved ? ` <span class="sub">Read with the columns you used ${fmtDate(p.saved)}.</span>` : ""}
@@ -116,6 +117,7 @@ function previewHtml() {
     ${p.left_out_total ? `<details class="fi-left"><summary>${p.left_out_total} row${p.left_out_total === 1 ? "" : "s"} can't be read into a record</summary>
       ${p.left_out.map(r => `<div class="list-item">Row ${r.n}: ${r.why} <span class="sub">${r.what}</span></div>`).join("")}
       ${p.left_out_total > p.left_out.length ? `<p class="sub">And ${p.left_out_total - p.left_out.length} more.</p>` : ""}</details>` : ""}
+    ${p.held ? `<p class="sub">${p.held} job record${p.held === 1 ? " isn't" : "s aren't"} ticked: look at ${p.held === 1 ? "it" : "them"} above.</p>` : ""}
     <div class="form-inline">${p.can_import ? `<button class="btn" data-action="fi-import">${go}</button>` : ""}<button class="btn secondary" data-action="fi-cancel">Cancel</button></div>`;
 }
 
@@ -128,7 +130,7 @@ export function fieldImportHtml() {
 }
 
 const today = () => localDay(new Date());
-const choices = () => ({ id: work.look.id, mapping: work.mapping, jobs: work.jobs, off: [...work.off], again: [...work.again], today: today() });
+const choices = () => ({ id: work.look.id, mapping: work.mapping, jobs: work.jobs, off: [...work.off], on: [...work.on], again: [...work.again], today: today() });
 
 async function askPreview() {
   const mine = ++turn, asked = work;
@@ -158,7 +160,7 @@ export async function takeFieldFile(file) {
   if (!r.ok) { toast(r.data.error || "Couldn't read it."); return; }
   const look = r.data.field_import;
   clearForm("fieldmap");
-  work = { look, step: "columns", mapping: { ...look.mapping }, jobs: {}, off: new Set(), again: new Set(), shown: null };
+  work = { look, step: "columns", mapping: { ...look.mapping }, jobs: {}, off: new Set(), on: new Set(), again: new Set(), shown: null };
   if (!look.sure || !(await askPreview())) render();
   document.querySelector("#field-import h2")?.focus?.();
 }
@@ -171,8 +173,9 @@ document.addEventListener("change", (e) => {
     work.jobs = { ...work.jobs, [work.shown.jobs[Number(d.fiJob)].key]: e.target.value };
   } else if (d.fiOn !== undefined || d.fiAgain !== undefined) {
     const key = work.shown.records[Number(d.fiOn ?? d.fiAgain)].key;
-    const [set, add] = d.fiOn !== undefined ? [work.off, !e.target.checked] : [work.again, e.target.checked];
-    if (add) set.add(key); else set.delete(key);
+    const put = (set, add) => (add ? set.add(key) : set.delete(key));
+    if (d.fiOn !== undefined) { put(work.off, !e.target.checked); put(work.on, e.target.checked); }   // on: one that starts unticked
+    else put(work.again, e.target.checked);
   } else return;
   askPreview();
 });

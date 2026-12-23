@@ -169,11 +169,14 @@ def _said(text: str, words: set[str]) -> bool:
 
 # ---------- the file ----------
 
-def text_of(ext: str, data: bytes) -> str:
+def text_of(ext: str, data: bytes, about: dict[str, Any] | None = None) -> str:
     """The file as CSV text: the first sheet an Excel file shows, or the text as written (UTF-8, the UTF-16
     Excel saves as Unicode Text, else Windows-1252)."""
     if ext == ".xlsx":
-        text = qbo_csv.xlsx_to_csv(data, digits=3, times=True)
+        book = qbo_csv.read_xlsx(data, digits=3, times=True)
+        text = book["text"]
+        if about is not None:
+            about.update(sheets=book["sheets"], hidden=book["hidden"])
         if not text:
             raise _refused("That Excel file couldn't be read. Save it as CSV and try again.")
         return text
@@ -256,10 +259,10 @@ def read(text: str) -> dict[str, Any]:
 
 
 def read_file(ext: str, data: bytes) -> dict[str, Any]:
-    """`read`, from the file itself; with the sheets of an Excel file a person sees (sheets, the one read first)."""
-    sheet = read(text_of(ext, data))
-    sheet["sheets"] = qbo_csv.shown_sheets(data) if ext == ".xlsx" else []
-    return sheet
+    """`read`, from the file itself; with, of an Excel file, the sheets a person sees (sheets, the one
+    read first) and which rows are hidden (hidden, by the line they start on)."""
+    about: dict[str, Any] = {"sheets": [], "hidden": set()}
+    return {**read(text_of(ext, data, about)), **about}
 
 
 def _signature(heads: list[str]) -> str:
@@ -467,12 +470,27 @@ def _hours_text(milli: int) -> str:
 
 # ---------- matching ----------
 
-LIKELY = "Looks like it: check"   # a guess: said on each record it makes too
+LIKELY = "Looks like it"   # a guess: offered first, and never picked for the person
+
+
+_STREETS = {"street": "st", "avenue": "ave", "av": "ave", "road": "rd", "drive": "dr", "lane": "ln", "boulevard": "blvd", "court": "ct", "circle": "cir",
+            "place": "pl", "parkway": "pkwy", "highway": "hwy", "trail": "trl", "terrace": "ter", "north": "n", "south": "s", "east": "e", "west": "w"}
+
+
+def _place(address: Any) -> str:
+    """An address to compare: "12 Oak Street, Decatur" is "12 oak st decatur"."""
+    return " ".join(_STREETS.get(w, w) for w in _norm(address).split())
+
+
+def _same_place(said: str, own: str) -> bool:
+    """The whole address, or the start of the job's own when it has a number, a street and its kind ("12 Oak St")."""
+    said, own = _place(said), _place(own)
+    return bool(said) and (said == own or len(said.split()) >= 3 and bool(importer._street(said)) and own.startswith(f"{said} "))
 
 
 def match_job(state: dict[str, Any], name: str, number: str, address: str) -> tuple[str, str]:
     """The open job a row's own words name, and how it was matched, or "" and why not. Its number,
-    name or address in full; else what the Inbox would suggest from them. Never a guess between two."""
+    name or address in full; else what the Inbox would suggest from them, as LIKELY. Never a guess between two."""
     jobs = [j for j in state.get("jobs", []) if not j.get("closed")]
     names = {_norm(name)}
     if ":" in name:                                      # ClockShark's and QuickBooks Time's "Customer : Job"
@@ -486,8 +504,7 @@ def match_job(state: dict[str, Any], name: str, number: str, address: str) -> tu
     hits = {
         "number": [j for j in jobs if codes & {_norm(j.get("code")), _norm(j.get("contract_number"))} - {""}],
         "name": [j for j in jobs if _norm(j.get("name")) in names],
-        # In full, or as the start of the job's own ("12 Oak St"); 12 Oak Avenue is only likely, below.
-        "address": [j for j in jobs if _norm(address) and f"{_norm(j.get('address'))} ".startswith(f"{_norm(address)} ")],
+        "address": [j for j in jobs if _same_place(address, j.get("address") or "")],   # 12 Oak Avenue is only likely, below
     }
     found = {j["id"]: j for group in hits.values() for j in group}
     closed = [j for j in state.get("jobs", []) if j.get("closed")]
@@ -697,7 +714,8 @@ def _quantities(job: dict[str, Any], rows: list[dict[str, Any]], seen: dict[str,
         entry["add"] = qty_import.qty_text(by_id[entry["line_id"]], entry["milli"])
         had = seen.get(entry["line_id"], [])
         entry["duplicate"] = _had(entry["milli"], had)
-        if had and not entry["duplicate"]:
+        entry["clash"] = bool(had) and not entry["duplicate"]
+        if entry["clash"]:
             line = by_id[entry["line_id"]]
             warnings.append(f"{entry['line']} already has {qty_import.qty_text(line, sum(had))} recorded on this day; this adds {entry['add']}.")
         out.append(entry)
@@ -737,9 +755,11 @@ def _build(state: dict[str, Any], job: dict[str, Any], day: str, rows: list[dict
                 codes.append((code, person["member_id"] or _norm(person["name"]), row["hours"]))
         if row["notes"]:
             notes.append(row["notes"] if row["workers"] or not who else f"{who}: {row['notes']}")
+    clash = False
     for key, p in list(crew.items()):
         same = [h for h in had["crew"] if (p["member_id"] and h[1] == p["member_id"]) or h[0] == _norm(p["name"])]
         p["duplicate"] = _had(p["milli"], [h[2] for h in same])
+        clash = clash or bool(same) and not p["duplicate"]
         if same and not p["duplicate"]:
             warnings.append(f"{p['name']} already has {_hours_text(sum(h[2] for h in same))} h recorded on this day; this adds {_hours_text(p['milli'])} h.")
         if p["milli"] > 168_000:
@@ -807,6 +827,7 @@ def _build(state: dict[str, Any], job: dict[str, Any], day: str, rows: list[dict
         "quantities": [{k: q[k] for k in ("line", "add", "duplicate", "line_id", "milli")} for q in quantities],
         "notes": [t[:300] for t in notes[:20]], "weather": "; ".join(weather)[:200], "deliveries": "; ".join(deliveries)[:300],
         "warnings": warnings, "duplicates": duplicates, "again": again, "nothing_new": not body, "body": body,
+        "clash": clash or any(q["clash"] for q in quantities),
     }
 
 
@@ -850,14 +871,14 @@ def _source_words(entry: dict[str, Any], app: str) -> str:
 def preview(state: dict[str, Any], entry: dict[str, Any], sheet: dict[str, Any], body: dict[str, Any],
             users: list[dict[str, Any]], today: str) -> dict[str, Any]:
     """What importing would make, changing nothing. body: {mapping, jobs: {the file's job: a job id
-    or "skip"}, off: [record keys left out], again: [record keys whose recorded parts go in too]}."""
+    or "skip"}, off: [record keys left out], on: [record keys ticked that start unticked, `held`], again: [record keys whose recorded parts go in too]}."""
     from domain.daily import quantities_blocked
     guess = suggest(state, sheet)
     mapping = clean_mapping(body.get("mapping"), sheet) if body.get("mapping") is not None else clean_mapping(guess["mapping"], sheet)
     app = guess["app"]
     picks = body.get("jobs") if isinstance(body.get("jobs"), dict) else {}
     listed = lambda key: {str(k) for k in body.get(key) or []} if isinstance(body.get(key), list) else set()
-    off, again = listed("off"), listed("again")
+    off, again, ticked = listed("off"), listed("again"), listed("on")
     good, left = _parse_rows(sheet, mapping, app, today)
     kept_jobs = next((m.get("jobs") or {} for m in state.get("field_import_maps") or [] if m["signature"] == _signature(sheet["heads"])), {})
     open_jobs = {j["id"]: j for j in state.get("jobs", []) if not j.get("closed")}
@@ -878,7 +899,10 @@ def preview(state: dict[str, Any], entry: dict[str, Any], sheet: dict[str, Any],
                 job_id, how = kept_jobs[key], "As last time"
             else:
                 job_id, how = match_job(state, row["job"], row["job_no"], row["address"])
-            named[key] = {"key": key, "text": text, "rows": 0, "job_id": job_id, "how": how}
+            guess_id = ""
+            if how == LIKELY:   # the person says whether it is
+                guess_id, job_id, how = job_id, "", f"Looks like {open_jobs[job_id]['name']}. Pick it if it is."
+            named[key] = {"key": key, "text": text, "rows": 0, "job_id": job_id, "how": how, "guess": guess_id}
         named[key]["rows"] += 1
 
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
@@ -901,13 +925,15 @@ def preview(state: dict[str, Any], entry: dict[str, Any], sheet: dict[str, Any],
         recorded, prepared, blocked = of_job[job_id]
         key = f"{job_id}|{day}"
         rec = _build(state, job, day, rows, recorded, key in again, users, prepared, blocked, source)
-        rec["on"] = key not in off and not rec["nothing_new"]
-        guessed = [named[k]["text"] for k in dict.fromkeys(_job_key(row) for row in rows) if named[k]["how"] == LIKELY]
-        rec["warnings"][:0] = [f'The file says "{text}". Check that it is {job["name"]}.' for text in guessed[:3]]
         started = str(job.get("started_on") or "")[:10]
         if started and day < started != made_on.get(job_id):
             rec["warnings"].append(f"This day is before the job started, {_day_words(started)}.")
-        rec["warnings"] += _billed_before(state, job, rec)
+        billed = _billed_before(state, job, rec)
+        rec["warnings"] += billed
+        # What may count work twice is imported only when the person ticks it.
+        why = ("this day already has other figures" if rec.pop("clash") else "") or ("a pay app already sent may bill this day's work" if billed else "")
+        rec["held"] = f"Not ticked: {why}. Tick it to import it anyway." if why and not rec["nothing_new"] else ""
+        rec["on"] = key not in off and not rec["nothing_new"] and (not rec["held"] or key in ticked)
         if rec["on"]:
             # The New job record form asks before going over a line (its soft gate); here it is said first.
             by_id = {line["id"]: line for line in sov.lines(job)}
@@ -929,6 +955,12 @@ def preview(state: dict[str, Any], entry: dict[str, Any], sheet: dict[str, Any],
     if backwards := day_first(sheet, mapping):
         warnings.append(f"The dates in this file look day first, like {backwards}, so 03/11/2026 can't be told from March 11. "
                         "Those rows are left out. Export the file again with dates like 11/30/2026 or 2026-11-30.")
+    hidden = sum(1 for n, _ in sheet["rows"] if n in sheet.get("hidden", ()))
+    if hidden:
+        used = sum(1 for r in records if r["on"] for n in r["rows"] if n in sheet["hidden"])
+        rows_are = "1 row of this file is" if hidden == 1 else f"{hidden} rows of this file are"
+        count = "None of them are" if not used else ("It is" if hidden == 1 else "All of them are") if used == hidden else "1 of them is" if used == 1 else f"{used} of them are"
+        warnings.append(f"{rows_are} hidden in Excel, as a filter does. {count} included below.")
     if len(sheet.get("sheets") or []) > 1:
         others = [f'"{name}"' for name in sheet["sheets"][1:6]]
         warnings.append(f'Only the sheet "{sheet["sheets"][0]}" was read, not {" or ".join(others)}. Save another sheet as its own file to import it.')
@@ -938,6 +970,7 @@ def preview(state: dict[str, Any], entry: dict[str, Any], sheet: dict[str, Any],
         "mapping": mapping, "jobs": sorted(named.values(), key=lambda j: (bool(j["job_id"]), j["text"].lower())),
         "records": records, "left_out": left[:100], "left_out_total": len(left), "waiting_rows": waiting,
         "skipped_rows": sum(j["rows"] for j in named.values() if j["job_id"] == SKIP),
+        "hidden_rows": hidden, "held": sum(1 for r in records if r["held"] and not r["on"]),
         "warnings": warnings, "can_import": 0 if waiting else sum(1 for r in records if r["on"]),
     }
     result["basis"] = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()[:32]

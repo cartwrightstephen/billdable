@@ -121,3 +121,23 @@ test("known columns open on the preview; a changed preview is asked for again; C
   assert.deepEqual(dom.requests.at(-1).body, { id: "fim-1" });
   assert.match(fi.fieldImportHtml(), /data-action="fi-choose"/);
 });
+
+test("a record that may count work twice starts unticked and says why; ticking it asks for it; a likely job is offered first", async () => {
+  page.setMe({ name: "Pat", company_id: "co-p", role: "owner" });
+  const st = company();
+  st.jobs.unshift({ ...st.jobs[0], id: "jz", name: "Ash bath" });
+  core.setState(st);
+  const rec = { ...shown().records[0], on: false, held: "Not ticked: this day already has other figures. Tick it to import it anyway." };
+  const ready = shown({ jobs: [{ key: "elm | | ", text: "Elm wire", rows: 1, job_id: "", how: "Looks like Elm wiring. Pick it if it is.", guess: "ja" }], records: [rec], held: 1, waiting_rows: 1 });
+  answer({ "/api/import/field/file": { status: 200, body: look(true) }, "/api/import/field/preview": { status: 200, body: ready } });
+  await fi.takeFieldFile(file("time.csv"));
+  const html = fi.fieldImportHtml();
+  assert.match(html, /data-fi-on="0"> /, "unticked");
+  assert.match(html, /Not ticked: this day already has other figures/);
+  assert.match(html, /1 job record isn't ticked/);
+  assert.match(html, /<option value="">Pick a job…<\/option><option value="ja">Elm wiring<\/option><option value="jz">/);
+  onChange(stubEl({ dataset: { fiOn: "0" }, checked: true })); await tick();
+  onChange(stubEl({ dataset: { fiOn: "0" }, checked: false })); await tick();
+  const key = "ja|2026-11-30";
+  assert.deepEqual(dom.requests.filter(r => r.path.endsWith("/preview")).map(r => [r.body.on, r.body.off]), [[[], []], [[key], []], [[], [key]]]);
+});
