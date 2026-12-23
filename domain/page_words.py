@@ -4,7 +4,7 @@ of the day (domain/record_words.py).
 tidy(text) puts the words back in order: words cut by a hyphen at the end of a line are joined, a
 sentence broken over lines runs on, and marks that are only a ruled line or a speck are left out. A
 figure is changed only where one reading makes sense ("Ben B hrs" can only be 8), every such change is
-listed in "fixes" for the page to show, and mark() then has all of the draft say Check. What could be
+listed in "fixes" for the page to show. mark() has all of a page's draft say Check, repaired or not. What could be
 two figures ("Ben S hrs": 5 or 8) is left as it was read, and listed as unclear. Pure: nothing is saved, and there is no model behind it.
 """
 
@@ -175,14 +175,15 @@ def tidy(text: str) -> dict[str, Any]:
 _flat = lambda s: " ".join(str(s or "").split()).lower()
 
 
-def mark(draft: dict[str, Any], text: str, fixes: Any) -> dict[str, Any]:
-    """A draft read from a page whose figures were repaired, or couldn't all be made out: every value in it says Check, and one the
-    repair is in says what the page read. A repair the person has since typed over no longer counts."""
+def mark(draft: dict[str, Any], text: str, fixes: Any, page: bool = False) -> dict[str, Any]:
+    """A draft read off a photo of a page (page), or whose figures were repaired: every value in it says Check, since a digit
+    can be misread and look right. One a repair is in says what the page read; a repair the person has typed over no longer counts."""
     said = _flat(text)
     there = [f for f in (fixes if isinstance(fixes, list) else [])[:MAX_FIXES] if isinstance(f, dict) and isinstance(f.get("was"), str)
              and isinstance(f.get("now"), str) and 0 < len(f["now"]) <= 120 and len(f["was"]) <= 120 and _flat(f["now"]) in said]
-    if not there:
+    if not there and not page:
         return draft
+    always = "A figure on this page was hard to read" if there else "Read off a photo: check it against your page"
     figure = lambda f: _flat(re.sub(r"^\S+\s(?=\S*\d)", "", f["now"]))
     for value in draft.values():
         for row in value if isinstance(value, list) else [value]:
@@ -190,7 +191,7 @@ def mark(draft: dict[str, Any], text: str, fixes: Any) -> dict[str, Any]:
                 continue
             came = _flat(row.get("from"))
             hits = [f for f in there if _flat(f["now"]) in came or re.search(rf"(?<![\w.,]){re.escape(figure(f))}(?!\w)", came)]
-            why = "; ".join(f"The page read “{f['was']}”" for f in hits[:3]) or row.get("why") or "A figure on this page was hard to read"
+            why = "; ".join(f"The page read “{f['was']}”" for f in hits[:3]) or row.get("why") or always
             if hits and row.get("why") and row["why"] not in why:
                 why += f"; {row['why']}"
             row["confidence"], row["why"] = rw.CHECK, why

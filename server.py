@@ -2531,8 +2531,8 @@ class Handler(BaseHTTPRequestHandler):
         job = domain._open_job(state, job_id) if job_id else None
         today = domain.local_today(_text(ctx.body, "today", limit=10))
         context = record_words.context_for(state, job, auth.team(ctx.company_id)["users"], ctx.user["id"], today)
-        # What was repaired on a photo of the page (page_words.tidy): then all of it is to be checked.
-        draft = page_words.mark(record_words.read_day(text, context), text, ctx.body.get("fixes"))
+        # Read off a photo of the page (page), and what was repaired on it (fixes): all of it is to be checked.
+        draft = page_words.mark(record_words.read_day(text, context), text, ctx.body.get("fixes"), page=ctx.body.get("page") is True)
         self._json(200, {"job_id": job_id, "draft": draft})
 
     # A photo of a diary page, waiting for its job record (day_pages.py): the person who sent it, and

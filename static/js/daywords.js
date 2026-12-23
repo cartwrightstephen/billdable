@@ -151,7 +151,7 @@ export async function applyWords(draft, { again = false, users = [], lines = {},
   });
   if (again) takeBack(d, marks);
   let filled = 0, check = 0;
-  const page = daily.words.fixes.length > 0;   // read off a photo with a figure in doubt
+  const page = !!daily.words.page;   // read off a photo: every figure is to be checked
   const mark = (name, m) => { marks[name] = daily.words.page ? { ...m, page: true } : m; };
   for (const [name, b] of Object.entries(boxes)) {
     let { value } = b;
@@ -218,7 +218,7 @@ export const wordsFilling = () => filling;
 async function readWords(text, jobId) {
   let res;
   try {
-    res = await fetch("/api/record-words", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, job_id: jobId, today: localDay(new Date()), ...(daily.words.fixes.length ? { fixes: daily.words.fixes } : {}) }) });
+    res = await fetch("/api/record-words", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, job_id: jobId, today: localDay(new Date()), ...(daily.words.page ? { page: true } : {}), ...(daily.words.fixes.length ? { fixes: daily.words.fixes } : {}) }) });
   } catch (_) {
     setNetBanner(true);
     toast("Can't reach Duracash. Your words are still here. Try again when you're back online.");

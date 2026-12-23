@@ -265,3 +265,11 @@ test("a photo added while the save was going isn't forgotten with the ones it fi
   page.forgetPages(["file-0123456789abcdef"]);
   assert.deepEqual(page.pagesToSave(), [{ file_id: "file-00000000000000ff", as: "diary" }]);
 });
+
+test("every figure off a photo says Check, though nothing on it was repaired", async () => {
+  looks = [{ ...READ, fixes: [] }];
+  await page.readPage(photo());
+  assert.equal(calls.body.page, true, "the server is told the words are off a photo");
+  assert.equal(forms.formMarks.daily.ts_hours_0.check, true);
+});
+
