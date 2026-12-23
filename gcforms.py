@@ -164,6 +164,32 @@ def send_mode(state: dict[str, Any], payer_id: str) -> str:
     return mode if mode in SEND_MODES else DEFAULT_SEND
 
 
+def merge_client(state: dict[str, Any], from_id: str, into_id: str) -> tuple[list[str], list[str]]:
+    """Two clients merged (domain.merge_payer): the removed client's forms go to the one that
+    stays, form by form, where the kept client has none in use; where it has its own, its own
+    stay. (form types moved, form types the kept client's own were kept for). What the emails
+    carry (settings) follows a form that moved, unless the kept client had said already."""
+    gc = state.get("gc_forms") or {}
+    moved, kept = [], []
+    for form_type in FORM_TYPES:
+        theirs = templates(state, from_id, form_type)
+        if not theirs:
+            continue
+        if active(state, into_id, form_type):
+            kept.append(form_type)
+            continue
+        # After the kept client's retired versions, in their own order: a version number is used once.
+        base = max((t.get("version", 0) for t in templates(state, into_id, form_type, active_only=False)), default=0)
+        for n, tpl in enumerate(sorted(theirs, key=lambda t: t.get("version", 0)), 1):
+            tpl["payer_id"], tpl["version"] = into_id, base + n
+        moved.append(form_type)
+    settings = gc.get("settings") or {}
+    was = settings.pop(from_id, None)
+    if was and moved and into_id not in settings:
+        settings[into_id] = was
+    return moved, kept
+
+
 def _template(state: dict[str, Any], payer_id: str, tpl_id: str) -> dict:
     t = next((t for t in templates(state, payer_id, active_only=False) if t.get("id") == tpl_id), None)
     if not t:

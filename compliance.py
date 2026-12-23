@@ -310,6 +310,33 @@ def delete_requirement(state: dict[str, Any], req_id: str, actor: str) -> None:
            f"{actor} took off {_payer_name(state, req['payer_id'])}'s need for a {DOC_TYPES[req['type']]['label']}.", actor)
 
 
+def merge_client(state: dict[str, Any], from_id: str, into_id: str) -> dict[str, int]:
+    """Two clients merged (domain.merge_payer): what the removed one needed on file, and the
+    documents naming it, belong to the one that stays, so the COI it asked for still warns and
+    reminds. A requirement or document the kept client has already, word for word, isn't kept
+    twice. {"requirements", "docs"}: how many moved."""
+    c = state.get("compliance") or {}
+    moved = {"requirements": 0, "docs": 0}
+    for part, same in (("requirements", ("type", "job_id", "additional_insured")), ("docs", None)):
+        rows, kept = c.get(part) or [], []
+        for row in rows:
+            if row.get("payer_id") != from_id:
+                kept.append(row)
+                continue
+            twin = {**row, "payer_id": into_id}
+            # The same need (its note aside), or the same document all through (its id and who added it aside).
+            mine = (lambda r: tuple(r.get(k) or "" for k in same)) if same else \
+                (lambda r: sorted((k, repr(v)) for k, v in r.items() if k not in {"id", "added_at", "added_by"}))
+            if any(o is not row and o.get("payer_id") == into_id and mine(o) == mine(twin) for o in rows):
+                continue
+            row["payer_id"] = into_id
+            kept.append(row)
+            moved[part] += 1
+        if part in c:
+            c[part] = kept
+    return moved
+
+
 def _payer_name(state: dict[str, Any], payer_id: str) -> str:
     return next((p.get("name", "") for p in state.get("payers", []) if p["id"] == payer_id), "") or "The client"
 

@@ -4212,9 +4212,25 @@ def merge_payer(state: dict[str, Any], payer_id: str, into_id: str, actor: str =
     for sug in payer.get("packet_suggestions", []):
         if sug.get("status") == "open" and sug["text"].lower() not in kept:
             into.setdefault("packet_suggestions", []).append(sug)
+    # What was kept under the removed client's id goes with it: the documents it needs on file
+    # (a COI kept warning nobody once its client was gone) and its own forms.
+    import compliance
+    import gcforms
+    docs = compliance.merge_client(state, payer["id"], into["id"])
+    forms_moved, forms_kept = gcforms.merge_client(state, payer["id"], into["id"])
     state["payers"].remove(payer)
     names = ", ".join(j["name"] for j in moved) or "no jobs"
-    audit(state, "", "payer_merge", f"{actor} merged {payer['name']} into {into['name']} ({names}); kept {into['name']}'s settings.", actor)
+    also = []
+    if docs["requirements"]:
+        also.append(f"{docs['requirements']} document requirement{'' if docs['requirements'] == 1 else 's'}")
+    if docs["docs"]:
+        also.append(f"{docs['docs']} compliance document{'' if docs['docs'] == 1 else 's'}")
+    if forms_moved:
+        also.append(f"{payer['name']}'s own form{'' if len(forms_moved) == 1 else 's'} ({', '.join(gcforms.FORM_TYPES[t] for t in forms_moved)})")
+    audit(state, "", "payer_merge", f"{actor} merged {payer['name']} into {into['name']} ({names}); kept {into['name']}'s settings."
+          + (f" Moved to {into['name']}: {'; '.join(also)}." if also else "")
+          + (f" {into['name']} has its own form for {', '.join(gcforms.FORM_TYPES[t] for t in forms_kept)}, so {payer['name']}'s was left out."
+             if forms_kept else ""), actor)
     return into
 
 
