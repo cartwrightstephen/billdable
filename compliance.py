@@ -310,6 +310,33 @@ def delete_requirement(state: dict[str, Any], req_id: str, actor: str) -> None:
            f"{actor} took off {_payer_name(state, req['payer_id'])}'s need for a {DOC_TYPES[req['type']]['label']}.", actor)
 
 
+def merge_client(state: dict[str, Any], from_id: str, into_id: str) -> dict[str, int]:
+    """Two clients merged (domain.merge_payer): what the removed one needed on file, and the
+    documents naming it, belong to the one that stays, so the COI it asked for still warns and
+    reminds. A requirement or document the kept client has already, word for word, isn't kept
+    twice. {"requirements", "docs"}: how many moved."""
+    c = state.get("compliance") or {}
+    moved = {"requirements": 0, "docs": 0}
+    for part, same in (("requirements", ("type", "job_id", "additional_insured")), ("docs", None)):
+        rows, kept = c.get(part) or [], []
+        for row in rows:
+            if row.get("payer_id") != from_id:
+                kept.append(row)
+                continue
+            twin = {**row, "payer_id": into_id}
+            # The same need (its note aside), or the same document all through (its id and who added it aside).
+            mine = (lambda r: tuple(r.get(k) or "" for k in same)) if same else \
+                (lambda r: sorted((k, repr(v)) for k, v in r.items() if k not in {"id", "added_at", "added_by"}))
+            if any(o is not row and o.get("payer_id") == into_id and mine(o) == mine(twin) for o in rows):
+                continue
+            row["payer_id"] = into_id
+            kept.append(row)
+            moved[part] += 1
+        if part in c:
+            c[part] = kept
+    return moved
+
+
 def _payer_name(state: dict[str, Any], payer_id: str) -> str:
     return next((p.get("name", "") for p in state.get("payers", []) if p["id"] == payer_id), "") or "The client"
 
@@ -409,7 +436,7 @@ def _tier(state: dict[str, Any], job: dict[str, Any], saved: dict[str, Any]) -> 
 def _furnishing(state: dict[str, Any], job: dict[str, Any]) -> tuple[str, str, str]:
     """(first, last, last_from): the first and last days of work from the job's records. The
     last is the latest job record's day, else the day the work was marked done."""
-    from domain import job_started_on, record_day
+    from domain import earliest_day, job_started_on, record_day
     # The day each record is for where the crew is (record_day): a US evening's record has a UTC
     # time on the next day, which would put the lien deadlines a day late.
     days = sorted(record_day(r) for r in state.get("daily_records", [])
@@ -418,7 +445,9 @@ def _furnishing(state: dict[str, Any], job: dict[str, Any]) -> tuple[str, str, s
     if days:
         return first, days[-1], "job_record"
     if job.get("work_status") == "complete" and liens._day(job.get("completed_at")):
-        return first, str(job["completed_at"])[:10], "work_done"
+        # The person's own day it was marked done; before that was kept, the earliest day it could
+        # have been (8:30 pm in Atlanta is the next day in UTC): never a deadline a day late.
+        return first, str(job.get("completed_on") or earliest_day(job["completed_at"]) or job["completed_at"])[:10], "work_done"
     return first, "", ""
 
 
@@ -520,6 +549,9 @@ def reminder_items(state: dict[str, Any], today: date, jobs: dict[str, dict[str,
         exp = liens._day(d.get("expires_on"))
         if not exp or d["id"] in replaced or not DOC_TYPES.get(d.get("type"), {}).get("expires", True):
             continue
+        # A document filed for one job goes quiet with it: closed or deleted, nobody renews its bond.
+        if d.get("job_id") and d["job_id"] not in jobs:
+            continue
         left = (exp - today).days
         what = doc_words(state, d)
         what = what[0].upper() + what[1:]
@@ -547,5 +579,12 @@ def reminder_items(state: dict[str, Any], today: date, jobs: dict[str, dict[str,
                 continue
             step = min((n for n in days if row["days_left"] <= n), default=days[-1])
             due = liens._day(row["file_by"])
+            if due < today:
+                # The counted day fell on a weekend or holiday and the safe day before it has gone:
+                # the statute's last day is still ahead, so that is the date to say, once more (its own key).
+                last = liens._day(row["last_day"])
+                item(f"lien:{job['id']}:{row['key']}:last", f"{row['label']}: the last day to file is {last:%b} {last.day} ({row['cite']}). "
+                     "Not legal advice; confirm with your attorney.", job)
+                continue
             item(f"lien:{job['id']}:{row['key']}:{step}", f"{row['label']}: file by {due:%b} {due.day} ({row['cite']}). Not legal advice; confirm with your attorney.", job)
     return out

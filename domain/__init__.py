@@ -613,8 +613,10 @@ def _numbers(invoices: list[dict[str, Any]]) -> str:
 
 
 def mark_done(state: dict[str, Any], job_id: str, actor: str = "owner", notes: str = "", evidence: list[str] | None = None,
-              note_record: bool = True, period_end: Any = "", unpaid_reason: Any = "", preview: bool = False) -> dict[str, Any]:
-    """unpaid_reason: why the final pay app goes while an earlier pay app is unpaid. Without one
+              note_record: bool = True, period_end: Any = "", unpaid_reason: Any = "", preview: bool = False,
+              today: Any = "") -> dict[str, Any]:
+    """today: the page's own date (local_today), kept as completed_on: the lien deadlines count
+    from the last day of work where the crew is, not UTC's day. unpaid_reason: why the final pay app goes while an earlier pay app is unpaid. Without one
     that is refused (Stephen, 10 Nov, decision 6: "If a previous pay app is unpaid, require user
     override to go into final progress payment"); with one it is kept like "I have this": who,
     when and why, on the job and its final pay app, and in the activity log. preview: work it out
@@ -648,7 +650,10 @@ def mark_done(state: dict[str, Any], job_id: str, actor: str = "owner", notes: s
         if replaced.pop("sov_overrides", None):
             audit(state, job_id, "payapp_amount_changed", f"The amounts changed by hand on {replaced['number']} went back to the suggested ones: the final pay app bills all the work left.", "duracash")
     job["work_status"] = "complete"
-    job["completed_at"] = job.get("completed_at") or utcnow()
+    if not job.get("completed_at"):
+        job["completed_at"] = utcnow()
+        # The person's own day (8:30 pm in Atlanta is tomorrow in UTC): the lien clock reads this one.
+        job["completed_on"] = local_today(today)
     job["done_at_invoice"] = len(job["invoices"])   # pay apps from here on are the final one(s)
     job["done_notes"] = notes or job.get("done_notes", "")
     # The notes are kept on the job record (and in History, through the audit line below), not
@@ -1646,6 +1651,9 @@ def approve_and_send(
     freeze_approvals(state, job, invoice)
     invoice["status"] = "sent"
     invoice["sent_at"] = utcnow()
+    # The sender's own day (today, the page's date): the date printed on the pay app, and the day
+    # a Georgia waiver going with it starts its 90 days. sent_at is UTC: a US evening is tomorrow there.
+    invoice["sent_on"] = local_today(today)
     invoice["approved_by"] = actor   # shown as "sent by" (R4-05)
     _settlements_follow(state, job, f"{invoice['number']} went out")
     # The contract as it went out: later change orders and releases don't change this pay app.
@@ -1678,7 +1686,7 @@ def approve_and_send(
     files = _packet_file_ids(state, job, invoice)
     body = _pay_app_email(state, job, invoice, payer, files, actor, payer_link(invoice, link_base, company_id))
     _record_email(state, job_id, "pay_app", to, subject, body, actor, attachments=files, cc=_copy_list(payer),
-                  payapp_invoice_id=invoice["id"])
+                  payapp_invoice_id=invoice["id"], extra={"day": invoice["sent_on"]})
     audit(
         state,
         job_id,
@@ -2680,8 +2688,9 @@ def waiver_stages(state: dict[str, Any], job: dict[str, Any], invoice: dict[str,
 
 
 def chase_retainage(state: dict[str, Any], job_id: str, actor: str = "duracash", amount_cents: int | None = None,
-                    unconditional_override: str = "", read_file: Any = None) -> dict[str, Any]:
-    """Ask the client to release retainage (M24, M25): only once the job is marked done and the
+                    unconditional_override: str = "", read_file: Any = None, today: Any = "") -> dict[str, Any]:
+    """today: the page's own date, kept on the email as its day (a Georgia waiver's 90 days start then).
+    Ask the client to release retainage (M24, M25): only once the job is marked done and the
     closeout paperwork is in. `amount_cents` below what is held asks for part of it. The request
     attaches the newest pay app sent and the closeout documents on file. Their waivers are asked
     about as a pay app's are: an unconditional one where the closeout needs the conditional final
@@ -2750,7 +2759,7 @@ def chase_retainage(state: dict[str, Any], job_id: str, actor: str = "duracash",
     )
     # What it asked for stays on the email: a Georgia waiver going with it waits for that sum (ga_waivers).
     _record_email(state, job_id, "retainage", to, subject, body, actor, attachments=files,
-                  payapp_invoice_id=newest["id"] if newest else None, extra={"retainage_asked_cents": amount})
+                  payapp_invoice_id=newest["id"] if newest else None, extra={"retainage_asked_cents": amount, "day": local_today(today)})
     if override:
         job.setdefault("retainage_overrides", []).append({"by": actor, "at": utcnow(), "reason": override, "record_ids": [r["id"] for r in unconditional]})
         audit(state, job_id, "unconditional_override",
@@ -3587,6 +3596,9 @@ def cos_without_work(state: dict[str, Any], job: dict[str, Any]) -> list[dict[st
     for co in job.get("change_orders", []):
         if co.get("status") != "approved" or co["id"] in logged or co["id"] in billed or co.get("included_in_billing"):
             continue
+        # A credit or a $0 change order (a time extension) has no work to record or bill.
+        if int(co.get("amount_cents") or 0) <= 0:
+            continue
         lines = [l for l in sov.lines(job) if l.get("co_id") == co["id"]]
         if any(sov.field_total(l) > 0 for l in lines):
             continue
@@ -4203,9 +4215,25 @@ def merge_payer(state: dict[str, Any], payer_id: str, into_id: str, actor: str =
     for sug in payer.get("packet_suggestions", []):
         if sug.get("status") == "open" and sug["text"].lower() not in kept:
             into.setdefault("packet_suggestions", []).append(sug)
+    # What was kept under the removed client's id goes with it: the documents it needs on file
+    # (a COI kept warning nobody once its client was gone) and its own forms.
+    import compliance
+    import gcforms
+    docs = compliance.merge_client(state, payer["id"], into["id"])
+    forms_moved, forms_kept = gcforms.merge_client(state, payer["id"], into["id"])
     state["payers"].remove(payer)
     names = ", ".join(j["name"] for j in moved) or "no jobs"
-    audit(state, "", "payer_merge", f"{actor} merged {payer['name']} into {into['name']} ({names}); kept {into['name']}'s settings.", actor)
+    also = []
+    if docs["requirements"]:
+        also.append(f"{docs['requirements']} document requirement{'' if docs['requirements'] == 1 else 's'}")
+    if docs["docs"]:
+        also.append(f"{docs['docs']} compliance document{'' if docs['docs'] == 1 else 's'}")
+    if forms_moved:
+        also.append(f"{payer['name']}'s own form{'' if len(forms_moved) == 1 else 's'} ({', '.join(gcforms.FORM_TYPES[t] for t in forms_moved)})")
+    audit(state, "", "payer_merge", f"{actor} merged {payer['name']} into {into['name']} ({names}); kept {into['name']}'s settings."
+          + (f" Moved to {into['name']}: {'; '.join(also)}." if also else "")
+          + (f" {into['name']} has its own form for {', '.join(gcforms.FORM_TYPES[t] for t in forms_kept)}, so {payer['name']}'s was left out."
+             if forms_kept else ""), actor)
     return into
 
 
@@ -5025,6 +5053,7 @@ def undo_mark_done(state: dict[str, Any], job_id: str, actor: str = "owner") -> 
     _pencil_status_goes(job)
     job["work_status"] = "in_progress"
     job.pop("completed_at", None)
+    job.pop("completed_on", None)
     job.pop("done_at_invoice", None)
     job.pop("final_override", None)
     if sov.has_sov(job):

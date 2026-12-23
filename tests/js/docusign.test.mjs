@@ -117,8 +117,44 @@ test("the Settings card says what is connected and what is waiting", () => {
 });
 
 test("coming back from DocuSign says what happened", () => {
+  ds.setDocusignStatus({ configured: true, connected: true });
   assert.match(ds.backFromDocusign("?docusign=signing_complete"), /Signed in DocuSign/);
   assert.match(ds.backFromDocusign("?docusign=decline"), /declined/);
   assert.match(ds.backFromDocusign("?docusign=whatever"), /didn't finish/);
   assert.equal(ds.backFromDocusign("?other=1"), "");
+});
+
+// Dec 23 hunt: anyone can open the app at ?docusign=signing_complete. Nothing is called signed in
+// DocuSign unless the server says DocuSign is set up and connected.
+test("coming back never says Signed in DocuSign when DocuSign isn't set up or connected", async () => {
+  for (const status of [{ configured: false, connected: false }, { configured: true, connected: false }, null]) {
+    const words = ds.backFromDocusign("?docusign=signing_complete", status);
+    assert.doesNotMatch(words, /Signed/, JSON.stringify(status));
+    assert.match(words, /didn't finish the signing/);
+  }
+  assert.match(ds.backFromDocusign("?docusign=cancel", null), /Not signed/, "the other words claim nothing");
+  // The whole way: the page opened at that address, the server answering "not configured", then not answering at all.
+  const said = [];
+  const toastEl = { style: {}, set textContent(v) { said.push(v); }, get textContent() { return said.at(-1); }, append() {}, setAttribute() {} };
+  const realGet = document.getElementById.bind(document);
+  const kept = { fetch: globalThis.fetch, location: globalThis.location, history: globalThis.history };
+  document.getElementById = (id) => id === "toast" ? toastEl : realGet(id);
+  globalThis.location = { search: "?docusign=signing_complete", pathname: "/dashboard", assign() {} };
+  globalThis.history = { state: null, replaceState() {} };
+  const answer = (body) => async () => ({ ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => body, text: async () => JSON.stringify(body) });
+  try {
+    page.setMe({ name: "Ben", company_id: "co-p", role: "owner", email_verified: true });
+    globalThis.fetch = answer({ configured: false, connected: false, waiting: [] });
+    await ds.loadDocusignStatus();
+    globalThis.fetch = async () => { throw new Error("offline"); };
+    await ds.loadDocusignStatus();
+    assert.equal(said.length, 2);
+    for (const words of said) assert.doesNotMatch(words, /Signed/);
+    globalThis.fetch = answer({ configured: true, connected: true, waiting: [] });
+    await ds.loadDocusignStatus();
+    assert.match(said.at(-1), /Signed in DocuSign/, "set up and connected: the signing page's own answer is said");
+  } finally {
+    document.getElementById = realGet;
+    Object.assign(globalThis, kept);
+  }
 });

@@ -218,7 +218,8 @@ def render(company: dict[str, Any] | str, job: dict[str, Any], payer: dict[str, 
     mark = {"void": "VOID", "draft": "DRAFT - not submitted", "awaiting_approval": "DRAFT - awaiting approval"}.get(status, "")
     if status != "void" and mark and invoice.get("pencil_status") == "sent":
         mark = "PENCIL COPY - for review, not for payment"
-    date = (invoice.get("sent_at") or invoice.get("created_at") or "")[:10]
+    # The sender's own day (sent_on); a pay app sent before that was kept prints the day of its UTC time.
+    date = str(invoice.get("sent_on") or invoice.get("sent_at") or invoice.get("created_at") or "")[:10]
     pages: list[_Page] = []
 
     def footer(page: _Page, n: int, total: int) -> None:

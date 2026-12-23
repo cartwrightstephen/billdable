@@ -164,6 +164,32 @@ def send_mode(state: dict[str, Any], payer_id: str) -> str:
     return mode if mode in SEND_MODES else DEFAULT_SEND
 
 
+def merge_client(state: dict[str, Any], from_id: str, into_id: str) -> tuple[list[str], list[str]]:
+    """Two clients merged (domain.merge_payer): the removed client's forms go to the one that
+    stays, form by form, where the kept client has none in use; where it has its own, its own
+    stay. (form types moved, form types the kept client's own were kept for). What the emails
+    carry (settings) follows a form that moved, unless the kept client had said already."""
+    gc = state.get("gc_forms") or {}
+    moved, kept = [], []
+    for form_type in FORM_TYPES:
+        theirs = templates(state, from_id, form_type)
+        if not theirs:
+            continue
+        if active(state, into_id, form_type):
+            kept.append(form_type)
+            continue
+        # After the kept client's retired versions, in their own order: a version number is used once.
+        base = max((t.get("version", 0) for t in templates(state, into_id, form_type, active_only=False)), default=0)
+        for n, tpl in enumerate(sorted(theirs, key=lambda t: t.get("version", 0)), 1):
+            tpl["payer_id"], tpl["version"] = into_id, base + n
+        moved.append(form_type)
+    settings = gc.get("settings") or {}
+    was = settings.pop(from_id, None)
+    if was and moved and into_id not in settings:
+        settings[into_id] = was
+    return moved, kept
+
+
 def _template(state: dict[str, Any], payer_id: str, tpl_id: str) -> dict:
     t = next((t for t in templates(state, payer_id, active_only=False) if t.get("id") == tpl_id), None)
     if not t:
@@ -512,6 +538,9 @@ def payapp_values(state: dict[str, Any], job: dict[str, Any], invoice: dict[str,
     start = _day(earlier[-1]["period_to"]) + timedelta(days=1) if earlier and _day(earlier[-1]["period_to"]) else _day(job.get("started_on"))
     owner_client = domain.client_type_role(payer.get("client_type")) == "Owner" if payer.get("client_type") else payer.get("role") == "Owner"
     approved = _change_orders_on(job, invoice)
+    # A draft has no due date yet (the send sets it): the one it would get going out today, as the
+    # email preview works it out, so a form with a "Payment due date" field can be checked and sent.
+    due_on = invoice.get("due_on") or (domain.payment_due_on(payer, today.isoformat()) if invoice.get("status") in domain.DRAFT_STATUSES else "")
     pct_ret = int(invoice.get("retainage_pct", job.get("retainage_pct")) or 0)
     v: dict[str, Any] = {
         "project_name": job.get("name", ""), "project_address": job.get("address", ""), "job_code": job.get("code", ""),
@@ -521,8 +550,8 @@ def payapp_values(state: dict[str, Any], job: dict[str, Any], invoice: dict[str,
         "contractor": company.get("name", ""), "contractor_address": company.get("address", ""),
         "contractor_phone": company.get("phone", ""), "contractor_license": company.get("license", ""),
         "application_number": invoice.get("number", ""), "application_count": _application_no(invoice, position + 1),
-        "application_date": _day(invoice.get("sent_at")) or today,
-        "period_from": start, "period_to": _day(invoice.get("period_to")), "payment_due": _day(invoice.get("due_on")),
+        "application_date": _day(invoice.get("sent_on")) or _day(invoice.get("sent_at")) or today,
+        "period_from": start, "period_to": _day(invoice.get("period_to")), "payment_due": _day(due_on),
         "final": bool(invoice.get("final")),
         "original_contract": figures["original"], "net_change_orders": figures["contract_to_date"] - figures["original"],
         "contract_to_date": figures["contract_to_date"], "completed_stored": figures["completed"],
