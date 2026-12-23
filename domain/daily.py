@@ -663,6 +663,31 @@ def _added_rows(rec: dict[str, Any]) -> list[dict[str, Any]]:
     return [] if rec.get("quantities_not_applied") else list((rec.get("sections") or {}).get("quantities") or [])
 
 
+def _take_off(state: dict[str, Any], job: dict[str, Any], rec: dict[str, Any], rows: list[dict[str, Any]]) -> None:
+    """Take what a daily record added off the field totals, for its Edit, its Delete and Undo import.
+    A line no record had added to before (field_first_milli) goes back to having no field total of its
+    own once none is left on it: one left at 0 would hide the quantity a pay app is given by hand,
+    and the next record's would be counted from 0 again and never billed."""
+    import sov
+    by_id = {line["id"]: line for line in sov.lines(job)}
+    ids = set(job.get("daily_records") or []) - {rec["id"]}
+    others = [d for d in state.get("daily_records", []) if d.get("id") in ids]
+    for row in rows:
+        line = by_id.get(row["line_id"])
+        if not line:
+            continue
+        line["field_milli"] = max(0, sov.field_total(line) - int(row["qty_milli"]))
+        if line.get("field_first_milli") == line["field_milli"] == line["done_milli"]:
+            line.pop("field_milli")
+            line.pop("field_first_milli")
+        if line.get("from_daily_on") == record_day(rec):   # the day the total last moved is another record's now
+            days = [record_day(d) for d in others if any(r["line_id"] == line["id"] for r in _added_rows(d))]
+            line.pop("from_daily_on")
+            if days:
+                line["from_daily_on"] = days[-1]
+    job["completed_value_cents"] = sov.totals({"sov": {"op_bp": sov.op_bp(job), "lines": [sov.anticipated(job, l) for l in sov.lines(job)]}})["to_date_cents"]
+
+
 def _same_quantities(a: list[dict[str, Any]], b: list[dict[str, Any]]) -> bool:
     key = lambda rows: sorted((r["line_id"], r["qty_milli"], r.get("to_date_milli")) for r in rows)
     return key(a) == key(b)
@@ -760,12 +785,7 @@ def update_job_record(state: dict[str, Any], job_id: str, daily_id: str, notes: 
             raise GateError(f"The quantities on this job record may be billed on {sent['number']}, which has gone to the client. "
                             "Leave them as they are here, and change the field total with Correct field total on the Schedule of values card.",
                             fields={"quantities": "These quantities may already be billed."})
-        by_id = {line["id"]: line for line in sov.lines(job)}
-        for row in old_rows:
-            line = by_id.get(row["line_id"])
-            if line:
-                line["field_milli"] = max(0, sov.field_total(line) - int(row["qty_milli"]))
-        job["completed_value_cents"] = sov.totals({"sov": {"op_bp": sov.op_bp(job), "lines": [sov.anticipated(job, l) for l in sov.lines(job)]}})["to_date_cents"]
+        _take_off(state, job, rec, old_rows)
         added, not_applied = _apply_quantities(job, new_q, day) if new_q else ([], "")
         rec["quantities_added"] = added
         if not_applied:
@@ -814,17 +834,17 @@ def update_job_record(state: dict[str, Any], job_id: str, daily_id: str, notes: 
 
 def _billed_since(job: dict[str, Any], rec: dict[str, Any]) -> dict[str, Any] | None:
     """A pay app that has gone to the client since this daily record was saved, while the record
-    added quantities to the field totals: it may have billed them (the rule Edit keeps). A record
-    imported from a field app (field_import.py) is usually for a day gone by, so it counts from when
-    it was imported: a pay app that went before then can't have billed it."""
+    added quantities to the field totals: it may have billed them (the rule Edit keeps). A pay app
+    counts from when it was sent, not only made: a draft made before the record can be brought up to
+    date with it before it goes. A record counts from when it was saved or imported, not from the
+    day it is for, which is often a day gone by: a pay app that went before then can't have billed it."""
     from domain import DRAFT_STATUSES
     import sov
     if not _added_rows(rec):
         return None
-    imported = str((rec.get("imported") or {}).get("at") or "")
-    when = lambda inv: max(str(inv.get("created_at") or ""), str(inv.get("sent_at") or "")) if imported else str(inv.get("created_at") or "")
+    saved = str((rec.get("imported") or {}).get("at") or (_daily_job_record(job, rec) or {}).get("added_at") or rec.get("at") or "")
     return next((inv for inv in sov.live_invoices(job) if inv.get("status") not in DRAFT_STATUSES
-                 and when(inv) >= (imported or str(rec.get("at") or ""))), None)
+                 and max(str(inv.get("created_at") or ""), str(inv.get("sent_at") or "")) >= saved), None)
 
 
 def delete_job_record(state: dict[str, Any], job_id: str, daily_id: str, actor: str) -> dict[str, Any]:
@@ -845,12 +865,7 @@ def delete_job_record(state: dict[str, Any], job_id: str, daily_id: str, actor: 
                         "Change the field total with Correct field total on the Schedule of values card, and Edit the record's words.")
     old_rows = _added_rows(rec)
     if old_rows:
-        by_id = {line["id"]: line for line in sov.lines(job)}
-        for row in old_rows:
-            line = by_id.get(row["line_id"])
-            if line:
-                line["field_milli"] = max(0, sov.field_total(line) - int(row["qty_milli"]))
-        job["completed_value_cents"] = sov.totals({"sov": {"op_bp": sov.op_bp(job), "lines": [sov.anticipated(job, l) for l in sov.lines(job)]}})["to_date_cents"]
+        _take_off(state, job, rec, old_rows)
     shown = _daily_job_record(job, rec)
     rows = [r for r in job.get("records", []) if r.get("daily_record_id") == daily_id and r is not shown]
     kept = [r["label"] for r in rows if not _drop_typed_record(state, job, r, actor)]
@@ -975,6 +990,8 @@ def add_field_quantities(job: dict[str, Any], rows: list[dict[str, Any]], day: s
         if fits < row["qty_milli"]:
             over.append(over_schedule_note(line, row["qty_milli"] - fits))
         if fits or ("to_date_milli" in row and "field_milli" not in line):
+            if day and "field_milli" not in line and "to_date_milli" not in row:
+                line["field_first_milli"] = total   # what _take_off gives back
             line["field_milli"] = total + fits
             if day:
                 line["from_daily_on"] = day

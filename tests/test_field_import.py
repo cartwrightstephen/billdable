@@ -340,6 +340,9 @@ class UndoTests(Company):
 
     def send(self):
         domain.record_sov_progress(self.state, self.job["id"], {line["id"]: sov.fmt_qty(sov.field_total(line)) for line in sov.lines(self.job)})
+        self.send_draft()
+
+    def send_draft(self):
         clear_packet(self.state, self.job)
         approve_help.approve_and_send(self.state, self.job["id"])
 
@@ -447,6 +450,26 @@ class HttpTests(ServerCase):
         self.assertNotEqual(self.files(user), first)
         res, _ = self.request("POST", "/api/import/field/cancel", {"id": up["field_import"]["id"]}, cookie=cookie)
         self.assertEqual((res.status, self.files(user)), (200, []))
+
+    def test_two_people_importing_the_same_file_at_once_record_it_once(self):
+        import threading
+        owner, user, job = self.company("fi-e@example.com")
+        member = self.join(owner, "fi-e-max@example.com")
+        asks = []
+        for cookie in (owner, member):
+            _, up = self.upload(cookie, self.CSV)
+            ask = {"id": up["field_import"]["id"], "today": TODAY}
+            _, p = self.request("POST", "/api/import/field/preview", ask, cookie=cookie)
+            asks.append((cookie, {**ask, "basis": p["basis"]}))
+        got = []
+        threads = [threading.Thread(target=lambda c=c, a=a: got.append(self.request("POST", "/api/import/field/apply", a, cookie=c)[0].status)) for c, a in asks]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(sorted(got), [200, 409])
+        _, st = self.request("GET", f"/api/jobs/{job}", cookie=owner)
+        self.assertEqual(json.dumps(st).count('"kind": "daily"'), 1)
 
     def test_limits(self):
         cookie, user, _ = self.company("fi-d@example.com")
