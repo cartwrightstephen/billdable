@@ -46,6 +46,14 @@ def _day(value: Any) -> date | None:
         return None
 
 
+def _sent_day(e: dict[str, Any]) -> date | None:
+    """The day an email went where its sender was: the day kept on it (the page's own date), or
+    for one from before that was kept, the earliest day it could have been (earliest_day): the 90
+    days must never read a day longer than they are."""
+    from domain import earliest_day
+    return _day(e.get("day")) or _day(earliest_day(e.get("at")))
+
+
 def _waiver_files(job: dict[str, Any], packet: list[dict[str, Any]], extra_ids: Any = (), excluded: Any = ()) -> set[str]:
     """The files of the lien waivers going with a pay app or the retainage request: those on its
     waiver items, and records added to the send that are, or were said to be, waivers."""
@@ -82,7 +90,7 @@ def ga_waiver_clocks(state: dict[str, Any], job: dict[str, Any]) -> list[dict[st
         files = _waiver_files(job, inv.get("packet") or [], inv.get("extra_record_ids"), inv.get("excluded_file_ids"))
         first = next((e for e in emails if e.get("kind") == "pay_app" and e.get("payapp_invoice_id") == inv["id"] and _went(e, files)), None)
         if first:
-            out.append({"what": inv["number"], "invoice_id": inv["id"], "item_id": "", "sent_at": first["at"]})
+            out.append({"what": inv["number"], "invoice_id": inv["id"], "item_id": "", "sent_on": _sent_day(first)})
     held = job_money(job)["retainage_open_cents"]
     files = _waiver_files(job, _retainage_packet(job)) if held > 0 else set()
     released = [(p.get("at") or "", int(p.get("amount_cents") or 0)) for p in job.get("retainage_payments", [])]
@@ -92,10 +100,9 @@ def ga_waiver_clocks(state: dict[str, Any], job: dict[str, Any]) -> list[dict[st
         # The first request with the waiver whose sum hasn't come in since: the clock runs from it.
         asked = int(e.get("retainage_asked_cents") or job.get("retainage_asked_cents") or held)
         if sum(cents for at, cents in released if at >= e["at"]) < asked:
-            out.append({"what": "Retainage request", "invoice_id": "", "item_id": "retainage", "sent_at": e["at"]})
+            out.append({"what": "Retainage request", "invoice_id": "", "item_id": "retainage", "sent_on": _sent_day(e)})
             break
     for c in out:
-        c["sent_on"] = _day(c.pop("sent_at"))
         c["takes_effect"] = c["sent_on"] + timedelta(days=AFFIDAVIT_DAYS) if c["sent_on"] else None
     return [c for c in out if c["sent_on"]]
 

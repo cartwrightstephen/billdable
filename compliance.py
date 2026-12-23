@@ -409,7 +409,7 @@ def _tier(state: dict[str, Any], job: dict[str, Any], saved: dict[str, Any]) -> 
 def _furnishing(state: dict[str, Any], job: dict[str, Any]) -> tuple[str, str, str]:
     """(first, last, last_from): the first and last days of work from the job's records. The
     last is the latest job record's day, else the day the work was marked done."""
-    from domain import job_started_on, record_day
+    from domain import earliest_day, job_started_on, record_day
     # The day each record is for where the crew is (record_day): a US evening's record has a UTC
     # time on the next day, which would put the lien deadlines a day late.
     days = sorted(record_day(r) for r in state.get("daily_records", [])
@@ -418,7 +418,9 @@ def _furnishing(state: dict[str, Any], job: dict[str, Any]) -> tuple[str, str, s
     if days:
         return first, days[-1], "job_record"
     if job.get("work_status") == "complete" and liens._day(job.get("completed_at")):
-        return first, str(job["completed_at"])[:10], "work_done"
+        # The person's own day it was marked done; before that was kept, the earliest day it could
+        # have been (8:30 pm in Atlanta is the next day in UTC): never a deadline a day late.
+        return first, str(job.get("completed_on") or earliest_day(job["completed_at"]) or job["completed_at"])[:10], "work_done"
     return first, "", ""
 
 

@@ -4580,7 +4580,8 @@ def _retainage(h, st, j, i, c):
     if override and c.user.get("role", "owner") != "owner":
         raise domain.GateError("Only an owner can ask for retainage with an unconditional waiver attached.")
     return domain.chase_retainage(st, j, c.actor, amount_cents=None if amount in (None, "") else _number(c.body, "amount_cents", "the retainage to ask for"),
-                                  unconditional_override=override, read_file=_file_reader(c.company_id, c.read_ahead))
+                                  unconditional_override=override, read_file=_file_reader(c.company_id, c.read_ahead),
+                                  today=_senders_day(h, c))
 
 
 def _answerer(c: "Ctx", st: dict) -> "domain.Answerer":
@@ -4620,6 +4621,12 @@ def _skip_item(st: dict, j: str, i: str, c: "Ctx") -> dict:
                                    may_override=profiles.has_perm(c.user, "send_payapps", st))
 
 
+def _senders_day(h, c: "Ctx") -> str:
+    """The person's own date as the page sent it: `today` in the body, else the header every
+    change carries (_page_day). The domain keeps it only within a day of UTC's (local_today)."""
+    return _text(c.body, "today") or (h._page_day() if hasattr(h, "_page_day") else "")
+
+
 def _send_payapp(h, st, j, i, c):
     """Approve & send. Sending with a signed unconditional waiver attached takes a reason, and
     only an owner may give one (M14)."""
@@ -4638,7 +4645,7 @@ def _send_payapp(h, st, j, i, c):
                                    extra={"client_form": True})
     return domain.approve_and_send(st, j, c.actor, unconditional_override=override, reviewed=_text(c.body, "reviewed"),
                                    read_file=_file_reader(c.company_id, c.read_ahead), soft_checks=soft if isinstance(soft, dict) else None,
-                                   today=_text(c.body, "today"), client_form_check=their_form, check_only=c.body.get("check_only") is True, **_co_args(c))
+                                   today=_senders_day(h, c), client_form_check=their_form, check_only=c.body.get("check_only") is True, **_co_args(c))
 
 
 def _received_on(body: dict) -> str | None:
@@ -4840,7 +4847,7 @@ WAIVER_READING_ACTIONS = {"send", "waiver", "retainage"}
 
 JOB_ACTIONS = {
     "done": (False, lambda h, st, j, i, c: domain.mark_done(st, j, c.actor, _text(c.body, "notes"), period_end=_text(c.body, "period_to"),
-                                                                     unpaid_reason=_text(c.body, "unpaid_reason"))),
+                                                                     unpaid_reason=_text(c.body, "unpaid_reason"), today=_senders_day(h, c))),
     "progress": (False, _progress),
     "sov": (False, lambda h, st, j, i, c: domain.save_sov(st, j, _list(c.body, "lines"), c.body.get("op_pct"), _may_change_contract(c, st), c.actor,
                                                           may_change_contract=may_take(c.user, "edit", st))),

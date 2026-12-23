@@ -235,7 +235,8 @@ def retry_email(site, company_id: str, user: dict, email_id: str, rid: str = "")
 
 # Fields of an Outbox row that describe one send, not the email itself.
 SEND_FIELDS = {"id", "at", "status", "audit_seq", "sending_at", "delivered_at", "failed_at", "bounced_at", "message_id",
-               "not_attached", "refused", "recipients", "retried", "reply_to", "moot", "resend_of", "resent_to"}
+               "not_attached", "refused", "recipients", "retried", "reply_to", "moot", "resend_of", "resent_to",
+               "day"}   # day: the sender's own day of the first send (a Georgia waiver's clock), not this one's
 
 
 def resend_to(site, company_id: str, user: dict, email_id: str, address: str, actor: str, rid: str = "") -> tuple:

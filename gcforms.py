@@ -512,6 +512,9 @@ def payapp_values(state: dict[str, Any], job: dict[str, Any], invoice: dict[str,
     start = _day(earlier[-1]["period_to"]) + timedelta(days=1) if earlier and _day(earlier[-1]["period_to"]) else _day(job.get("started_on"))
     owner_client = domain.client_type_role(payer.get("client_type")) == "Owner" if payer.get("client_type") else payer.get("role") == "Owner"
     approved = _change_orders_on(job, invoice)
+    # A draft has no due date yet (the send sets it): the one it would get going out today, as the
+    # email preview works it out, so a form with a "Payment due date" field can be checked and sent.
+    due_on = invoice.get("due_on") or (domain.payment_due_on(payer, today.isoformat()) if invoice.get("status") in domain.DRAFT_STATUSES else "")
     pct_ret = int(invoice.get("retainage_pct", job.get("retainage_pct")) or 0)
     v: dict[str, Any] = {
         "project_name": job.get("name", ""), "project_address": job.get("address", ""), "job_code": job.get("code", ""),
@@ -521,8 +524,8 @@ def payapp_values(state: dict[str, Any], job: dict[str, Any], invoice: dict[str,
         "contractor": company.get("name", ""), "contractor_address": company.get("address", ""),
         "contractor_phone": company.get("phone", ""), "contractor_license": company.get("license", ""),
         "application_number": invoice.get("number", ""), "application_count": _application_no(invoice, position + 1),
-        "application_date": _day(invoice.get("sent_at")) or today,
-        "period_from": start, "period_to": _day(invoice.get("period_to")), "payment_due": _day(invoice.get("due_on")),
+        "application_date": _day(invoice.get("sent_on")) or _day(invoice.get("sent_at")) or today,
+        "period_from": start, "period_to": _day(invoice.get("period_to")), "payment_due": _day(due_on),
         "final": bool(invoice.get("final")),
         "original_contract": figures["original"], "net_change_orders": figures["contract_to_date"] - figures["original"],
         "contract_to_date": figures["contract_to_date"], "completed_stored": figures["completed"],
