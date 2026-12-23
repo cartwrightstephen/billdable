@@ -126,7 +126,7 @@ NOT_PLACED = _words("""paid pay pays paying ordered order quoted quote billed bi
 PART_VERBS = _words("""painted primed stained sanded taped mudded formed framed cut cored drilled prepped wrapped caulked grouted insulated tiled roughed replaced reset
     stripped sealed textured patched repaired fixed trenched dug excavated graded backfilled roofed sided cleaned tested energized landed terminated leveled""")
 AGAIN_OR_BAD = _words("""cracked broke broken leak leaks leaked leaking wrong bad damaged chipped scratched defective rejected missing except besides minus less
-    crooked short redo redone remove removed failed backordered instead wasn't weren't isn't aren't didn't doesn't""")
+    crooked short not redo redone remove removed failed backordered instead wasn't weren't isn't aren't didn't doesn't""")
 SO_FAR = (("so", "far"), ("to", "date"), ("last", "week"), ("this", "week"), ("all", "week"), ("in", "total"), ("that", "makes"), ("last", "month"), ("this", "month"), ("since", "monday"),
           ("brings", "us"), ("total", "now"), ("not", "sure"), ("or", "so"), ("less", "than"), ("more", "than"))
 UNSURE = _words("maybe probably possibly think guess guessing believe figure ? something over under nearly almost least most says said told claims claimed according per helped helping watched")
@@ -1575,7 +1575,7 @@ class _Reader:
             value, j, exact = num
             if value < 1 and self.toks[i].digit:
                 return None   # 5/8 drywall: a size
-            exact = exact and not (self.low(i - 1) in ("-", "–", "to", "or") and i > 1 and _number(self.toks, i - 2, i - 1))   # 20-25
+            exact = exact and not (self.low(i - 1) in ("-", "–", "to", "or", "+") and i > 1 and _number(self.toks, i - 2, i - 1))   # 20-25
         elif self.low(i) in ("a", "an", "the", "another") and _number(self.toks, i + 1, b):
             return None
         elif self.low(i) in ("a", "an", "the", "another") and i + 1 < b and not (self.low(i) == "the" and self._has(max(0, i - 2), i, DONE_VERBS)):
@@ -1901,7 +1901,16 @@ class _Reader:
         self.sents: list[tuple[int, int]] = self.sentences()
         self.sent_starts = {s for s, _ in self.sents}
         self.find_dates()
+        under = False   # a "Tomorrow:" heading is over all that follows, to a blank line, another heading or a day
         for a, b in self.sents:
+            plan = self._plan(a, b)
+            if under and not plan and ("\n\n" in self.text[self.toks[a - 1].end:self.toks[a].start] or self.low(a) in LABELS or a in self.date_toks):
+                under = False
+            if plan or under:
+                self.edges.append((a, b))
+                self.note(a, b)
+                under = under or any(self.low(k) in (":", "-", "–") for k in range(a, min(b, a + 6)))
+                continue
             for clause in self.clauses(a, b):
                 self.edges.append((clause.crew[0]["span"][0] if clause.crew else clause.start, clause.end))
                 self.read_clause(clause)
@@ -1912,6 +1921,11 @@ class _Reader:
         self._same_people()
         out["notes"] = self._notes()
         return out
+
+    def _plan(self, a: int, b: int) -> bool:
+        """A sentence that opens as a plan: nothing in it has happened."""
+        k = next((k for k in range(a, b) if self.toks[k].word), a)
+        return self.low(k) in ("tomorrow", "plan", "plans", "todo", "upcoming") or (self.low(k), self.low(k + 1)) in (("to", "do"), ("next", "week"), ("for", "tomorrow"))
 
     def _one_day(self) -> None:
         if not self.dates:
@@ -1983,6 +1997,10 @@ class _Reader:
         if "but" in tail[:4] and tail[tail.index("but") + 1:][:1] != ["it"]:
             return "\"but\" was said after it"
         if hours:
+            soon = [self.low(k) for k in range(b, min([b + 10, len(self.toks)] + [f for f in figures if f >= b]))]
+            gone = next((w for w in soon if w in ("left", "early", "late")), "")   # "Ben and Jack 8 hours, Jack left early"
+            if gone:
+                return f"\"{gone}\" was said after it"
             bad = next((w for w in before if w in NOT_PLACED or w == "between"), "") or ("for" if before[-1:] == ["for"] else "")   # "charged the client 8 hours for Ben"
         else:
             within = [self.low(k) for k in range(a, b)]

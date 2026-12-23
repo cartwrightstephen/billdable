@@ -128,6 +128,21 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(self.crew("Ben eight and a quarter hours"), [("Ben", "8.25", "sure")])
         self.assertEqual([r["name"] for r in self.read("Íñigo Muñoz 4 hours")["crew"]], ["Íñigo Muñoz"])
 
+    def test_a_plan_is_no_record(self):
+        for said in ("Tomorrow: Ben 8 hours, set 3 toilets", "Plan for Wednesday - set 3 toilets, Ben 8 hours", "To do: set 3 toilets", "Tomorrow:\nset 3 toilets\nBen 8 hours"):
+            draft = self.read(said)
+            self.assertEqual((draft["crew"], draft["quantities"]), ([], []), said)
+            self.assertIn("set 3 toilets", draft["notes"]["value"])
+        draft = self.read("Tomorrow: set 3 toilets\n\nBen 8 hours")
+        self.assertEqual([r["hours"] for r in draft["crew"]], ["8"], "a blank line ends the plan")
+
+    def test_what_the_next_sentence_takes_back(self):
+        self.assertEqual({c for _, _, c in self.crew("Ben and Jack 8 hours, Jack left early")}, {"check"})
+        self.assertEqual(self.crew("Ben worked 8 hours. He left 2 hours early."), [("Ben", "8", "check")])
+        for said in ("Set 3 toilets. Two leak.", "Set 3 toilets. Pulled one back out.", "Set 3 toilets. Not connected yet."):
+            self.assertEqual(self.qty(said), [("wc", "3", "check")], said)
+        self.assertEqual([c for _, _, c in self.qty("hung 60 + 40 feet of duct", "hvac")], ["check"])
+
     def test_change_order_hours_are_as_sure_as_the_crew_s(self):
         co = self.read("Ben 8 hours but only 6 on change order 2")["co_work"][0]
         self.assertEqual((co["co_id"], co["confidence"]), ("co2", "check"))
