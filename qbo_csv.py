@@ -176,9 +176,27 @@ class _SharedStrings:
             self.parts.append(text)
 
 
-class _DateStyles:
-    """xl/styles.xml: the cell styles that are dates (built-in formats 14-22, or a custom format
-    with d, m and y)."""
+def _style_kind(fmt: int, code: str) -> str:
+    """What a number format shows a number as: "date", "datetime", "time", "percent" or "". Words in
+    quotes, colours and locales in the format ("0 \"yd\"", [Red]) are not letters of a date."""
+    if fmt in (9, 10):
+        return "percent"
+    if 14 <= fmt <= 17:
+        return "date"
+    if fmt == 22:
+        return "datetime"
+    if 18 <= fmt <= 21 or 45 <= fmt <= 47:
+        return "time"
+    code = re.sub(r"\"[^\"]*\"|\\.|[_*].|\[(?!h+\]|m+\]|s+\])[^\]]*\]", "", code.split(";")[0])
+    if "d" in code and "y" in code:
+        return "datetime" if "h" in code else "date"
+    if "h" in code or "s" in code:
+        return "time"
+    return "percent" if "%" in code else ""
+
+
+class _NumberStyles:
+    """xl/styles.xml: the cell styles that are dates, times or percents (_style_kind)."""
 
     def __init__(self) -> None:
         self.custom: dict[int, str] = {}
@@ -200,20 +218,77 @@ class _DateStyles:
     def chars(self, text: str) -> None:
         pass
 
-    def found(self) -> set[int]:
-        out = set()
-        for k, fmt in enumerate(self.xfs):
-            code = self.custom.get(fmt, "")
-            if 14 <= fmt <= 22 or ("d" in code and "y" in code):
-                out.add(k)
-        return out
+    def found(self) -> dict[int, str]:
+        kinds = {k: _style_kind(fmt, self.custom.get(fmt, "")) for k, fmt in enumerate(self.xfs)}
+        return {k: kind for k, kind in kinds.items() if kind}
+
+
+class _Workbook:
+    """xl/workbook.xml: the sheets in the order their tabs are, and whether days count from 1904."""
+
+    def __init__(self) -> None:
+        self.sheets: list[tuple[str, bool, str]] = []   # (name, shown, relationship id)
+        self.day_zero = datetime(1899, 12, 30)
+
+    def start(self, tag: str, attrs: dict[str, str]) -> None:
+        if tag == _XL + "workbookPr" and attrs.get("date1904") in ("1", "true"):
+            self.day_zero = datetime(1904, 1, 1)
+        elif tag == _XL + "sheet":
+            rid = next((v for k, v in attrs.items() if k.endswith("relationships}id")), "")
+            self.sheets.append((attrs.get("name", "")[:60], attrs.get("state", "visible") == "visible", rid))
+
+    def end(self, tag: str) -> None:
+        pass
+
+    def chars(self, text: str) -> None:
+        pass
+
+
+class _Targets(_Workbook):
+    """xl/_rels/workbook.xml.rels: the part each relationship id is."""
+
+    def __init__(self) -> None:
+        self.parts: dict[str, str] = {}
+
+    def start(self, tag: str, attrs: dict[str, str]) -> None:
+        if tag.endswith("}Relationship"):
+            target = attrs.get("Target", "")
+            self.parts[attrs.get("Id", "")] = target.lstrip("/") if target.startswith("/") else "xl/" + target
+
+
+def _open_workbook(z: zipfile.ZipFile, names: set[str]) -> tuple[str, list[str], datetime]:
+    """(the part to read, the sheets a person sees by name with the one read first, day zero): the
+    first tab that isn't hidden; or, when the workbook's parts don't say, the first sheet's part."""
+    book, targets = _Workbook(), _Targets()
+    if "xl/workbook.xml" in names:
+        _read_part(z, "xl/workbook.xml", book)
+    if "xl/_rels/workbook.xml.rels" in names:
+        _read_part(z, "xl/_rels/workbook.xml.rels", targets)
+    shown = [(name, targets.parts.get(rid, "")) for name, visible, rid in book.sheets if visible]
+    shown = [(name, part) for name, part in shown if part in names and part.startswith("xl/worksheets/")]
+    if shown:
+        return shown[0][1], [name for name, _ in shown], book.day_zero
+    parts = sorted(n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"))
+    first = "xl/worksheets/sheet1.xml"
+    return first if first in names else parts[0] if parts else "", [], book.day_zero
+
+
+def shown_sheets(data: bytes) -> list[str]:
+    """The names of an Excel file's sheets that aren't hidden, the one xlsx_to_csv reads first."""
+    try:
+        if contract_import._zip_directory_size(data) > contract_import.MAX_ZIP_DIRECTORY:
+            return []
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            return _open_workbook(z, set(z.namelist()))[1]
+    except (zipfile.BadZipFile, KeyError, ValueError, OSError, EOFError, zlib.error, NotImplementedError, RuntimeError):
+        return []
 
 
 class _SheetRows:
     """A worksheet's rows, written out as CSV as the parser goes by."""
 
-    def __init__(self, shared: list[str], date_styles: set[int], digits: int | None) -> None:
-        self.shared, self.date_styles, self.digits = shared, date_styles, digits
+    def __init__(self, shared: list[str], styles: dict[int, str], digits: int | None, times: bool = False, day_zero: datetime = datetime(1899, 12, 30)) -> None:
+        self.shared, self.styles, self.digits, self.times, self.day_zero = shared, styles, digits, times, day_zero
         self.out = io.StringIO()
         self.writer = csv.writer(self.out, lineterminator="\n")
         self.rows = 0
@@ -275,9 +350,21 @@ class _SheetRows:
             return ""
         if kind == "s":
             return self.shared[int(v)] if int(v) < len(self.shared) else ""
-        if int(c.get("s", 0) or 0) in self.date_styles and re.fullmatch(r"\d+(\.\d+)?", v):
+        style = self.styles.get(int(c.get("s", 0) or 0), "") if kind in (None, "n") else ""
+        if style == "time" and not self.times:
+            style = ""
+        if style and re.fullmatch(r"\d+(\.\d+)?([eE][-+]?\d+)?", v):
+            if style == "percent":
+                return _rounded(str(Decimal(v[:40]) * 100), self.digits) + "%" if self.digits is not None else v
+            if style == "time" and float(v) < 367:   # a time of day, or [h]:mm hours past 24
+                minutes = round(float(v) * 1440)
+                return f"{minutes // 60}:{minutes % 60:02d}"
             try:
-                return (datetime(1899, 12, 30) + timedelta(days=float(v))).strftime("%m/%d/%Y")
+                at = self.day_zero + timedelta(days=float(v))
+                if self.times and style != "date":
+                    at += timedelta(seconds=30)
+                    return f"{at:%m/%d/%Y} {at.hour}:{at.minute:02d}"
+                return at.strftime("%m/%d/%Y")
             except OverflowError:  # past the year 9999: not a date, keep the number
                 return v
         if self.digits is not None and kind in (None, "n") and re.fullmatch(r"-?\d+(\.\d+)?([eE][-+]?\d+)?", v):
@@ -285,12 +372,13 @@ class _SheetRows:
         return v
 
 
-def xlsx_to_csv(data: bytes, digits: int | None = None) -> str:
-    """The first sheet of an Excel file as CSV text, read with the standard library (R5-04), under
+def xlsx_to_csv(data: bytes, digits: int | None = None, times: bool = False) -> str:
+    """The first sheet a person sees of an Excel file as CSV text, read with the standard library (R5-04), under
     the same kind of limits as a Word file (contract_import.docx_text).
     Numbers stay as written, or with `digits` are rounded to that many decimals (Excel keeps 0.1 * 3
-    as 0.30000000000000004); a cell in a date format becomes MM/DD/YYYY. Anything unreadable, or past
-    the limits, gives ""."""
+    as 0.30000000000000004), and a percent keeps its %; a cell in a date format becomes MM/DD/YYYY.
+    With `times` a time is written as one, 8:30, not as the part of a day Excel keeps (0.354), and a
+    date with a time has both. Anything unreadable, or past the limits, gives ""."""
     try:
         if contract_import._zip_directory_size(data) > contract_import.MAX_ZIP_DIRECTORY:
             return ""
@@ -299,16 +387,13 @@ def xlsx_to_csv(data: bytes, digits: int | None = None) -> str:
             shared = _SharedStrings()
             if "xl/sharedStrings.xml" in names:
                 _read_part(z, "xl/sharedStrings.xml", shared)
-            styles = _DateStyles()
+            styles = _NumberStyles()
             if "xl/styles.xml" in names:
                 _read_part(z, "xl/styles.xml", styles)
-            sheet = "xl/worksheets/sheet1.xml"
-            if sheet not in names:
-                sheets = sorted(n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"))
-                if not sheets:
-                    return ""
-                sheet = sheets[0]
-            rows = _SheetRows(shared.strings, styles.found(), digits)
+            sheet, _, day_zero = _open_workbook(z, names)
+            if not sheet:
+                return ""
+            rows = _SheetRows(shared.strings, styles.found(), digits, times, day_zero)
             _read_part(z, sheet, rows)
             return rows.out.getvalue()
     except (zipfile.BadZipFile, KeyError, ValueError, OSError, EOFError, zlib.error, NotImplementedError, RuntimeError):
