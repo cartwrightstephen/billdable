@@ -99,5 +99,45 @@ class QuickBooksPaymentOnARevisedPayAppTests(unittest.TestCase):
         self.assertIn(inv["number"], state["audit"][-1]["detail"])
 
 
-if __name__ == "__main__":
-    unittest.main()
+def paid_in_full_with_retainage_held(retainage=10):
+    """All $15,000 billed on PA-01 and paid: $1,500 retainage held."""
+    state, job, labor, materials = schedule_job(retainage=retainage)
+    domain.record_sov_progress(state, job["id"], {labor: "1", materials: "100"})
+    inv = send(state, job)
+    domain.match_payment(state, job["id"], inv["amount_cents"], "CHK-1")
+    return state, job, labor, materials
+
+
+class CreditOffRetainageUnderAReleaseDraftTests(unittest.TestCase):
+    def setUp(self):
+        self.state, self.job, _labor, _materials = paid_in_full_with_retainage_held()
+        domain.add_change_order(self.state, self.job["id"], "Credit", -50_000)
+        domain.approve_change_order(self.state, self.job["id"], self.job["change_orders"][-1]["id"])
+        domain.draft_retainage_release(self.state, self.job["id"], None, "substantial")
+        self.release = draft(self.job)
+
+    def test_the_credit_waits_for_the_release_draft(self):
+        """The credit came off under a release drafted for all that was held, and the release went
+        out for $1,500 with $1,000 held."""
+        with self.assertRaises(domain.GateError) as refused:
+            domain.apply_credit_to_retainage(self.state, self.job["id"], "CO 1 comes off retainage", "Sam")
+        self.assertIn(self.release["number"], str(refused.exception))
+        self.assertFalse(self.job.get("retainage_credits"))
+        self.assertEqual(domain.job_money(self.job)["retainage_open_cents"], 150_000)
+
+    def test_a_part_release_leaves_room_for_the_credit(self):
+        domain.void_draft(self.state, self.job["id"])
+        domain.draft_retainage_release(self.state, self.job["id"], 100_000, "substantial")
+        with self.assertRaises(domain.GateError):
+            domain.apply_credit_to_retainage(self.state, self.job["id"], "too much", "Sam", amount_cents=50_001)
+        domain.apply_credit_to_retainage(self.state, self.job["id"], "CO 1 comes off retainage", "Sam")
+        self.assertEqual(domain.job_money(self.job)["retainage_open_cents"], 100_000)
+        self.assertEqual(send(self.state, self.job)["amount_cents"], 100_000)
+
+    def test_a_release_for_more_than_is_held_doesnt_go(self):
+        # However what is held came down under it (data from before the check above, say).
+        self.job.setdefault("retainage_credits", []).append({"cents": 50_000, "by": "Sam", "at": domain.utcnow(), "reason": "old"})
+        with self.assertRaises(domain.GateError) as refused:
+            send(self.state, self.job)
+        self.assertIn("$1,000.00 is held now", str(refused.exception))
+        self.assertIn(self.release["status"], domain.DRAFT_STATUSES)

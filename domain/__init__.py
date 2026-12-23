@@ -1581,6 +1581,11 @@ def approve_and_send(
         raise GateError("Pay app blocked.", blockers)
     if not invoice:
         raise GateError("No draft pay app to send.")
+    if invoice.get("retainage_release"):
+        # A release never goes out for more than is held now (a credit or a payment since it was drafted).
+        held = job_money(job)["retainage_open_cents"]
+        if invoice["amount_cents"] > held:
+            raise GateError(f"{invoice['number']} bills {money(invoice['amount_cents'])} of retainage, but {money(held)} is held now. Delete it, then bill the retainage again.")
     # Soft gates (Nov 26): answered here or before on the page; with a page, none goes unanswered.
     answered = False
     for item in soft_checks_waiting(job, invoice) if isinstance(soft_checks, dict) else []:
@@ -7428,10 +7433,16 @@ def apply_credit_to_retainage(state: dict[str, Any], job_id: str, reason: Any, a
     owed for that part. amount_cents blank is all that can go."""
     job = _open_job(state, job_id)
     m = job_money(job)
-    room = retainage_credit_room(job, m)
+    # Retainage on a release still in draft is spoken for, as it is for a retainage payment
+    # (record_retainage_payment): a credit taken from under it left the release billing more than is held.
+    drafted = release_drafted_cents(job)
+    room = min(retainage_credit_room(job, m), max(0, m["retainage_open_cents"] - drafted))
     if not room:
         if not m["retainage_open_cents"]:
             raise GateError("No retainage is held to take a credit off.")
+        if drafted and retainage_credit_room(job, m):
+            on = next(inv for inv in job["invoices"] if inv.get("retainage_release") and inv["status"] in DRAFT_STATUSES)
+            raise GateError(f"The retainage held is on {on['number']}, a release pay app that is still a draft. Delete it, take the credit off, then bill the retainage again.")
         if not m["overbilled_cents"]:
             raise GateError("Nothing is overbilled, so there is no credit to take off the retainage.")
         raise GateError("No signed credit is left to take off the retainage.")
