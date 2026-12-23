@@ -15,7 +15,7 @@ import { readJson, setNetBanner } from "../net.js";
 import { draftValue, clearForm, markClass, markHtml, formMarks, field, moneyField, formValues, formErrors, formDraft, refuseForm } from "../forms.js";
 import { termText } from "../terms.js";
 import { blankWords, dayWordsHtml, fillIn, pickLine, saidToSave, wordsFilling, wordsPicksHtml, answerJob } from "../daywords.js";
-import { askPageAgain, dropPages, fillPage, forgetPages, pagesAgain, pagesToSave, pageSending, removePage, resumePages } from "../daypage.js";
+import { askPageAgain, dropPages, fillPage, forgetPages, mayDropPages, pagesAgain, pagesToSave, pageSending, removePage, resumePages } from "../daypage.js";
 import { state, onSessionEnd, currentView, teamData } from "../state.js";
 import { post, toast, render, emptyState, nav, setState } from "../app-core.js";
 import { focusAfterDraw, askConfirm } from "../dom.js";
@@ -669,10 +669,11 @@ export const actions = {
     focusAfterDraw(() => document.getElementById("daily-co-desc-0"));
   },
   // Edit on a saved job record: the same form, filled in (Nov 26).
-  "daily-edit": (el, id) => {
+  "daily-edit": async (el, id) => {
     const j = state.jobs.find(x => x.id === id);
     const dr = (state.daily_records || []).find(x => x.id === el.dataset.item);
     if (!j || !dr) { toast("That job record isn't here any more. Reload the page."); return; }
+    if (!(await mayDropPages())) return;
     dropPages();
     resetDaily();
     const p = editPrefill(j, dr);
@@ -683,10 +684,11 @@ export const actions = {
     focusAfterDraw(() => document.getElementById("daily-notes"));
   },
   // Edit on any other record: the same form, with its own section (Nov 27 audit).
-  "record-full-edit": (el, id) => {
+  "record-full-edit": async (el, id) => {
     const j = state.jobs.find(x => x.id === id);
     const r = j && (j.records || []).find(x => x.id === el.dataset.item);
     if (!j || !r) { toast("That record isn't here any more. Reload the page."); return; }
+    if (!(await mayDropPages())) return;
     dropPages();
     resetDaily();
     const p = recordPrefill(j, r);

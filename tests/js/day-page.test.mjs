@@ -307,3 +307,13 @@ test("words changed since they were read: Save asks, and Fill in again fills in 
   assert.deepEqual(got.said, [], "nor a space more");
 });
 
+test("Edit on another record asks before a waiting photo is deleted", async () => {
+  assert.equal(await page.mayDropPages(), true, "nothing waiting, nothing asked");
+  await page.readPage(photo());
+  let got = await answering("Cancel", () => page.mayDropPages());
+  assert.equal(got.answer, false);
+  assert.match(got.said[0], /a photo of a page that isn't saved yet/);
+  got = await answering("Delete the photo", () => page.mayDropPages());
+  assert.equal(got.answer, true);
+  assert.equal(daily.pages.length, 1, "asking deletes nothing by itself");
+});

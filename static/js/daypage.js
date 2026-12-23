@@ -9,6 +9,7 @@ import { readJson, setNetBanner } from "./net.js";
 import { formDraft, draftValue } from "./forms.js";
 import { state, me, readsPhotos, currentView } from "./state.js";
 import { render, toast } from "./app-core.js";
+import { askConfirm } from "./dom.js";
 import { daily } from "./views/daily.js";
 import { fillFromText, putWords } from "./daywords.js";
 
@@ -66,6 +67,10 @@ export function forgetPages(saved = null) {
 export function pagesAgain() { daily.pages.forEach(p => { if (p.state === "done" && p.text) Object.assign(p, { state: "ready", why: "" }); }); }
 
 // The new record was left for another one: its photos go, here and on the server.
+export async function mayDropPages() {
+  const n = daily.pages.filter(p => p.id || p.state === "sending").length;
+  return !n || !!(await askConfirm(`Your new job record has ${n === 1 ? "a photo of a page" : `${n} photos of pages`} that ${n === 1 ? "isn't" : "aren't"} saved yet. Changing another record deletes ${n === 1 ? "it" : "them"}.`, n === 1 ? "Delete the photo" : "Delete the photos", true));
+}
 export function dropPages() { [...daily.pages].forEach(p => takeOff(p)); }
 
 function newPage(name, more = {}) {
