@@ -6,12 +6,15 @@ import { RECORD_KINDS, isBlocked, coBlockers, WAIVER_KINDS, waiverKindLabel, wai
 import { US_STATES } from "../validate.js";
 import { pathFor } from "../routes.js";
 import { askConfirm } from "../dom.js";
+import { draftValue, clearForm } from "../forms.js";
 import { termText } from "../terms.js";
 import { state, me, currentJobId, currentDetailId, formOpen, onSessionEnd } from "../state.js";
 import { may, can, perms, render, toast, post, load, backButton, emptyState, nav, fileLink, mayOpenFile } from "../app-core.js";
 import { docusignWaiver } from "./docusign.js";
 
 const DRAFT = ["draft", "awaiting_approval"];
+// What was typed in a reason box, kept when the page is drawn again under it (a signature just saved).
+const typedReason = (key) => esc(draftValue(key, "reason", ""));
 const IMAGE = /\.(jpe?g|png|gif|webp)$/i;
 
 // The job-record kind for a file taken for a paperwork item: the first kind the item takes
@@ -319,7 +322,7 @@ export function beforeYouSendHtml(j, inv) {
           : (r.file_ids || []).map(fid => `<button class="btn small secondary" data-action="payapp-attach" data-id="${j.id}" data-inv="${inv.id}" data-op="exclude_file" data-target="${fid}">Leave out</button>`).join(" ");
         return `<li><span><strong>${r.label}</strong>${named}: ${r.why || "unconditional"}</span> ${off}</li>`;
       }).join("")}</ul>
-      ${may("send") && perms().owner ? `<div class="form-inline"><input id="override-reason-${inv.id}" class="grow" aria-label="Why it goes with this pay app" placeholder="Why it goes with this pay app">
+      ${may("send") && perms().owner ? `<div class="form-inline" data-form-key="override-${inv.id}"><input id="override-reason-${inv.id}" data-field="reason" value="${typedReason(`override-${inv.id}`)}" class="grow" aria-label="Why it goes with this pay app" placeholder="Why it goes with this pay app">
         <button class="btn small danger" data-action="send-override" data-id="${j.id}" data-inv="${inv.id}" data-reviewed="${(inv.email_preview || {}).stamp || ""}">Send anyway</button></div>` : `<p class="sub">Only an owner can send it this way${(me && me.owner_names || []).length ? `. Ask ${me.owner_names.join(" or ")}, or take the file off` : ""}.</p>`}
     </div>` : ""}
     ${waiverQuestionHtml(j, inv.waiver_questions)}
@@ -442,10 +445,10 @@ function packetItemsHtml(j, inv, packet, isCloseout, pick = null) {
           ? `<button class="btn small secondary" data-action="toggle-form" data-form="skip-${p.id}" aria-expanded="${!!formOpen["skip-" + p.id]}">Not needed…</button>`
           : `<button class="btn small secondary" data-action="packet-skip" data-id="${j.id}" data-item="${p.id}">${isCloseout ? "Not needed on this job" : can("company") ? "Not needed for this client" : "Not needed on this pay app"}</button>`}
       </div>
-      ${formOpen["skip-" + p.id] ? `<div class="form-inline"><input id="skip-reason-${p.id}" placeholder="Why (optional)" aria-label="Why it isn't needed (optional)" class="grow">
+      ${formOpen["skip-" + p.id] ? `<div class="form-inline" data-form-key="skip-${p.id}"><input id="skip-reason-${p.id}" data-field="reason" value="${typedReason(`skip-${p.id}`)}" placeholder="Why (optional)" aria-label="Why it isn't needed (optional)" class="grow">
         <button class="btn small" data-action="packet-skip" data-id="${j.id}" data-item="${p.id}">On this job</button>
         ${can("company") ? `<button class="btn small secondary" data-action="packet-skip" data-id="${j.id}" data-item="${p.id}" data-whole-client="1">For this whole client</button>` : ""}</div>` : ""}
-      ${formOpen["resolve-" + p.id] ? `<div class="form-inline"><input id="resolve-reason-${p.id}" placeholder="Why it can go without a checked file" aria-label="Why it can go without a checked file" class="grow"><button class="btn small" data-action="resolve" data-id="${j.id}" data-item="${p.id}">Save override</button></div>` : ""}` : ""}
+      ${formOpen["resolve-" + p.id] ? `<div class="form-inline" data-form-key="resolve-${p.id}"><input id="resolve-reason-${p.id}" data-field="reason" value="${typedReason(`resolve-${p.id}`)}" placeholder="Why it can go without a checked file" aria-label="Why it can go without a checked file" class="grow"><button class="btn small" data-action="resolve" data-id="${j.id}" data-item="${p.id}">Save override</button></div>` : ""}` : ""}
       ${waiver && !skipped ? `<details class="waiver-details"><summary>What the signed waiver must show</summary>${waiverChecklistHtml(j, waiver, inv)}${waiverFormHtml(j, waiver, inv ? inv.id : isCloseout ? "retainage" : "", filledFormOffered(inv))}</details>` : ""}
     </div>`;
   }).join("")}`;
@@ -587,7 +590,7 @@ export const actions = {
     const box = document.getElementById(`resolve-reason-${el.dataset.item}`);
     const reason = (box?.value || "").trim();   // a blank one is refused under the button
     const r = await post(`/api/jobs/${id}/resolve/${el.dataset.item}`, { reason });
-    if (r && r.ok) { formOpen[`resolve-${el.dataset.item}`] = false; render(); }
+    if (r && r.ok) { clearForm(`resolve-${el.dataset.item}`); formOpen[`resolve-${el.dataset.item}`] = false; render(); }
   },
   // A flagged document's confirm is its own step, and says what didn't match (Decision 6).
   // What was on the screen goes with it: a newer file that took over asks for its own look (redrawn here).
@@ -632,9 +635,10 @@ export const actions = {
   "packet-detach": (el, id) => post(`/api/jobs/${id}/detach/${el.dataset.item}`),
   "waiver-needed": (el, id) => post(`/api/jobs/${id}/waiver-needed`),
   "packet-soft-check": (el, id) => post(`/api/jobs/${id}/packet-soft-check/${el.dataset.item}`, { answer: el.dataset.answer || "" }, { quiet: true }),
-  "packet-skip": (el, id) => {
+  "packet-skip": async (el, id) => {
     const reason = (document.getElementById(`skip-reason-${el.dataset.item}`)?.value || "").trim();
-    return post(`/api/jobs/${id}/packet-skip/${el.dataset.item}`, { reason, ...(el.dataset.wholeClient ? { whole_client: true } : {}) });
+    const r = await post(`/api/jobs/${id}/packet-skip/${el.dataset.item}`, { reason, ...(el.dataset.wholeClient ? { whole_client: true } : {}) });
+    if (r && r.ok) clearForm(`skip-${el.dataset.item}`);
   },
   // A record of the period put on a missing item, or sent with the pay app as it is (M3, M4).
   "attach-from-period": async (el, id) => {
@@ -676,6 +680,7 @@ export const actions = {
     const reason = (box?.value || "").trim();
     if (!reason) { toast("Enter why it goes with this pay app."); box?.focus(); return; }
     if (!(await askConfirm("Send it with the unconditional waiver? It gives up your lien rights before you are paid.", "Send anyway", true))) return;
-    await post(`/api/jobs/${id}/send`, { unconditional_override: reason, reviewed: el.dataset.reviewed || "" });
+    const sent = await post(`/api/jobs/${id}/send`, { unconditional_override: reason, reviewed: el.dataset.reviewed || "" });
+    if (sent && sent.ok) clearForm(`override-${el.dataset.inv}`);
   },
 };

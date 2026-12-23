@@ -34,7 +34,14 @@ export default async function ({ BASE, step, signedInPage, confirmIfAsked, signI
     await warning.filter({ hasText: "acme-oct.txt" }).waitFor();
     await signIfAsked(p);   // the owner signs what goes (Stephen, 18 Nov), then gives the reason
     await warning.locator(`#override-reason-${made.inv}`).fill("Paid by wire");
+    // The page drawn again under it, as when the signature's save comes back, keeps the reason typed.
+    await p.evaluate(async () => {
+      const url = performance.getEntriesByType("resource").map((r) => r.name).find((n) => /\/js\/app-core\.js/.test(n));
+      (await import(url)).render();
+    });
+    assert.equal(await warning.locator(`#override-reason-${made.inv}`).inputValue(), "Paid by wire");
     await warning.locator('[data-action="send-override"]').click();
+    await p.locator("dialog.confirm-dialog").waitFor();   // Send anyway is always asked
     await confirmIfAsked(p);
     await p.waitForFunction(async (jobId) => (await (await fetch(`/api/jobs/${jobId}`)).json()).job.invoices.at(-1).unconditional_override?.reason === "Paid by wire", made.id);
     await p.context().close();
