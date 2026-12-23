@@ -170,6 +170,9 @@ test("a record's label doesn't repeat the kind its pill says (Nov 27: \"Diary en
 test("a record an open draft bills: the form names the draft; what became of it is on the card, escaped, until the page changes", async () => {
   const { recordCardHtml, sayDraftChange } = await import("../../static/js/views/job-record.js");
   const { clearAllForms } = await import("../../static/js/forms.js");
+  const sovJob = job({ sov_view: { present: true, lines: [{ id: "l1", item: "1", description: "Sink", unit: "EA", qty_milli: 2000, done_milli: 1000 }] },
+    records: [{ id: "rd", kind: "daily", label: "Diary entry 2026-11-26", daily_record_id: "dr1" }] });
+  const dr = { id: "dr1", job_id: "j1", at: "2026-11-26T15:00:00+00:00", notes: "First day", sections: { quantities: [{ line_id: "l1", qty_milli: 1000 }] } };
   page.setMe({ name: "Pat", company_id: "co-p", role: "owner" });
   const open = (bills) => {
     core.setState({ ...company([sovJob], { files: [{ id: "f1", name: "sheet.jpg" }] }), daily_records: [{ ...dr, ...bills }] });
