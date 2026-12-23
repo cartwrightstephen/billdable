@@ -67,6 +67,7 @@ MAX_QTY_MILLI = 1_000_000_000_000  # one billion units
 MAX_RATE_CENTS = 10_000_000_000  # $100,000,000
 MAX_CELL = 60  # characters read from one pasted cell
 MAX_CELLS = 30  # cells read from one pasted row
+THOUSANDS_RE = re.compile(r"^-?\d{1,3}(?:,\d{3})+(?:\.\d*)?$")   # 1,200 and 12,000.5; never 30,5, which is thirty and a half
 PLAIN_NUMBER_RE = re.compile(r"^-?(?:\d{1,15}(?:\.\d{0,6})?|\.\d{1,6})$")
 LIVE_STATUSES = {"draft", "awaiting_approval", "sent", "approved", "partial", "paid"}
 
@@ -80,9 +81,16 @@ class SovError(ValueError):
 def _decimal(value: Any, what: str) -> Decimal:
     if isinstance(value, bool) or value is None:
         raise SovError(f"{what} is missing.")
-    text = str(value)[:40].strip().replace(",", "").replace("$", "").replace(" ", "")
+    text = str(value)[:40].strip().replace("$", "")
+    if re.search(r"\d\s+[\d.,]", text):
+        raise SovError(f"{what} has a space inside the number. Write it like 1,200 or 30.5.")
+    text = text.replace(" ", "")
     if text.endswith("%"):
         text = text[:-1]
+    if "," in text and re.fullmatch(r"-?[\d.,]+", text):
+        if not THOUSANDS_RE.match(text):
+            raise SovError(f"{what} has a comma that isn't between thousands. Write it like 1,200 or 30.5.")
+        text = text.replace(",", "")
     if not text:
         raise SovError(f"{what} is missing.")
     # Plain decimals only: no exponents ("1e9999"), no infinities, nothing long.
@@ -842,7 +850,7 @@ def parse_rows(text: str) -> dict[str, Any]:
                 warnings.append(f"Row {n} skipped: no description.")
             continue
         if TOTAL_RE.match(description):
-            pct = re.search(r"(\d{1,3}(?:\.\d{1,2})?)\s*%", " ".join(row))
+            pct = re.search(r"(?<![\d.,])(\d{1,3}(?:\.\d{1,2})?)\s*%", " ".join(row))
             if pct and re.match(r"^(overhead|o\s*&\s*p|profit|markup)", description, re.I):
                 op_hint = pct.group(1)
                 warnings.append(f"Row {n} ({description}) read as overhead and profit of {op_hint}%; check it below.")

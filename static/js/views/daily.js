@@ -6,7 +6,7 @@
 // (domain/daily.py). The stored kind, the route and the ids keep the word "daily".
 import { esc, unesc, fmtDate } from "../format.js";
 import { defaultJobId, RECORD_KINDS } from "../jobs.js";
-import { fmtQty } from "../sov.js";
+import { fmtQty, sovNum } from "../sov.js";
 import { pathFor } from "../routes.js";
 import { localDay } from "../tasks.js";
 import { recordFiles, saidHtml } from "./job-record.js";
@@ -151,7 +151,7 @@ export function crewRows(v, users = []) {
   return out;
 }
 export function crewTotal(rows) {
-  const total = rows.reduce((sum, r) => sum + (Number(String(r.hours).replace(/,/g, "")) || 0), 0);
+  const total = rows.reduce((sum, r) => sum + (sovNum(r.hours) || 0), 0);
   return +total.toFixed(2);
 }
 function timeSheetHtml(s) {

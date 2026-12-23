@@ -1,5 +1,5 @@
 // The job page's schedule of values: the card, the editor, pasted rows, and line-by-line progress.
-import { esc, unesc, money, fmtDate } from "../format.js";
+import { esc, unesc, money, fmtDate, commaProblem } from "../format.js";
 import { mayTake } from "../jobs.js";
 import { sovMilli, lumpDone, sovCents, sovBp, sovExtend, sovMarkup, fmtQty, blankSovLine, sovLineProblem, sovFixedNote, sovPeriodHtml, sovLostLines, progressEstimate, progressEstimateHtml } from "../sov.js";
 import { readJson, setNetBanner } from "../net.js";
@@ -148,7 +148,7 @@ async function sovCorrectSave(jobId) {
   const v = formValues("sovcorrect");
   const qty = line.lump_sum ? lumpDone(v.qty) : (v.qty || "").trim();
   const milli = qty === null ? NaN : sovMilli(qty);
-  if (refuseForm("sovcorrect", { ...(isNaN(milli) || milli < 0 ? { qty: "Enter the correct total, zero or more." } : {}), ...((v.reason || "").trim() ? {} : { reason: "Enter why the total is wrong." }) })) return;
+  if (refuseForm("sovcorrect", { ...(isNaN(milli) || milli < 0 ? { qty: commaProblem(v.qty) || "Enter the correct total, zero or more." } : {}), ...((v.reason || "").trim() ? {} : { reason: "Enter why the total is wrong." }) })) return;
   const below = milli < (line.sent_qty_milli || 0);
   const said = `${unesc(line.description)}: ${unesc(lineQty(line, line.done_milli))} to ${unesc(lineQty(line, milli))}.`
     + (below ? ` ${unesc(lineQty(line, line.sent_qty_milli))} is already billed. Pay apps sent stay as they are, and nothing more is suggested on this line until the field total passes that.` : "");
@@ -238,6 +238,8 @@ async function sovReadPaste() {
 async function sovSave(jobId, updateContract) {
   const t = sovDraftTotals();
   if (t.noPrice && t.noPrice === t.bad) { toast(t.noPrice === 1 ? "One line needs a price. Enter its unit rate, then save." : `${t.noPrice} lines need a price. Enter their unit rates, then save.`); return; }
+  const comma = sovDraft.lines.findIndex(l => commaProblem(l.quantity) || commaProblem(l.rate));
+  if (comma >= 0) { toast(`Line ${comma + 1}: ${commaProblem(sovDraft.lines[comma].quantity) || commaProblem(sovDraft.lines[comma].rate)}`); return; }
   if (t.bad) { toast("Some lines need a description, a quantity above zero and a rate above zero."); return; }
   const j = state.jobs.find(x => x.id === jobId);
   if (updateContract && !(await askConfirm(`Change the contract amount from ${money(j.contract_cents)} to ${money(t.total)} to match the schedule?`, "Change the contract"))) return;

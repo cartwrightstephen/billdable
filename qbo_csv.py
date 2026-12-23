@@ -52,9 +52,12 @@ def _norm(s: str) -> str:
 
 
 def _cents(raw: str) -> int | None:
-    t = (raw or "").strip().replace("$", "").replace(",", "")
+    t = (raw or "").strip().replace("$", "")
     negative = t.startswith("(") and t.endswith(")") or t.startswith("-")
     t = t.strip("()-")
+    if "," in t and not re.fullmatch(r"\d{1,3}(,\d{3})+(\.\d{1,2})?", t):   # "1234,50" is not 123,450
+        return None
+    t = t.replace(",", "")
     if not re.fullmatch(r"\d+(\.\d{1,2})?", t):
         return None
     cents = int(round(float(t) * 100))

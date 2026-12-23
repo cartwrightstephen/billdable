@@ -54,13 +54,24 @@ export const money = (cents) => {
 // ---------- numbers people type ----------
 // "$12,500.50", "12500.5" and " 12,500 " are all the same amount. plainNumber drops what people
 // type around a number ($ , % and spaces); sovNum (sov.js) and the parsers below build on it.
-export const plainNumber = (v) => String(v ?? "").replace(/[$,\s%]/g, "");
+// A comma goes only when it stands between thousands (1,200 or 12,000.5): in "30,5" it stays, and so
+// does a space inside a number, so that nothing below reads 305 (sov.py's _decimal does the same).
+export const plainNumber = (v) => {
+  const t = String(v ?? "").replace(/[$%]/g, "").trim();
+  if (/\d\s+[\d.,]/.test(t)) return t;
+  const n = t.replace(/\s/g, "");
+  return n.includes(",") && !/^\(?-?\d{1,3}(,\d{3})+(\.\d*)?\)?$/.test(n) ? n : n.replace(/,/g, "");
+};
+
+// Why a typed number like "30,5" isn't read, for a box whose own message wouldn't say; "" when that isn't it.
+export const commaProblem = (v) => (/^[\d.,()-]*,[\d.,()-]*$/.test(plainNumber(v)) ? "Use a comma only between thousands, like 1,200 or 12,000.5." : "");
 
 // Dollars typed into a form, as whole cents, without floating-point drift:
 // {cents, error}. Blank and anything that isn't an amount come back with an error to show.
 export function centsFrom(text) {
   // A credit the way bookkeepers write it, "(1,250.00)", or with a typographic minus, reads as -1,250.
   let t = plainNumber(String(text ?? "").replace(/[\u2212\u2013]/g, "-"));
+  if (t.includes(",") && /^[\d.,()-]+$/.test(t)) return { cents: null, error: "Use a comma only between thousands, like 12,500.50." };
   const paren = /^\((.*)\)$/.exec(t);
   if (paren && !paren[1].startsWith("-")) t = "-" + paren[1];
   if (!t) return { cents: null, error: "Enter an amount in dollars, like 12,500.50." };

@@ -46,8 +46,6 @@ SAME_UNITS = (("ea", "each", "pc", "piece"), ("sf", "sqft", "sq ft"), ("lf", "ft
               ("yd", "yard"), ("gal", "gallon"), ("lb", "pound"))
 QTY_RE = re.compile(r"^(-?(?:\d[\d,]*(?:\.\d+)?|\.\d+))\s*(%|[A-Za-z]{1,6}\.?)?$")
 
-THOUSANDS_RE = re.compile(r"^-?\d{1,3}(?:,\d{3})+(?:\.\d+)?$")   # 1,250.5; never 30,5, which is thirty and a half
-
 
 def _key(cell: str) -> str:
     return re.sub(r"[^a-z#/&% ]", "", cell.lower()).strip()
@@ -241,7 +239,7 @@ def _amount(line: dict[str, Any], raw: str) -> tuple[int, str]:
     m = QTY_RE.match(raw.replace(" ", ""))
     if not m or re.search(r"\d\s+[\d.,]", raw):   # "3 100 LF" is 3 of 100 LF, not 3,100
         return 0, f"The quantity {raw[:30]!r} isn't a number."
-    if "," in m.group(1) and not THOUSANDS_RE.match(m.group(1)):
+    if "," in m.group(1) and not sov.THOUSANDS_RE.match(m.group(1)):
         return 0, f"The quantity {raw[:30]!r} has a comma where thousands don't have one. Write it like 30.5 or 1,250."
     written = (m.group(2) or "").rstrip(".")
     unit = str(line.get("unit", "")).strip()

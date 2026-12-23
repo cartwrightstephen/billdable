@@ -1,7 +1,7 @@
 // Client helpers that need no browser: node --test tests/js
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { centsFrom, percentFrom, dollarsText, plainNumber, esc, unesc, escDeep, money, words, emailStatusHtml, emailOutcome } from "../../static/js/format.js";
+import { centsFrom, commaProblem, percentFrom, dollarsText, plainNumber, esc, unesc, escDeep, money, words, emailStatusHtml, emailOutcome } from "../../static/js/format.js";
 import { sovNum } from "../../static/js/sov.js";
 import { setAccount } from "../../static/js/state.js";
 
@@ -23,6 +23,19 @@ test("centsFrom refuses what is not an amount", () => {
     assert.ok(r.error, `"${bad}" should be refused`);
     assert.equal(r.cents, null);
   }
+});
+
+test("a comma is read only between thousands, a space never inside a number", () => {
+  assert.deepEqual(["1,200", "12,000.5", "$1,234,567.89", "-1,200", "$ 12"].map(t => centsFrom(t).cents), [120000, 1200050, 123456789, -120000, 1200]);
+  for (const bad of ["30,5", "7,50", "1,2345", "12,34", "1234,567", "1,00,000", ",500", "1,", "(30,5)", "1.200,5"]) {
+    assert.deepEqual(centsFrom(bad), { cents: null, error: "Use a comma only between thousands, like 12,500.50." }, bad);
+    assert.ok(Number.isNaN(sovNum(bad)), bad);
+    assert.ok(percentFrom(bad).error, bad);
+  }
+  assert.ok(commaProblem("30,5"));
+  assert.deepEqual(["", "1,200", "abc", "a,b", "12"].map(commaProblem), ["", "", "", "", ""]);
+  for (const bad of ["30 5", "1 200"]) { assert.ok(centsFrom(bad).error, bad); assert.ok(Number.isNaN(sovNum(bad)), bad); }
+  assert.deepEqual(["1,200", "12,000.5", "5 %", "-3"].map(sovNum), [1200, 12000.5, 5, -3]);
 });
 
 test("dollarsText writes what centsFrom reads back", () => {
