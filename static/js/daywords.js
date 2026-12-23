@@ -327,7 +327,7 @@ export async function pickLine(n, lineId) {
 }
 
 // At Save: the words to keep with the record. With "stop", whether the save should wait: words
-// typed and never read into an empty form, or a figure still without its line.
+// typed and never read into an empty form, words changed since they were read, or a figure still without its line.
 export async function saidToSave(v, step = "") {
   const box = String(v.said || "").trim();
   const said = daily.words.said;
@@ -335,6 +335,13 @@ export async function saidToSave(v, step = "") {
     if (box && !said.length && !String(v.notes || "").trim()) {
       refuseForm("daily", { said: "Press Fill in the record to put these words in the form, or clear them." });
       return true;
+    }
+    // Words changed since they were read: the form doesn't have the change ("Ben 7", and it says 8).
+    const flat = (t) => String(t).split(/\s+/).join(" ").trim();
+    if (box && said.length && flat(box) !== flat(said[said.length - 1])) {
+      const answer = await askConfirm("Your words were changed after they were filled in, so the form doesn't have the change. Fill in again, or save the form as it is?", "Fill in again", false, "Save as the form is");
+      if (answer === true) await fillIn();   // then the person looks it over and saves
+      if (answer !== "alt") return true;
     }
     const left = daily.words.picks.length;
     return !!left && !(await askConfirm(`${count(left, "quantity has", "quantities have")} no line yet: ${daily.words.picks.map(p => `“${p.from}”`).join(", ")}. The words stay in the Diary. Save without ${left === 1 ? "it" : "them"}?`, "Save anyway"));

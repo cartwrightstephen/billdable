@@ -273,3 +273,37 @@ test("every figure off a photo says Check, though nothing on it was repaired", a
   assert.equal(forms.formMarks.daily.ts_hours_0.check, true);
 });
 
+// askConfirm's dialog, answered with the button whose words these are ("Cancel" too).
+function answering(label, run) {
+  const real = document.createElement, said = [];
+  document.createElement = (tag) => {
+    const el = real(tag), on = {};
+    el.addEventListener = (name, fn) => { on[name] = fn; };
+    el.showModal = () => {};
+    el.close = () => {};
+    el.remove = () => {};
+    if (tag === "p") setTimeout(() => said.push(el.textContent), 0);
+    if (tag === "button") setTimeout(() => { if (el.textContent === label) on.click(); }, 0);
+    return el;
+  };
+  return Promise.resolve(run()).then((answer) => ({ answer, said })).finally(() => { document.createElement = real; });
+}
+
+test("words changed since they were read: Save asks, and Fill in again fills in and waits", async () => {
+  forms.formDraft.daily = { said: "Ben 8 hrs" };
+  await words.fillIn();
+  forms.formDraft.daily.said = "Ben 7 hrs";
+  const v = { said: "Ben 7 hrs", notes: "x" };
+  calls = [];
+  let got = await answering("Save as the form is", () => words.saidToSave(v, "stop"));
+  assert.deepEqual([got.answer, calls.length, got.said.length], [false, 0, 1]);
+  got = await answering("Cancel", () => words.saidToSave(v, "stop"));
+  assert.deepEqual([got.answer, calls.length], [true, 0]);
+  got = await answering("Fill in again", () => words.saidToSave(v, "stop"));
+  assert.deepEqual([got.answer, calls.filter(c => c.includes("record-words")).length], [true, 1], "filled in, and not saved yet");
+  got = await answering("Cancel", () => words.saidToSave(v, "stop"));
+  assert.deepEqual([got.answer, got.said], [false, []], "the same words aren't asked about");
+  got = await answering("Cancel", () => words.saidToSave({ said: "Ben  7 hrs\n", notes: "x" }, "stop"));
+  assert.deepEqual(got.said, [], "nor a space more");
+});
+
