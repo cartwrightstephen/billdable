@@ -195,3 +195,73 @@ test("leaving the page while it is read: the words wait for the return", async (
   assert.equal(forms.formDraft.daily, undefined);
   assert.equal(daily.pages[0].state, "ready");
 });
+
+// ---------- while the words are being read (Dec 23) ----------
+
+const HELD = () => {   // the read of the words waits until let go
+  let go;
+  const wait = new Promise(r => { go = r; });
+  const plain = globalThis.fetch;
+  globalThis.fetch = async (path, init) => { if (path === "/api/record-words") await wait; return plain(path, init); };
+  return go;
+};
+const tick = () => new Promise(r => setTimeout(r, 5));
+
+test("words being read when the form is saved, left, or given to another record fill in nothing", async () => {
+  for (const change of [() => { daily.words = words.blankWords(); }, () => { st.setLocation("dashboard"); }, () => { daily.editing = { jobId: "j1", files: {}, recordIds: {} }; }]) {
+    st.setLocation("daily");
+    daily.editing = null;
+    daily.words = words.blankWords();
+    forms.formDraft.daily = { said: "Ben 8 hrs" };
+    const go = HELD();
+    const going = words.fillIn();
+    assert.equal(words.wordsFilling(), true);
+    change();
+    go();
+    await going;
+    assert.equal(forms.formDraft.daily.ts_hours_0, undefined);
+    assert.equal(words.wordsFilling(), false);
+  }
+});
+
+test("words being read when the job is changed aren't put on the other job, and what is typed meanwhile stays", async () => {
+  forms.formDraft.daily = { said: "Ben 8 hrs" };
+  let go = HELD();
+  let going = words.fillIn();
+  dom.byId["daily-job"].value = "j2";
+  go();
+  await going;
+  assert.equal(forms.formDraft.daily.ts_hours_0, undefined);
+  dom.byId["daily-job"].value = "j1";
+  go = HELD();
+  going = words.fillIn();
+  forms.formDraft.daily.said = "Ben 8 hrs and Jack";
+  go();
+  await going;
+  assert.deepEqual([forms.formDraft.daily.said, forms.formDraft.daily.ts_hours_0], ["Ben 8 hrs and Jack", "8"]);
+});
+
+test("a second page much like the first adds to it, and both pages' words are kept", async () => {
+  await page.readPage(photo());
+  looks = [{ ...READ, text: "Ben 8 hrs again" , fixes: [] }];
+  await page.readPage(photo({ name: "IMG_2.jpg" }));
+  assert.deepEqual(daily.words.said, ["Ben 8 hrs", "Ben 8 hrs again"]);
+  assert.equal(forms.formDraft.daily.ts_hours_0, "16");
+  assert.equal(forms.formMarks.daily.ts_hours_0.check, true);
+});
+
+test("the form left and emptied after a page was read: its words are a tap away again", async () => {
+  await page.readPage(photo());
+  forms.clearForm("daily");
+  page.pagesAgain();
+  assert.match(page.pagesHtml(), /The page is read\..*Fill in from this page/s);
+});
+
+test("a photo added while the save was going isn't forgotten with the ones it filed", async () => {
+  await page.readPage(photo());
+  upload = async () => reply(200, { day_page: { id: "file-00000000000000ff" } });
+  looks = [{ state: "unread", why: "" }];
+  await page.readPage(photo({ name: "late.jpg" }));
+  page.forgetPages(["file-0123456789abcdef"]);
+  assert.deepEqual(page.pagesToSave(), [{ file_id: "file-00000000000000ff", as: "diary" }]);
+});

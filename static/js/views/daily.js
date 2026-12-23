@@ -14,8 +14,8 @@ import { teamUsers } from "./jobs.js";
 import { readJson, setNetBanner } from "../net.js";
 import { draftValue, clearForm, markClass, markHtml, formMarks, field, moneyField, formValues, formErrors, formDraft, refuseForm } from "../forms.js";
 import { termText } from "../terms.js";
-import { blankWords, dayWordsHtml, fillIn, pickLine, saidToSave, wordsPicksHtml, answerJob } from "../daywords.js";
-import { askPageAgain, dropPages, fillPage, forgetPages, pagesToSave, pageSending, removePage, resumePages } from "../daypage.js";
+import { blankWords, dayWordsHtml, fillIn, pickLine, saidToSave, wordsFilling, wordsPicksHtml, answerJob } from "../daywords.js";
+import { askPageAgain, dropPages, fillPage, forgetPages, pagesAgain, pagesToSave, pageSending, removePage, resumePages } from "../daypage.js";
 import { state, onSessionEnd, currentView, teamData } from "../state.js";
 import { post, toast, render, emptyState, nav, setState } from "../app-core.js";
 import { focusAfterDraw, askConfirm } from "../dom.js";
@@ -69,7 +69,7 @@ export const RECORD_SECTIONS = [
 // id}, files: {"delivery_0": [names]}}; the same form, saved to that record.
 // pages: the photos of a diary page read into the form (daypage.js), filed by the save.
 export const daily = { checked: new Set(), rows: { co: 1, crew: 1 }, files: {}, uploaded: [], saved: null, open: new Set(), photosDone: new Set(), editing: null, words: blankWords(), pages: [] };
-function resetDaily(saved = false) {
+function resetDaily(saved = null) {
   forgetPages(saved);
   daily.checked = new Set();
   daily.open = new Set();
@@ -223,7 +223,7 @@ export function quantitiesNote(lines) {
 function sectionHtml(key, j) {
   if (key === "quantities") {
     // On Edit, a line this record put quantities on stays, even if it is done now.
-    const lines = ((j.sov_view && j.sov_view.lines) || []).filter(l => l.done_milli < l.qty_milli || String(draftValue("daily", `qty_${l.id}`, "")).trim());
+    const lines = ((j.sov_view && j.sov_view.lines) || []).filter(l => l.done_milli < l.qty_milli || String(draftValue("daily", `qty_${l.id}`, "")).trim() || (formMarks.daily || {})[`qty_${l.id}`]);
     // A lump sum asks its % done to date, the figure a foreman knows; the server records the step
     // up from the field total (domain.daily.clean_daily_details). Other lines take today's quantity.
     // A mixed schedule labels each row as it is sent (dailyBody): % done to date, or today's quantity.
@@ -298,7 +298,7 @@ export const views = {
     const openJobs = state.jobs.filter(j => !j.closed);
     // Left for another page and back (which clears forms): the edit is over.
     if (daily.editing && !formDraft.daily) resetDaily();
-    if (!formMarks.daily && !formDraft.daily) daily.words = blankWords();
+    if (!formMarks.daily && !formDraft.daily) { daily.words = blankWords(); pagesAgain(); }
     if (!daily.editing) resumePages();
     const ed = daily.editing && openJobs.some(x => x.id === daily.editing.jobId) ? daily.editing : null;
     const pick = ed ? ed.jobId : defaultJobId(openJobs, esc(lastDailyJob()));
@@ -752,6 +752,7 @@ async function saveRecord() {
     if (!job) { toast("Pick a job."); document.querySelector("#daily-job")?.focus(); return; }
     const v = { ...formValues("daily"), notes };
     const users = teamUsers();
+    if (!ed && wordsFilling()) { toast("Your words are still being read. Save again in a moment."); return; }
     if (!ed && await saidToSave(v, "stop")) return;
     if (!ed && pageSending()) { toast("The photo of the page is still being sent. Save again in a moment, or cancel it."); return; }
     const pages = ed ? [] : pagesToSave();
@@ -789,7 +790,7 @@ async function saveRecord() {
     }
     if (r && r.ok) {
       const gone = Number(r.data.pages_gone) || 0;
-      resetDaily(true); clearForm("daily");   // saved: the form is empty for the next one, on the same job
+      resetDaily(pages.map(p => p.file_id)); clearForm("daily");   // saved: the form is empty for the next one, on the same job
       const words = [savedWords(notes.trim(), entries), pages.length > gone ? `the photo of the page` : ""].filter(Boolean).join(", ");
       const name = j ? j.name : "";
       const last = (state.daily_records || []).filter(x => x.job_id === job).slice(-1)[0];

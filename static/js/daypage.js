@@ -52,13 +52,18 @@ export function resumePages() {
   }
 }
 
-// The record was saved with its photos, or the session ended: nothing more is asked about them.
-export function forgetPages(saved = false) {
-  daily.pages.forEach(p => p.stop && p.stop.abort());
-  daily.pages = [];
+// The record was saved with its photos (saved: their ids), or the session ended: nothing more is
+// asked about them. A photo added while the save was going isn't on that record: it stays.
+export function forgetPages(saved = null) {
+  const stay = saved ? daily.pages.filter(p => (p.id ? !saved.includes(p.id) : p.state === "sending")) : [];
+  daily.pages.forEach(p => p.stop && !stay.includes(p) && p.stop.abort());
+  daily.pages = stay;
   if (saved) keep();
   else resumedFor = "";
 }
+
+// The form was left and emptied: a page's words, read already, are a tap away again.
+export function pagesAgain() { daily.pages.forEach(p => { if (p.state === "done" && p.text) Object.assign(p, { state: "ready", why: "" }); }); }
 
 // The new record was left for another one: its photos go, here and on the server.
 export function dropPages() { [...daily.pages].forEach(p => takeOff(p)); }

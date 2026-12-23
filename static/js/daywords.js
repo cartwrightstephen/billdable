@@ -8,7 +8,7 @@ import { esc, unesc } from "./format.js";
 import { readJson, setNetBanner } from "./net.js";
 import { localDay } from "./tasks.js";
 import { formDraft, formMarks, formErrors, formValues, draftValue, refuseForm } from "./forms.js";
-import { state } from "./state.js";
+import { state, currentView } from "./state.js";
 import { render, toast } from "./app-core.js";
 import { askConfirm } from "./dom.js";
 import { teamUsers } from "./views/jobs.js";
@@ -19,8 +19,9 @@ export const SAID_MAX = 5000;   // server: record_words.MAX_WORDS_TEXT
 
 // said: the words filled in from so far. picks: figures that fit more than one schedule line.
 // ask: the words name another job. result: what the last fill did, in words. page: words read off a
-// photo, and fixes: the figures repaired or in doubt there (domain/page_words.py).
-export function blankWords() { return { said: [], picks: [], ask: null, result: "", page: "", fixes: [] }; }
+// photo, and fixes: the figures repaired or in doubt there (domain/page_words.py). fresh: a page's
+// words not filled in yet: they add to what is there, however much they are like the page before.
+export function blankWords() { return { said: [], picks: [], ask: null, result: "", page: "", fixes: [], fresh: false }; }
 
 const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
@@ -69,14 +70,20 @@ const LABELS = { date: "Date", notes: "Diary", weather: "Weather", weather_note:
 const JOINED = { notes: ". ", materials: "\n", punch: "\n", weather_note: "; ", photos_note_0: "; " };
 
 const tokens = (text) => String(text).toLowerCase().match(/[a-z0-9']+/g) || [];
+// The words every telling has, whoever and whatever it is about.
+const COMMON = new Set("a an the and or of to in on at for from with was were is are we i he she they it set installed hung ran put did worked hours hour hrs hr h today done one two three four five six seven eight nine ten".split(" "));
 // The same words said again, corrected or carried on, take the place of the earlier ones; other
-// words add to them.
+// words add to them. "Jack 8 hours, set 2 tubs" after "Ben 8 hours, set 2 toilets" is not the same:
+// who and what it is about has to be there again, not only the words around them.
 export function sameWords(before, now) {
-  const have = {};
-  for (const t of tokens(now)) have[t] = (have[t] || 0) + 1;
-  const old = tokens(before);
-  const kept = old.filter(t => have[t]-- > 0).length;
-  return old.length > 0 && kept / old.length >= 0.6;
+  const share = (old, from) => {
+    const have = {};
+    for (const t of from) have[t] = (have[t] || 0) + 1;
+    return old.length ? old.filter(t => have[t]-- > 0).length / old.length : 1;
+  };
+  const about = (list) => list.filter(t => !COMMON.has(t) && !/^[0-9]/.test(t));
+  const old = tokens(before), next = tokens(now);
+  return old.length > 0 && share(old, next) >= 0.6 && share(about(old), about(next)) >= 0.5;
 }
 
 // A box still holding what the words put there: it is theirs to change, not the person's.
@@ -136,6 +143,12 @@ export async function applyWords(draft, { again = false, users = [], lines = {},
     if (!answer) return null;
     replace = answer === true;
   }
+  const theirs = new Set(Object.keys(d).filter(name => mine(name)));
+  // A row the words made and the person then corrected isn't made a second time by the same words.
+  const corrected = (row, r) => again && row.kind !== "crew" && Array.from({ length: daily.rows[row.kind] || 1 }, (_, n) => n).some(n => {
+    const m = marks[`${row.shown({})}${n}`];
+    return m && m.from === r.from && row.bases.some(b => marks[`${b}${n}`] && !ours(d, marks, `${b}${n}`));
+  });
   if (again) takeBack(d, marks);
   let filled = 0, check = 0;
   const page = daily.words.fixes.length > 0;   // read off a photo with a figure in doubt
@@ -143,10 +156,12 @@ export async function applyWords(draft, { again = false, users = [], lines = {},
   for (const [name, b] of Object.entries(boxes)) {
     let { value } = b;
     if (typed(name) && !replace && clash.includes(name)) continue;
+    if (b.value && typed(name) === b.value && theirs.has(name)) continue;   // the person had the same: it stays theirs
     if (!again && !clash.includes(name) && ours(d, marks, name) && typed(name) && typed(name) !== value) {
       // Said after the first words: a list goes on, a day's quantity adds up.
       if (JOINED[name]) value = `${typed(name)}${JOINED[name]}${value}`;
       else if (name.startsWith("qty_") && !b.lump && value) { value = String(+(Number(typed(name)) + Number(value)).toFixed(3)); b.check = true; b.why = "Added to what was said before"; }
+      else if (value) { b.check = true; b.why = [`${typed(name)} was said before`, b.why].filter(Boolean).join("; "); }
     }
     if (!value && typed(name)) continue;
     d[name] = value;
@@ -158,9 +173,18 @@ export async function applyWords(draft, { again = false, users = [], lines = {},
   }
   for (const row of ROWS) {
     for (const r of draft[row.key] || []) {
+      if (corrected(row, r)) continue;
       const values = row.to(r, users);
+      let doubt = r.confidence !== "sure", why = r.why || "";
       let at = row.kind === "crew" ? crewAt(r) : -1;
       if (at >= 0 && crewClash.includes(r) && !replace) continue;
+      if (at >= 0 && r.hours && typed(`ts_hours_${at}`) === r.hours && theirs.has(`ts_hours_${at}`)) continue;
+      const before = at >= 0 && !crewClash.includes(r) ? Number(typed(`ts_hours_${at}`)) : 0;
+      if (before && r.hours) {   // Ben's hours again, in other words
+        values.ts_hours_ = String(+(before + Number(r.hours)).toFixed(2));
+        doubt = true;
+        why = "Added to the hours said before";
+      }
       if (at < 0) {
         at = 0;
         while (at < (daily.rows[row.kind] || 1) && (!rowEmpty(d, row.bases, at) || rowFiles(row.kind, at))) at++;
@@ -170,13 +194,15 @@ export async function applyWords(draft, { again = false, users = [], lines = {},
       const shown = row.shown(values);
       for (const base of row.bases) {
         const value = String(values[base] || "");
-        if (!value && base !== shown) { if (base === "ts_hours_") mark(`${base}${at}`, { value: "", quiet: true, check: true, why: "Enter the hours" }); continue; }
+        if (!value && base !== shown) { if (base === "ts_hours_" && !typed(`${base}${at}`)) mark(`${base}${at}`, { value: "", quiet: true, check: true, why: "Enter the hours" }); continue; }
         d[`${base}${at}`] = value;
-        mark(`${base}${at}`, base === shown ? { value, from: r.from, check: r.confidence !== "sure", why: r.why || "" }
-          : page && base === "ts_hours_" && r.confidence !== "sure" ? { value, quiet: true, check: true, why: r.why || "Check the hours" } : { value, quiet: true });
+        // A team member's doubt is about the hours; an outside worker's, about who it was.
+        const hours = base === "ts_hours_" && (page || r.member_id) || base === "co_hours_" && r.co_id;
+        mark(`${base}${at}`, base === shown ? { value, from: r.from, check: doubt, why }
+          : hours && doubt ? { value, quiet: true, check: true, why: why || "Check the hours" } : { value, quiet: true });
       }
       filled++;
-      if (r.confidence !== "sure") check++;
+      if (doubt) check++;
     }
   }
   const picks = (draft.quantities || []).filter(q => !q.line_id && (q.candidates || []).length);
@@ -187,6 +213,7 @@ export async function applyWords(draft, { again = false, users = [], lines = {},
 // ---------- the buttons ----------
 
 let filling = false;
+export const wordsFilling = () => filling;
 
 async function readWords(text, jobId) {
   let res;
@@ -212,10 +239,16 @@ export async function fillIn(settled = false) {
   const text = String(draftValue("daily", "said")).trim();
   if (!text) { refuseForm("daily", { said: "Say or type what happened today first." }); return; }
   const jobId = unesc(document.querySelector("#daily-job")?.value || "");
+  const words = daily.words;
   filling = true;
   try {
     const draft = await readWords(text, jobId);
-    if (!draft) return;
+    // Saved, left, or on to changing another record while they were read: this form is gone.
+    if (!draft || daily.words !== words || daily.editing || currentView !== "daily") return;
+    if (unesc(document.querySelector("#daily-job")?.value || "") !== jobId) {
+      toast("The job was changed while your words were being read. Press Fill in the record again.");
+      return;
+    }
     const named = (draft.jobs || []).filter(n => state.jobs.some(j => unesc(j.id) === n.job_id && !j.closed));
     if (!settled && named.length && !named.some(n => n.job_id === jobId)) {
       daily.words.ask = { named, jobId };
@@ -228,14 +261,16 @@ export async function fillIn(settled = false) {
     const j = state.jobs.find(x => unesc(x.id) === jobId);
     const lines = Object.fromEntries((((j && j.sov_view) || {}).lines || []).map(l => [unesc(l.id), unesc(l.description)]));
     const before = daily.words.said[daily.words.said.length - 1];
-    const again = before !== undefined && sameWords(before, text);
+    const again = !words.fresh && before !== undefined && sameWords(before, text);
     const page = !!daily.words.page && sameWords(daily.words.page, text);
-    Object.assign((formDraft.daily ||= {}), { said: text });
+    formDraft.daily ||= {};
+    if (!String(draftValue("daily", "said")).trim()) formDraft.daily.said = text;   // what was typed meanwhile stays
     const done = await applyWords(draft, { again, users: teamUsers(), lines, ask: (labels) =>
       askConfirm(`You already filled in ${labels.join(", ")}. Replace with what ${page ? "the page says" : "you said"}?`, "Replace", false, "Keep what I typed") });
     if (!done) return;
     if (again) daily.words.said.pop();
     daily.words.said.push(text);
+    daily.words.fresh = false;
     daily.words.ask = null;
     daily.words.result = `Filled in ${count(done.filled, "thing")} from ${page ? "the page" : "your words"}.${done.check ? ` ${count(done.check, "is", "are")} marked Check.` : ""} ${page ? "Check it against your page" : "Look it over"}, then press Save job record.`;
     render();
@@ -252,6 +287,7 @@ export async function fillFromText(text, fixes = []) {
 export function putWords(text, fixes = []) {
   (formDraft.daily ||= {}).said = String(text || "").slice(0, SAID_MAX);
   daily.words.page = formDraft.daily.said;
+  daily.words.fresh = true;
   daily.words.fixes = [...fixes, ...daily.words.fixes].slice(0, 40);
   daily.words.result = "";
   render();
