@@ -18,6 +18,7 @@ Restore on a laptop: download the .age file, then
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import http.client
@@ -75,6 +76,16 @@ def _sha256_file(path: Path) -> str:
         for block in iter(lambda: f.read(CHUNK), b""):
             h.update(block)
     return h.hexdigest()
+
+
+def _md5_file(path: Path) -> str:
+    """Base64 MD5, for Content-MD5: S3 refuses a PUT without one to a bucket whose Object Lock keeps
+    every upload for some days, and storage that doesn't need it checks the upload against it."""
+    h = hashlib.md5()   # an integrity check the S3 API names, not a security measure: SHA-256 is signed too
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(CHUNK), b""):
+            h.update(block)
+    return base64.b64encode(h.digest()).decode()
 
 
 def _hmac(key: bytes, msg: str) -> bytes:
@@ -140,6 +151,7 @@ def put(path: Path, object_key: str, now: datetime | None = None) -> None:
         "x-amz-content-sha256": payload_hash,
         "content-length": str(size),
         "content-type": "application/octet-stream",
+        "content-md5": _md5_file(path),
     }
     headers["authorization"] = sign("PUT", url.netloc, request_path, {k: v for k, v in headers.items()},
                                     payload_hash, s["key_id"], s["secret"], s["region"], now)

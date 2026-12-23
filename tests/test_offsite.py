@@ -1,5 +1,6 @@
 """Off-site backup upload (P0-2): SigV4 signing, encryption required, upload to a local fake S3."""
 
+import base64
 import os
 import stat
 import sys
@@ -50,11 +51,13 @@ class FakeS3(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
-        headers = {k: self.headers[k] for k in ("host", "x-amz-date", "x-amz-content-sha256", "content-length", "content-type")}
+        headers = {k: self.headers[k] for k in ("host", "x-amz-date", "x-amz-content-sha256", "content-length", "content-type", "content-md5")}
         now = datetime.strptime(headers["x-amz-date"], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
         expected = offsite.sign("PUT", headers["host"], self.path, headers, headers["x-amz-content-sha256"],
                                 "KEYID", "SECRET", "us-west-004", now)
         ok = expected == self.headers["Authorization"] and offsite.hashlib.sha256(body).hexdigest() == headers["x-amz-content-sha256"]
+        # What a bucket with Object Lock asks of every upload.
+        ok = ok and base64.b64encode(offsite.hashlib.md5(body).digest()).decode() == headers["content-md5"]
         FakeS3.received.append((self.path, body, ok))
         self.send_response(200 if ok else 403)
         self.send_header("Content-Length", "0")
