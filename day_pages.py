@@ -165,14 +165,20 @@ def run(site: Any, now: datetime | None = None) -> list[str]:
     """From the hourly loop (monthly.run_once): the pages nobody saved go, in every company."""
     from domain import utcnow
     at = now.isoformat(timespec="seconds") if now else utcnow()
-    lines, deleted = [], site.deleted()
+    lines, failed, deleted = [], [], site.deleted()
     for company_id in site.company_ids():
         if company_id in deleted:
             continue
-        state = site.read(company_id)
-        if not state or not any(_stale(e, at) for e in _waiting(state)):
+        try:
+            state = site.read(company_id)
+            if not state or not any(_stale(e, at) for e in _waiting(state)):
+                continue
+            dropped = site.mutate(company_id, lambda st: sweep(st, at))
+        except Exception as exc:   # one company that can't be read or saved doesn't keep the others' photos
+            failed.append(f"{company_id} ({exc.__class__.__name__})")
             continue
-        dropped = site.mutate(company_id, lambda st: sweep(st, at))
         discard(company_id, dropped)
         lines.append(f"{company_id}: {len(dropped)} photos of a page left without a job record, deleted")
+    if failed:
+        raise RuntimeError("photos left without a job record not cleared for " + ", ".join(failed[:5]))
     return lines

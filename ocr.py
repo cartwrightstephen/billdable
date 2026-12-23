@@ -59,6 +59,7 @@ MAX_TEXT = contract_import.MAX_TEXT   # characters kept of a file's text, as a c
 PAGE_BYTES = 1024 * 1024              # the most read from the reader for one page; more and it is stopped
 NOTE_BYTES = 4096                     # the most read of what pdftoppm says
 MAX_ATTEMPTS = 3                      # a file the server stopped on this many times is left unread
+PHOTOS_IN_A_ROW = 5                   # photos someone waits for, before a file nobody does gets its turn
 KEEP_DONE = 200                       # finished entries kept in a company's queue file
 POLL_SECONDS = 30                     # how often the worker looks at the disk for files queued by the command
 SHRINK_UP_TO = 8                      # a JPEG up to this many times OCR_MAX_PIXELS is shrunk; a bigger one is unread
@@ -77,6 +78,8 @@ _ONE = threading.Lock()           # one file is read at a time, whoever asks
 _WAKE = threading.Event()
 _STOP = threading.Event()
 _PENDING: set[str] = set()        # companies with a file waiting
+_SERVED: dict[tuple[str, bool], int] = {}   # when each company last had a turn, in each line (_take)
+_ROW = [0]                        # photos someone waits for, read one after another
 _THREAD: threading.Thread | None = None
 
 
@@ -233,23 +236,22 @@ def _locked(company_id: str, start: bool = False) -> Iterator[Path]:
 
 def _valid(job: Any) -> bool:
     return (isinstance(job, dict) and isinstance(job.get("file_id"), str) and bool(_FILE.fullmatch(job["file_id"]))
-            and job.get("ext") in READS and job.get("state") in STATES)
+            and job.get("ext") in READS and job.get("state") in STATES and isinstance(job.get("attempts") or 0, int))
 
 
 def _load(path: Path) -> list[dict[str, Any]]:
     """The queue's entries. A file that can't be understood is copied aside (storage.set_aside), an
     alert goes out and an empty queue takes its place: the copy, the uploads and every text already
-    read stay, and `backfill` queues again what was waiting."""
+    read stay, and `backfill` queues again what was waiting. One that can't be opened just now (too
+    many open files, a disk error) raises OSError: read as empty, it would be written over."""
     try:
-        raw = path.read_text(encoding="utf-8")
-    except OSError:
-        return []
-    try:
-        jobs = json.loads(raw)["jobs"]
+        jobs = json.loads(path.read_text(encoding="utf-8"))["jobs"]
         if not isinstance(jobs, list) or not all(_valid(j) for j in jobs):
             raise ValueError("not a queue")
         return jobs
-    except (ValueError, KeyError, TypeError):
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except (ValueError, KeyError, TypeError, RecursionError):
         kept = storage.set_aside(path)
         company_id = path.parent.name
         _log("error", msg="OCR queue unreadable; set aside and started again", company=company_id, kept=kept.name if kept else "")
@@ -310,21 +312,39 @@ def enqueue(company_id: str, meta: dict[str, Any], first: bool = False) -> bool:
 
 
 def _turn(job: dict[str, Any]) -> tuple[bool, str]:
-    """What the waiting files are read in the order of: those someone is waiting for, then the oldest."""
+    """The order of one company's waiting files: those someone is waiting for, then the oldest."""
     return not job.get("first"), str(job.get("queued_at") or "")
+
+
+def _ahead(company_id: str, jobs: list[dict[str, Any]], job: dict[str, Any]) -> int:
+    """About how many files are read before this waiting one: its company's own before it, as many of
+    each other company that waits in the same line (companies take turns, _take), and one being read."""
+    mine = [j for j in jobs if j["state"] == "waiting" and bool(j.get("first")) == bool(job.get("first"))]
+    own = sum(1 for j in mine if _turn(j) < _turn(job))
+    ahead = own + sum(1 for j in jobs if j["state"] == "reading")
+    for other in _pending():
+        if other == company_id:
+            continue
+        try:
+            theirs = queue(other)
+        except OSError:
+            continue
+        line = [_turn(j) for j in theirs if j["state"] == "waiting" and bool(j.get("first")) == bool(job.get("first"))]
+        ahead += sum(1 for j in theirs if j["state"] == "reading") + min(len(line), own + (1 if line and min(line) < min(map(_turn, mine)) else 0))
+    return ahead
 
 
 def look(company_id: str, file_id: str) -> dict[str, Any] | None:
     """How far one file is: {state, reason, text, ahead}, ahead being the files, of every company, to
     be read before one that waits; None for a file that was never queued. The caller decides who may
     ask (day_pages.py)."""
-    job = next((j for j in queue(company_id) if j["file_id"] == file_id), None)
+    try:
+        jobs = queue(company_id)
+    except OSError:   # can't be opened just now: asked again in a moment
+        return {"state": "waiting", "reason": "", "text": "", "ahead": 0}
+    job = next((j for j in jobs if j["file_id"] == file_id), None)
     if job and job["state"] in ("waiting", "reading"):
-        ahead = 0
-        if job["state"] == "waiting":
-            for other in _pending():
-                ahead += sum(1 for j in queue(other) if j["file_id"] != file_id and (j["state"] == "reading" or (j["state"] == "waiting" and _turn(j) < _turn(job))))
-        return {"state": job["state"], "reason": "", "text": "", "ahead": ahead}
+        return {"state": job["state"], "reason": "", "text": "", "ahead": _ahead(company_id, jobs, job) if job["state"] == "waiting" else 0}
     try:
         doc = json.loads(_sidecar(company_id, file_id).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -400,7 +420,11 @@ def _rescan() -> None:
         if not _COMPANY.fullmatch(company_id):
             continue
         with _locked(company_id) as queue_path:
-            jobs = _load(queue_path)
+            try:
+                jobs = _load(queue_path)
+            except OSError:   # looked at again next time; the other companies' files go on
+                _log("error", msg="OCR queue couldn't be opened", company=company_id)
+                continue
             stopped = [j for j in jobs if j["state"] == "reading" and (company_id, j["file_id"]) != _NOW]
             for job in stopped:
                 job["state"] = "waiting"
@@ -411,26 +435,36 @@ def _rescan() -> None:
 
 
 def _take() -> dict[str, Any] | None:
-    """The file whose turn it is (_turn), marked as being read. One the server already stopped on
+    """The file whose turn it is, marked as being read. Those someone is waiting for go first, though
+    after PHOTOS_IN_A_ROW of them one of the others is read; in each line the companies take turns, so
+    one with a hundred files, or many photos, doesn't hold up the next. One the server already stopped on
     MAX_ATTEMPTS times is left unread instead, so a file that brings the server down can't do it for ever."""
     global _NOW
     while True:
-        best: tuple[tuple[bool, str], str] | None = None
+        lines: dict[bool, list[tuple[int, str, str]]] = {True: [], False: []}   # photos, others: (last served, oldest, company)
         for company_id in _pending():
             with _locked(company_id) as path:
-                waiting = [j for j in _load(path) if j["state"] == "waiting"]
+                try:
+                    waiting = [j for j in _load(path) if j["state"] == "waiting"]
+                except OSError:
+                    waiting = []
                 if not waiting:
-                    _PENDING.discard(company_id)
+                    _PENDING.discard(company_id)   # _rescan finds one that couldn't be opened again
                     continue
-            oldest = min(_turn(j) for j in waiting)
-            if best is None or oldest < best[0]:
-                best = (oldest, company_id)
-        if best is None:
+            for first, line in lines.items():
+                if queued := [str(j.get("queued_at") or "") for j in waiting if bool(j.get("first")) == first]:
+                    line.append((_SERVED.get((company_id, first), 0), min(queued), company_id))
+        if not lines[True] and not lines[False]:
             return None
-        company_id = best[1]
+        first = bool(lines[True]) and (not lines[False] or _ROW[0] < PHOTOS_IN_A_ROW)
+        company_id = min(lines[first])[2]
         with _locked(company_id) as path:
-            jobs = _load(path)
-            job = min((j for j in jobs if j["state"] == "waiting"), key=_turn, default=None)
+            try:
+                jobs = _load(path)
+            except OSError:
+                _PENDING.discard(company_id)
+                continue
+            job = min((j for j in jobs if j["state"] == "waiting" and bool(j.get("first")) == first), key=_turn, default=None)
             if job is None:
                 continue
             job["attempts"] = int(job.get("attempts") or 0) + 1
@@ -443,7 +477,9 @@ def _take() -> dict[str, Any] | None:
                 _PENDING.discard(company_id)
                 continue
             _NOW = (company_id, job["file_id"])   # set under the queue's lock: _rescan leaves it alone
-            return dict(job)
+            _SERVED[(company_id, first)] = max(_SERVED.values(), default=0) + 1
+            _ROW[0] = _ROW[0] + 1 if first and lines[False] else 0   # counted only while another waits
+            return {**job, "company_id": company_id}   # the queue it is in says whose it is
 
 
 def _finish(company_id: str, file_id: str, result: dict[str, Any], seconds: float) -> None:
@@ -876,7 +912,7 @@ def _read(job: dict[str, Any], stop: threading.Event | None = None) -> None:
 
 
 def run_waiting(stop: threading.Event | None = None) -> int:
-    """Read every file that is waiting, the one that waited longest first, one at a time, in the
+    """Read every file that is waiting, in turn (_take), one at a time, in the
     calling thread; returns how many. The worker's loop (with its stop signal), and what the tests call."""
     done = 0
     while status() == "ready" and not (stop is not None and stop.is_set()):
@@ -936,10 +972,10 @@ def main(argv: list[str]) -> int:
 
     if argv[1:2] == ["status"]:
         print(f"OCR: {status()}")
-        _rescan()
-        for company_id in sorted(_PENDING):
-            jobs = queue(company_id)
-            print(f"{company_id}: {sum(1 for j in jobs if j['state'] in ('waiting', 'reading'))} waiting")
+        # Only looks: _rescan puts a file marked as being read back in the queue, and the server may be reading it.
+        for path in sorted(importer.UPLOADS.glob(f"*/{QUEUE_NAME}")):
+            if waiting := sum(1 for j in queue(path.parent.name) if j["state"] in ("waiting", "reading")) if _COMPANY.fullmatch(path.parent.name) else 0:
+                print(f"{path.parent.name}: {waiting} waiting")
         return 0
     if argv[1:2] == ["backfill"] and argv[2:3] == ["--company"] and len(argv) == 4:
         company_id = argv[3]
