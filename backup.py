@@ -156,7 +156,10 @@ def make_backup(locks: dict[str, Any] | None = None, uploads: bool | None = None
             if with_uploads and folder_of_uploads.exists():
                 for path in sorted(folder_of_uploads.rglob("*")):
                     if path.is_file() and not path.name.startswith(".") and path.name.partition(".bad-")[0] not in LEFT_OUT_OF_UPLOADS:
-                        tar.add(path, arcname=str(path.relative_to(data_dir)), recursive=False)
+                        try:
+                            tar.add(path, arcname=str(path.relative_to(data_dir)), recursive=False)
+                        except FileNotFoundError:
+                            pass   # taken off meanwhile (a photo of a page, a file import cancelled): nothing was written for it
             elif not with_uploads:
                 # Says so inside the archive, so the drill doesn't look for them (offsite_copy has them).
                 note = b"Uploads are left out of this backup (BACKUP_UPLOADS=0); the off-site copy holds them.\n"
