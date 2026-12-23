@@ -171,6 +171,10 @@ def _envelope_for(state: dict, ctx, body: dict) -> dict[str, Any]:
         waiver_kind = S._text(body, "waiver_kind")
         if waiver_kind and waiver_kind not in domain.WAIVER_KINDS:
             raise domain.GateError("Pick the waiver type: conditional or unconditional, progress or final.")
+        # The form signed and the type it is filed as go together: a final form is never filed as
+        # a progress waiver, or a progress form as a final one, whatever the request says.
+        if waiver_kind and waiver_kind.endswith("_final") != (which == "final"):
+            raise domain.GateError("That waiver type doesn't match the form. Open the form from the job again, then sign it.")
         for_id = S._text(body, "for_id")
         out["pdf"], out["name"] = docusign.waiver_pdf(state, job_id, for_id, which)
         words = domain.WAIVER_KINDS.get(waiver_kind) or ("Final lien waiver" if which == "final" else "Lien waiver")

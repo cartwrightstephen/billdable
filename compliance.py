@@ -579,5 +579,12 @@ def reminder_items(state: dict[str, Any], today: date, jobs: dict[str, dict[str,
                 continue
             step = min((n for n in days if row["days_left"] <= n), default=days[-1])
             due = liens._day(row["file_by"])
+            if due < today:
+                # The counted day fell on a weekend or holiday and the safe day before it has gone:
+                # the statute's last day is still ahead, so that is the date to say, once more (its own key).
+                last = liens._day(row["last_day"])
+                item(f"lien:{job['id']}:{row['key']}:last", f"{row['label']}: the last day to file is {last:%b} {last.day} ({row['cite']}). "
+                     "Not legal advice; confirm with your attorney.", job)
+                continue
             item(f"lien:{job['id']}:{row['key']}:{step}", f"{row['label']}: file by {due:%b} {due.day} ({row['cite']}). Not legal advice; confirm with your attorney.", job)
     return out
