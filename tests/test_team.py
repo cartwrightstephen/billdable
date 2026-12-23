@@ -71,6 +71,12 @@ class ProfileRulesTests(unittest.TestCase):
 
 
 class TeamHttpTests(ServerCase):
+    def setUp(self):
+        super().setUp()
+        # Other test files take these tests in too, so one wrong password here is counted once per copy.
+        auth._FAILURES.clear()
+        auth._IP_FAILURES.clear()
+
     def join(self, owner, addr, profile="member"):
         res, out = self.request("POST", "/api/team/invite", {"email": addr, "profile_id": profile}, cookie=owner)
         self.assertEqual(res.status, 200, out)
