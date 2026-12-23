@@ -67,8 +67,9 @@ export const RECORD_SECTIONS = [
 // open: the document sections whose chip was tapped; photosDone: photo rows the person said Done to.
 // editing: Edit on a saved job record (Nov 26) — {jobId, dailyId, day, recordIds: {"delivery_0": record
 // id}, files: {"delivery_0": [names]}}; the same form, saved to that record.
+// on: the job the form was last drawn for.
 // pages: the photos of a diary page read into the form (daypage.js), filed by the save.
-export const daily = { checked: new Set(), rows: { co: 1, crew: 1 }, files: {}, uploaded: [], saved: null, open: new Set(), photosDone: new Set(), editing: null, words: blankWords(), pages: [] };
+export const daily = { checked: new Set(), rows: { co: 1, crew: 1 }, files: {}, uploaded: [], saved: null, open: new Set(), photosDone: new Set(), editing: null, words: blankWords(), pages: [], on: "" };
 function resetDaily(saved = null) {
   forgetPages(saved);
   daily.checked = new Set();
@@ -80,6 +81,7 @@ function resetDaily(saved = null) {
   daily.saved = null;
   daily.editing = null;
   daily.words = blankWords();
+  daily.on = "";
 }
 onSessionEnd(() => resetDaily());
 
@@ -301,7 +303,12 @@ export const views = {
     if (!formMarks.daily && !formDraft.daily) { daily.words = blankWords(); pagesAgain(); }
     if (!daily.editing) resumePages();
     const ed = daily.editing && openJobs.some(x => x.id === daily.editing.jobId) ? daily.editing : null;
-    const pick = ed ? ed.jobId : defaultJobId(openJobs, esc(lastDailyJob()));
+    // With something on the form, a job finished meanwhile leaves the job to be picked: what was
+    // typed for it never moves to the only other open job by itself.
+    const last = esc(lastDailyJob());
+    const gone = !ed && !!formDraft.daily && !!last && daily.on === last && !openJobs.some(x => x.id === last);
+    const pick = ed ? ed.jobId : gone ? "" : defaultJobId(openJobs, last);
+    if (!gone) daily.on = pick;
     const j = openJobs.find(x => x.id === pick);
     const hasSov = !!(j && j.sov_view && j.sov_view.present);
     const records = state.daily_records || [];
@@ -673,7 +680,7 @@ export const actions = {
     const j = state.jobs.find(x => x.id === id);
     const dr = (state.daily_records || []).find(x => x.id === el.dataset.item);
     if (!j || !dr) { toast("That job record isn't here any more. Reload the page."); return; }
-    if (!(await mayDropPages())) return;
+    if (daily.pages.length && !(await mayDropPages())) return;
     dropPages();
     resetDaily();
     const p = editPrefill(j, dr);
@@ -688,7 +695,7 @@ export const actions = {
     const j = state.jobs.find(x => x.id === id);
     const r = j && (j.records || []).find(x => x.id === el.dataset.item);
     if (!j || !r) { toast("That record isn't here any more. Reload the page."); return; }
-    if (!(await mayDropPages())) return;
+    if (daily.pages.length && !(await mayDropPages())) return;
     dropPages();
     resetDaily();
     const p = recordPrefill(j, r);

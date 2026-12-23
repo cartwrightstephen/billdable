@@ -66,7 +66,7 @@ export default async function ({ browser, BASE, step, signedInPage, errors }) {
       const port = await new Promise((done, fail) => { const s = createServer(); s.on("error", fail); s.listen(0, "127.0.0.1", () => { const { port: free } = s.address(); s.close(() => done(free)); }); });
       const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("OCR_") && !k.startsWith("DURACASH_")));
       server = spawn("python3", ["server.py"], { cwd: ROOT, stdio: "ignore", env: { ...env, DURACASH_DATA_DIR: join(folder, "data"), BACKUP_HOURS: "0", HOST: "127.0.0.1", PORT: String(port),
-        OCR_ENABLED: "1", OCR_PAGE_SECONDS: "3", OCR_TESSERACT: join(bin, "tesseract"), OCR_PDFTOPPM: join(bin, "pdftoppm") } });
+        DURACASH_DEMO: "readonly", OCR_ENABLED: "1", OCR_PAGE_SECONDS: "3", OCR_TESSERACT: join(bin, "tesseract"), OCR_PDFTOPPM: join(bin, "pdftoppm") } });
       const at = `http://127.0.0.1:${port}`;
       for (let n = 0; n < 100 && !url; n++) {
         await new Promise(r => setTimeout(r, 200));
@@ -177,6 +177,73 @@ export default async function ({ browser, BASE, step, signedInPage, errors }) {
       assert.deepEqual(filed, [[], [1, 1]], "both on the job saved, once each");
       assert.equal(await p.locator(".day-page").count(), 0);
       await p.context().close();
+    });
+
+    await step("New job record with a photo waiting: Edit on another record asks first, and a job finished meanwhile isn't swapped for the other one", async () => {
+      set("text", PAGE);
+      const { p, id } = await company({ width: 1024, height: 900 });
+      const call = (path, body) => p.evaluate(async ([a, b]) => { const r = await fetch(a, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) }); return { status: r.status, data: await r.json() }; }, [path, body]);
+      const waiting = async (fid) => p.evaluate(async (f) => (await fetch(`/api/day-pages/${f}`)).status, fid);
+      const other = (await call("/api/jobs", { name: "Birch porch", address: "4 Birch St", customer: "Birch Owner", client_type: "owner", approver: "Lou Vance", phone: "(404) 555-0100", ap_email: "lou@example.com", contract_cents: 500000 })).data.jobs.find((j) => j.name === "Birch porch").id;
+      assert.equal((await call(`/api/jobs/${id}/daily-record`, { notes: "Framed" })).status, 200);
+      await open(p, id);
+      const sent = p.waitForResponse((r) => r.url().includes("day_page=1"));
+      await p.setInputFiles("#day-page-file", photo("Keep.png"));
+      const fid = (await (await sent).json()).day_page.id;
+      await p.locator(".words-result", { hasText: "from the page" }).waitFor();
+      const go = (path) => p.evaluate((to) => { history.pushState(null, "", to); dispatchEvent(new PopStateEvent("popstate")); }, path);
+      await go(`/jobs/${id}`);
+      const dialog = p.locator("dialog.confirm-dialog");
+      await p.waitForLoadState("networkidle");
+      await p.locator("details.job-records").waitFor();
+      await p.evaluate(() => document.querySelectorAll("details.job-records, details.record-group").forEach((d) => { d.open = true; }));
+      await p.locator('[data-action="daily-edit"]').first().click();
+      await dialog.getByText("isn't saved yet").waitFor();
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      assert.equal(await waiting(fid), 200, "still there");
+      // The job is finished from another tab while its record is being written.
+      await go("/jobs/daily");
+      await p.getByRole("button", { name: "Fill in from this page" }).click();
+      await p.locator(".words-result", { hasText: "from the page" }).waitFor();
+      const co = await p.evaluate(async () => (await (await fetch("/api/auth/me")).json()).user.company_id);
+      execFileSync("python3", ["-c", "import sys, server\nwith server.company_lock(sys.argv[1]):\n    st = server.load_company(sys.argv[1])\n    next(j for j in st['jobs'] if j['id'] == sys.argv[2])['closed'] = True\n    server.save_company(sys.argv[1], st)", co, id],
+        { cwd: ROOT, env: { ...process.env, DURACASH_DATA_DIR: join(folder, "data") } });
+      await p.getByRole("button", { name: "Save job record" }).click();
+      await p.getByText("Closed jobs are read-only").first().waitFor();
+      assert.equal(await waiting(fid), 200, "refused, the photo waits");
+      const all = await p.evaluate(async () => (await (await fetch("/api/state")).json()).daily_records);
+      assert.deepEqual(all.map((r) => r.notes), ["Framed"]);
+      // Whatever the page draws next, what was typed isn't moved to the only other open job.
+      await p.evaluate(async () => { const m = await import("/js/app-core.js"); if (m.load) await m.load(); m.render(); });
+      assert.equal(await p.inputValue("#daily-job"), "", `not ${other}`);
+      assert.equal(await p.inputValue("#daily-ts-hours-0"), "8", "and it is still there");
+      await p.context().close();
+    });
+
+    await step("Tell us about the day in the read-only demo and a read-only company: it fills in, and nothing can be saved", async () => {
+      const { p, id } = await company({ width: 1024, height: 900 });
+      const co = await p.evaluate(async () => (await (await fetch("/api/auth/me")).json()).user.company_id);
+      execFileSync("python3", ["admin.py", "read-only", co, "payment", "is", "past", "due"], { cwd: ROOT, env: { ...process.env, DURACASH_DATA_DIR: join(folder, "data") } });
+      const demo = await (await browser.newContext({ viewport: { width: 1024, height: 900 } })).newPage();
+      demo.on("pageerror", (e) => errors.push(e.message));
+      await demo.goto(url + "/");
+      assert.equal(await demo.evaluate(async () => (await fetch("/api/auth/demo", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status), 200);
+      const first = await demo.evaluate(async () => (await (await fetch("/api/state")).json()).jobs.find((j) => !j.closed).id);
+      for (const [page, job, photos] of [[p, id, 1], [demo, first, 0]]) {
+        await open(page, job);
+        assert.equal(await page.locator("#day-page-camera").count(), photos);
+        const count = () => page.evaluate(async () => (await (await fetch("/api/state")).json()).daily_records?.length || 0);
+        const before = await count();
+        await page.fill("#daily-said", "Rained till ten. The owner asked us to move the vanity.");
+        await page.click('[data-action="daily-words-fill"]');
+        await page.locator(".words-result", { hasText: "Filled in" }).waitFor();
+        await page.getByRole("button", { name: "Save job record" }).click();
+        await page.locator("#toast", { hasText: "read-only" }).waitFor();
+        assert.equal(await page.inputValue("#daily-weather"), "Rain", "what was filled in is still there");
+        assert.equal(await count(), before);
+      }
+      await p.context().close();
+      await demo.context().close();
     });
   } finally {
     if (server) {

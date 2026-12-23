@@ -236,6 +236,40 @@ class SavedOrLeft(DayPage):
         records = [r for j in self.state()["jobs"] for r in j["records"] if file_id in (r.get("file_ids") or [])]
         self.assertEqual((len(records), self.state().get("day_pages")), (1, []))
 
+    def test_a_company_made_read_only_with_a_page_waiting_saves_nothing_and_loses_nothing(self):
+        file_id = self.sent()
+        ocr.run_waiting()
+        with server.company_lock(self.company):
+            state = server.load_company(self.company)
+            state["company"]["read_only"] = "payment is past due"
+            server.save_company(self.company, state)
+        self.assertTrue(server.read_only_reason(self.company), "held")
+        self.assertEqual(self.look(file_id)[1]["state"], "read")
+        status, got = self.post("/api/record-words", {"text": "Ann 8 hrs", "job_id": self.job_id, "page": True})
+        self.assertEqual((status, got["draft"]["crew"][0]["confidence"]), (200, "check"), "trying it changes nothing")
+        self.assertEqual(self.save(pages=[{"file_id": file_id, "as": "diary"}])[0], 403)
+        self.assertEqual(self.send()[0].status, 403)
+        state = self.state()
+        self.assertEqual((state.get("daily_records") or [], [e["file"]["id"] for e in state["day_pages"]], [n for n in self.on_disk() if n.endswith(".png")]), ([], [file_id], [f"{file_id}.png"]))
+
+    def test_a_job_finished_meanwhile_keeps_the_page_for_another(self):
+        file_id = self.sent()
+        with server.company_lock(self.company):
+            state = server.load_company(self.company)
+            next(j for j in state["jobs"] if j["id"] == self.job_id)["closed"] = True
+            server.save_company(self.company, state)
+        status, got = self.post("/api/record-words", {"text": "Ann 8 hrs", "job_id": self.job_id})
+        self.assertEqual((status, "closed" in got["error"]), (409, True))
+        self.assertEqual(self.save(pages=[{"file_id": file_id, "as": "diary"}])[0], 409)
+        self.assertEqual([e["file"]["id"] for e in self.state()["day_pages"]], [file_id])
+        self.assertEqual(self.state().get("daily_records") or [], [])
+
+    def test_with_the_storage_full_the_day_still_saves_without_a_photo(self):
+        with mock.patch.object(importer, "CAP_FOR", lambda company_id: 10):
+            self.assertEqual(self.send()[0].status, 409)
+            self.assertEqual(self.save()[0], 200)
+        self.assertEqual((len(self.state()["daily_records"]), self.on_disk()), (1, []))
+
     def test_taken_off_it_is_deleted_with_its_text_and_its_place_in_the_queue(self):
         read, waiting = self.sent(), None
         ocr.run_waiting()
