@@ -143,6 +143,39 @@ class ReadingTests(unittest.TestCase):
             self.assertEqual(self.qty(said), [("wc", "3", "check")], said)
         self.assertEqual([c for _, _, c in self.qty("hung 60 + 40 feet of duct", "hvac")], ["check"])
 
+    def test_about_is_to_be_checked(self):
+        for said in ("installed about 8 toilets", "installed around 4 toilets", "installed roughly 4 toilets", "installed like 4 toilets", "installed approx. 4 toilets", "installed 4 toilets roughly"):
+            self.assertEqual([c for _, _, c in self.qty(said)], ["check"], said)
+        self.assertEqual(self.qty("framing is about 60 percent done", "finish"), [("frame", "60", "check")])
+        self.assertEqual(self.crew("Ben about 8 hours"), [("Ben", "8", "check")])
+        self.assertEqual(self.crew("about 8 hours for Ben"), [("Ben", "8", "check")])
+        self.assertEqual(self.qty("around 10 set 2 toilets"), [("wc", "2", "sure")], "a time, and an exact number")
+
+    def test_what_the_client_says_next_of_the_work(self):
+        for said in ("installed 8 switches, client wants dimmers instead", "installed 8 switches. Dana wants them out"):
+            self.assertEqual(self.qty(said, "electrical"), [("switch", "8", "check")], said)
+        self.assertEqual(self.qty("installed 8 switches, client wants the panel moved", "electrical"), [("switch", "8", "sure")])
+
+    def test_done_today_and_more_tomorrow(self):
+        self.assertEqual(self.qty("set 2 toilets today, 3 more tomorrow"), [("wc", "2", "sure")])
+        self.assertIn("3 more tomorrow", self.read("set 2 toilets today, 3 more tomorrow")["notes"]["value"])
+        self.assertEqual(self.qty("waiting on 2 toilets, 3 more tomorrow"), [])
+        self.assertEqual([c for _, _, c in self.qty("set 2 toilets, 1 not connected")], ["check"])
+
+    def test_the_work_between_a_name_and_the_hours(self):
+        self.assertEqual(self.crew("Maria painted 4 hours"), [("Maria", "4", "sure")])
+        self.assertIn("Maria painted", self.read("Maria painted 4 hours. Set 2 toilets")["notes"]["value"])
+        self.assertEqual([c for _, _, c in self.crew("Maria painted 4 hours then framed 4 hours")], ["check"])
+        for said in ("Maria painted 4 doors", "Maria started 2 hours ago", "Maria finished 2 hours early"):
+            self.assertEqual(self.crew(said), [], said)
+
+    def test_a_change_order_by_its_number_in_words(self):
+        co = lambda said: [(r["co_id"], r["hours"], r["confidence"]) for r in self.read(said)["co_work"]]
+        self.assertEqual(co("Ben 3 hours on change order two"), [("co2", "3", "sure")])
+        self.assertEqual(co("Ben 3 hours on CO one"), [("co1", "3", "sure")])
+        self.assertEqual(co("Ben 3 hours on change order five")[0][::2], ("", "check"))
+        self.assertEqual(co("worked on the change order two hours")[0][::2], ("", "check"), "two is the hours")
+
     def test_change_order_hours_are_as_sure_as_the_crew_s(self):
         co = self.read("Ben 8 hours but only 6 on change order 2")["co_work"][0]
         self.assertEqual((co["co_id"], co["confidence"]), ("co2", "check"))

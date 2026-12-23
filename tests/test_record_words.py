@@ -108,7 +108,7 @@ SAYINGS = [
     ("hung 200 feet of drywall", {"qty": ["dw 200?"]}),
     ("hung 12 sheets of drywall", {"qty": ["dw ?"]}),
     ("installed 5/8 drywall 300 sf in the hall", {"qty": ["dw 300"]}),
-    ("bathroom tile about 60 percent done", {"qty": ["tile 60%"]}),
+    ("bathroom tile about 60 percent done", {"qty": ["tile 60%?"]}),
     ("60% of the tile is done", {"qty": ["tile 60%"]}),
     ("tile is 10 percent done", {"qty": ["tile %?"]}),
     ("demo is finished", {"qty": ["demo 100%?"]}),
@@ -166,10 +166,10 @@ SAYINGS = [
       "talk": ["owner asked me to move the vanity and wants a second outlet"], "insp": ["|electrical rough in passed"]}),
     ("alright so stephen eight hours me nine hours jack four hours we hung like three hundred fifty square feet of drywall tile in the bathroom is about forty percent done "
      "picked up grout from home depot the owner came by and asked if we can add an outlet in the garage told her thats a change order weather was nice",
-     {"crew": [f"{STE} 8", f"{ME} 9", f"{JACK} 4"], "weather": "Clear", "qty": ["dw 350", "tile 40%"], "materials": ["grout from home depot"],
+     {"crew": [f"{STE} 8", f"{ME} 9", f"{JACK} 4"], "weather": "Clear", "qty": ["dw 350?", "tile 40%?"], "materials": ["grout from home depot"],
       "talk": ["the owner came by and asked if we can add an outlet in the garage told her thats a change order"]}),
     ("so today me and ben and jack were on site from seven to three thirty we hung about four hundred square feet of drywall in the kitchen and set the two toilets um the tile guy showed up at noon",
-     {"day": "2026-12-22", "crew": [f"{ME} 8.5?", f"{BEN} 8.5?", f"{JACK} 8.5?"], "qty": ["dw 400", "wc 2"]}),
+     {"day": "2026-12-22", "crew": [f"{ME} 8.5?", f"{BEN} 8.5?", f"{JACK} 8.5?"], "qty": ["dw 400?", "wc 2"]}),
     ("okay so monday it was raining all morning stephen did eight hours ben did six installed three interior doors and the lumber got delivered from abc supply also the super said we need to be out by friday",
      {"day": "2026-12-21", "weather": "Rain", "crew": [f"{STE} 8", f"{BEN} 6"], "qty": ["door 3"], "deliveries": ["abc supply||the lumber"], "talk": ["the super said we need to be out by friday"]}),
     # the founders' own example (the walkthrough)

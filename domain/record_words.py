@@ -130,11 +130,13 @@ AGAIN_OR_BAD = _words("""cracked broke broken leak leaks leaked leaking wrong ba
 SO_FAR = (("so", "far"), ("to", "date"), ("last", "week"), ("this", "week"), ("all", "week"), ("in", "total"), ("that", "makes"), ("last", "month"), ("this", "month"), ("since", "monday"),
           ("brings", "us"), ("total", "now"), ("not", "sure"), ("or", "so"), ("less", "than"), ("more", "than"))
 UNSURE = _words("maybe probably possibly think guess guessing believe figure ? something over under nearly almost least most says said told claims claimed according per helped helping watched")
+ABOUT = _words("about around approximately approx roughly like ish circa")   # right before a number, or after it: "about 400", "60ish"
 CORRECTING = (("no", "wait"), ("wait", "no"), ("i", "mean"), ("i", "meant"), ("scratch", "that"), ("strike", "that"), ("make", "that"), ("make", "it"), ("or", "rather"),
               ("sorry",), ("correction",), ("actually",), ("wait",), ("nope",), ("no",))
 # After a person's hours: time that wasn't worked on the job, and time that is told apart from the rest.
-NOT_WORKED = _words("late away early behind ahead pto vacation sick holiday off")
+NOT_WORKED = _words("late away early behind ahead ago pto vacation sick holiday off")
 TOLD_APART = _words("reg regular straight ot overtime double doubletime minus less plus except unpaid travel lunch")
+CHANGED_IT = _words("instead them those they replace replaced swap swapped different change changed")   # what a client says of work just named
 OLD_OR_OUT = _words("old existing back temp temporary spare")   # "pulled 400 feet of old wire"
 KIN = _words("brother son daughter wife husband cousin nephew uncle dad father buddy friend partner")
 AHEAD = _words("tomorrow tomorrow's forecast supposed scheduled calling might chance if hopefully forgot")   # not yet, or not known
@@ -867,7 +869,7 @@ class _Reader:
         if not named:
             return None
         people, j, needs_hours = named
-        verb, each, total, k = False, False, False, j
+        verb, each, total, did, k = False, False, False, False, j
         while k < end and k < j + 6:
             w = self.low(k)
             if w in ("worked", "did", "put", "spent", "logged", "had", "got", "in", "for", "about", "around", "on", "site", "here", "there", "was", "were", "is",
@@ -879,6 +881,10 @@ class _Reader:
                 total = total or w == "total"
                 k += 1
                 continue
+            # "Maria painted 4 hours": the work between the name and the time.
+            if k == j and w in WORK_VERBS - _words("started finished completed cut moved") and (self._hours(k + 1, end) or (0, 0, 0, False))[3]:
+                k += 1
+                did = True
             break
         time = self._hours(k, end)
         turns = self._in_turn(people, k, end)
@@ -906,7 +912,10 @@ class _Reader:
             if said or bare_ok:
                 if people[0].get("name") == "" and not said:
                     return None
-                return self._crew_rows(people, time, i, after, each, total), after
+                rows = self._crew_rows(people, time, i, after, each, total)
+                if did:
+                    rows[0]["did"] = True   # what was done is said too: it belongs in the Diary
+                return rows, after
         # "Stephen and Ben were here": who, but not how long.
         if not needs_hours and self.low(j) in ("was", "were", "worked") and " ".join(self.low(n) for n in (j + 1, j + 2)).startswith(("here", "there", "on site", "onsite", "on the", "today")) \
                 and people[0].get("why", "").find("We") < 0:
@@ -1184,7 +1193,7 @@ class _Reader:
         lows = [self.low(i) for i in range(a, b)]
         for n, w in enumerate(lows):
             nxt = lows[n + 1] if n + 1 < len(lows) else ""
-            if (w, nxt) in (("change", "order"), ("change", "orders"), ("extra", "work")) or w == "extras" or (w == "co" and nxt.lstrip("#").isdigit()) or (w == "co" and nxt == "#"):
+            if (w, nxt) in (("change", "order"), ("change", "orders"), ("extra", "work")) or w == "extras" or (w == "co" and (nxt.lstrip("#").isdigit() or nxt in ONES)) or (w == "co" and nxt == "#"):
                 return True
             if w == "extra" and n and (lows[n - 1] in ("the", "an") and set(lows[:n]) & {"for", "on"} or lows[n - 1].endswith("'s") or lows[n - 1] in CLIENTS):
                 return True
@@ -1208,12 +1217,15 @@ class _Reader:
         first = c.crew[0].pop("at") if c.crew else a
         for row in c.crew[1:]:
             row.pop("at", None)
+        did = bool(c.crew) and c.crew[0].pop("did", False)
         self.out["crew"] += c.crew
+        if did:
+            self.note(first, c.start)
         if not self._content(a, b):
             if not c.crew and self.words(a, b) and self._has(a, b, ("everyone", "everybody", "we", "nothing", "everything")):
                 self.note(a, b)
             return
-        whole = first if c.crew else a
+        whole = first if c.crew and not did else a
         if self.low(a) in LABELS and self.toks[a + 1].raw == ":" if a + 1 < b else False:   # a diary page's own headings: "Work: hung drywall"
             kind = LABELS[self.low(a)]
             text = self.words(a + 2, b)
@@ -1243,6 +1255,12 @@ class _Reader:
                 return self.note(whole, b)
             return self._co_work(a, b, whole, c.crew)
         if off:
+            # "2 toilets today, 3 more tomorrow": what is put off has a number of its own, and the first part stands.
+            cut = next((k for k in range(a + 1, b - 1) if self.low(k) in (",", "and", "then", "but") and _number(self.toks, k + 1, b) and self.low(k + 1) not in ("a", "an") and not self._put_off(a, k) and self._put_off(k + 1, b)), None)
+            if cut is not None:
+                self.edges[-1] = (self.edges[-1][0], cut)
+                self.edges.append((cut, b))
+                self._quantities(a, cut)
             return self.note(whole, b)
         if self._photos(a, b) or self._materials(a, b) or self._delivery(a, b):
             return
@@ -1465,6 +1483,9 @@ class _Reader:
         co, why, candidates = None, "", []
         number = next((lows[n + 1 + (lows[n + 1] == "#")] for n, w in enumerate(lows[:-1]) if w in ("order", "co") and n + 1 + (lows[n + 1] == "#") < len(lows)
                        and (lows[n + 1 + (lows[n + 1] == "#")].isdigit() or lows[n + 1] in ONES)), "")
+        said_at = next((n for n, w in enumerate(lows) if w == number and lows[n - 1] in ("order", "co", "#")), 0) if number else 0
+        if lows[said_at + 1:said_at + 2] and lows[said_at + 1] in HOURS_UNITS and number:
+            number = ""   # "on the change order two hours"
         number = str(ONES.get(number, number))
         if number:
             co = next((c for c in self.cos if c["number"].lstrip("0") == number.lstrip("0") or c["number"].lower().endswith(f"-{number}")), None)
@@ -1973,6 +1994,17 @@ class _Reader:
         ended = bisect.bisect_right(ends, a)
         here = bisect.bisect_right([s for s, _ in self.edges], a) - 1
         start, stop = self.edges[here]
+        # "Client wants dimmers instead", "Dana had us take them out": the client's next words are about the figure.
+        for s, e in self.edges[here + 1:here + 2] if not hours else []:
+            if any(self._client_at(k) for k in range(s, min(e, s + 3))):
+                word = next((self.low(k) for k in range(s, min(e, s + 16)) if self.low(k) in AGAIN_OR_BAD | CHANGED_IT), "")
+                if word:
+                    return f"\"{word}\" was said after it"
+        # "Maria painted 4 hours then framed 4 hours": more time, and nobody else named for it.
+        for s, e in self.edges[here + 1:here + 2] if hours else []:
+            first = next((k for k in range(s, e) if self.toks[k].word and self.low(k) not in ("and", "then")), s)
+            if s not in figures and self.low(first) in WORK_VERBS and any((self._hours(k, e) or (0, 0, 0, False))[3] for k in range(first, min(e, first + 10))):
+                return "More hours were said after it"
         # A clause that only hangs on this one is still about it: "but only 6 here", "One is cracked."
         for s, e in self.edges[here + 1:here + 2]:
             first = next((k for k in range(s, e) if self.toks[k].word or self.toks[k].digit), s)
@@ -1988,6 +2020,10 @@ class _Reader:
         around = before + [self.low(k) for k in range(a, stop)]
         if "tomorrow" in tail[:3] or "tomorrow" in before[-2:] or self.low(a - 1) == "tomorrow":
             return "Tomorrow was said with this"
+        near = next((self.low(k) for k in range(max(a - 1 - (self.low(a - 1) == "."), 0), b) if self.low(k) in ABOUT and (_number(self.toks, k + 1 + (self.low(k + 1) == "."), len(self.toks)) or self.low(k + 1) in ("only", "just", "like", "half"))), "") \
+            or next((self.low(k) for k in range(a, min(b + 2, stop)) if self.low(k) in ABOUT - {"about", "around", "like"}), "")
+        if near:
+            return f"\"{near}\" was said with this"
         period = next((" ".join(p) for p in SO_FAR if p in zip(around, around[1:])), "")
         if period or (not hours and "total" in around):
             return f"\"{period or 'total'}\": is this all from this day?"
