@@ -156,7 +156,7 @@ test("dates: the order is a choice on both screens, offered beside the rows left
   dom.requests.length = 0;
   await fi.takeFieldFile(file("time.csv"));
   const html = fi.fieldImportHtml();
-  assert.match(html, /look day first, like 30\/11\/2026\.<\/div><button class="btn small secondary" data-action="fi-dates">Read them day first</);
+  assert.match(html, /look day first, like 30\/11\/2026\.<\/div><div><button class="btn small secondary" data-action="fi-dates">Read them day first</);
   assert.match(html, /· Mon, Nov 30, 2026<\/label>/);
   onChange(stubEl({ dataset: { fiOn: "0" }, checked: false })); await tick();
   await fi.actions["fi-dates"]();
