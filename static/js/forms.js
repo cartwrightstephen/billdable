@@ -5,7 +5,7 @@
 // where the name is the request's own key (ap_email, contract_cents), so a field error from
 // the server (a 409's "fields") lands under the right input.
 
-import { esc, centsFrom, dollarsText } from "./format.js";
+import { esc, centsFrom, commaProblem, dollarsText } from "./format.js";
 import { validate, tidy, zipStateQuestion } from "./validate.js";
 
 export const formDraft = {};   // form key -> {field name: text as typed}
@@ -93,6 +93,31 @@ export function formErrorLine(key) {
 // Show these errors ({field name: message}) under their inputs, in place: no re-render, so
 // nothing typed is lost. Errors for fields this form doesn't show go in its error line.
 // Returns the first input with an error (to focus), or null.
+// The number boxes of a table (a schedule's quantities, rates and amounts), which are sent as typed:
+// one with a comma that isn't between thousands says so under itself, and nothing is sent.
+export function refuseCommas(selector) {
+  let first = null;
+  for (const input of document.querySelectorAll(selector)) {
+    const msg = input.disabled ? "" : commaProblem(input.value), id = `${input.id || `box-${Object.values(input.dataset).join("-")}`}-err`;
+    let said = document.getElementById(id);
+    if (msg) {
+      if (!said) {
+        said = document.createElement("span");
+        said.id = id;
+        said.className = "field-error";
+        said.setAttribute("role", "alert");
+        (input.closest(".with-suffix") || input).after(said);
+      }
+      said.textContent = msg;
+      input.setAttribute("aria-invalid", "true");
+      input.setAttribute("aria-describedby", id);
+      first = first || input;
+    } else if (said) { said.textContent = ""; input.removeAttribute("aria-invalid"); }
+  }
+  first?.focus();
+  return !!first;
+}
+
 export function showFieldErrors(key, errors = {}) {
   const root = document.querySelector(`[data-form-key="${key}"]`);
   const inputs = root ? [...root.querySelectorAll("[data-field]")] : [];

@@ -3,7 +3,7 @@
 // backup. The rules are the server's (domain/payapp_core.py); this draws them and sends what is typed.
 // j comes escaped from the state, so its fields go in as they are.
 import { esc, unesc, money, centsFrom, fmtDate } from "../format.js";
-import { field, moneyField, formErrorLine, refuseForm, formValues, draftValue, clearForm } from "../forms.js";
+import { field, moneyField, formErrorLine, refuseForm, refuseCommas, formValues, draftValue, clearForm } from "../forms.js";
 import { askConfirm, focusAfterDraw } from "../dom.js";
 import { state, formOpen } from "../state.js";
 import { may, post, render, nav } from "../app-core.js";
@@ -100,6 +100,7 @@ export function earlierLinkHtml(j) {
 }
 
 async function earlierSave(jobId) {
+  if (refuseCommas('[data-form-key="earlier"] .sov-num')) return;
   const v = formValues("earlier");
   const j = state.jobs.find(x => x.id === jobId);
   const lines = {};

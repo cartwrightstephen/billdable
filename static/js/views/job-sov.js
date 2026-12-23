@@ -4,7 +4,7 @@ import { mayTake } from "../jobs.js";
 import { sovMilli, lumpDone, sovCents, sovBp, sovExtend, sovMarkup, fmtQty, blankSovLine, sovLineProblem, sovFixedNote, sovPeriodHtml, sovLostLines, progressEstimate, progressEstimateHtml } from "../sov.js";
 import { readJson, setNetBanner } from "../net.js";
 import { askConfirm } from "../dom.js";
-import { field, formValues, formErrorLine, refuseForm, clearForm } from "../forms.js";
+import { field, formValues, formErrorLine, refuseForm, refuseCommas, clearForm } from "../forms.js";
 import { termText } from "../terms.js";
 import { state, formOpen, onSessionEnd, currentView, currentJobId } from "../state.js";
 import { perms, post, toast, render, nav } from "../app-core.js";
@@ -236,10 +236,9 @@ async function sovReadPaste() {
 }
 
 async function sovSave(jobId, updateContract) {
+  if (refuseCommas('[data-sov-field="quantity"], [data-sov-field="rate"], [data-sov-field="op_pct"]')) return;
   const t = sovDraftTotals();
   if (t.noPrice && t.noPrice === t.bad) { toast(t.noPrice === 1 ? "One line needs a price. Enter its unit rate, then save." : `${t.noPrice} lines need a price. Enter their unit rates, then save.`); return; }
-  const comma = sovDraft.lines.findIndex(l => commaProblem(l.quantity) || commaProblem(l.rate));
-  if (comma >= 0) { toast(`Line ${comma + 1}: ${commaProblem(sovDraft.lines[comma].quantity) || commaProblem(sovDraft.lines[comma].rate)}`); return; }
   if (t.bad) { toast("Some lines need a description, a quantity above zero and a rate above zero."); return; }
   const j = state.jobs.find(x => x.id === jobId);
   if (updateContract && !(await askConfirm(`Change the contract amount from ${money(j.contract_cents)} to ${money(t.total)} to match the schedule?`, "Change the contract"))) return;
@@ -268,7 +267,7 @@ async function sovSaveAmounts(jobId, amounts) {
 
 function sovAmounts(jobId) {
   const period = state.jobs.find(j => j.id === jobId)?.sov_view?.period;
-  if (!period) return;
+  if (!period || refuseCommas("[data-sova]")) return;
   const amounts = {};
   document.querySelectorAll("[data-sova]").forEach(el => {
     const line = period.lines.find(l => l.line_id === el.dataset.sova);
@@ -289,6 +288,7 @@ function sovAmountsReset(jobId) {
 }
 
 async function sovProgress(jobId) {
+  if (refuseCommas("[data-sovp], [data-sovs]")) return;
   const done = {};
   let tooFine = false;
   document.querySelectorAll("[data-sovp]").forEach(el => {
