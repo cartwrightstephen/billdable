@@ -1566,6 +1566,8 @@ class Handler(BaseHTTPRequestHandler):
         with company_lock(user["company_id"]):
             state = load_company(user["company_id"])
             page = domain.jobs_page(state, status, offset, limit, (q.get("q") or [""])[0][:100])
+            if not has_perm(user, "sensitive_docs", state):
+                page = profiles.hide_sensitive_text(page, state)   # as one job's page does (H2)
         self._json(200, page)  # written after the lock is let go: a slow client can't stall the company
 
     def _g_job(self, m, user) -> None:
@@ -1954,6 +1956,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(403, {"error": "Your permissions don't cover exporting the company's data."})
             return
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
+        if not has_perm(user, "sensitive_docs", state):
+            state = profiles.hide_sensitive_text(state, state)   # payroll's text stays out, as its files do (H2)
         self._send(200, json.dumps(domain.without_link_secrets(state), indent=2).encode(), "application/json",
                    {"Content-Disposition": f'attachment; filename="duracash-export-{stamp}.json"'})
 
@@ -1973,6 +1977,8 @@ class Handler(BaseHTTPRequestHandler):
         with tempfile.TemporaryFile() as tmp:
             # Payroll, time sheets, waivers and contracts only for those who may open them (H2).
             leave_out = set() if has_perm(user, "sensitive_docs", state) else profiles.sensitive_file_ids(state)
+            if leave_out or not has_perm(user, "sensitive_docs", state):
+                state = profiles.hide_sensitive_text(state, state)   # and their text out of company.json
             exports.write_company_archive(state, lambda meta: importer.file_path(user["company_id"], meta), tmp, leave_out)
             size = tmp.tell()
             tmp.seek(0)
@@ -2755,12 +2761,14 @@ class Handler(BaseHTTPRequestHandler):
         item = next((i for i in state.get("inbox", []) if i["id"] == item_id), None)
         if item and item.get("by_text") and not has_perm(ctx.user, "company", state):
             raise domain.GateError("Filing a text needs the permission to edit company details, client settings and connections. Ask an owner.")
+        # Filing and un-filing change a file's kind, so neither may open payroll to everybody
+        # (filed as payroll, undone, filed again as a note), as an edit of the record may not.
         if verb == "file":
-            importer.file_item(state, item_id, _text(body, "job_id"), _text(body, "kind"), actor)
+            _stays_private(ctx, state, lambda: importer.file_item(state, item_id, _text(body, "job_id"), _text(body, "kind"), actor))
         elif verb == "dismiss":
             importer.dismiss_item(state, item_id, actor)
         elif verb == "undo":
-            importer.undo_item(state, item_id, actor, can_pull_back=may_take(ctx.user, "void-sent", state))
+            _stays_private(ctx, state, lambda: importer.undo_item(state, item_id, actor, can_pull_back=may_take(ctx.user, "void-sent", state)))
         elif verb == "mark-done":
             # Marking the work done is the Final pay app's step: it takes manage_jobs (Round 1, item 2),
             # whichever page it comes from. Without it the item can still be filed.
@@ -4379,7 +4387,7 @@ ROUTES = [
     Route("POST", r"/api/billing/checkout", "_p_billing_checkout", "body", perm="billing"),
     Route("POST", r"/api/billing/portal", "_p_billing_portal", "body", perm="billing"),
     Route("POST", r"/api/qbo/disconnect", "_p_qbo_disconnect", "body", perm="company"),
-    Route("POST", r"/api/qbo/payments", "_p_qbo_payments", "body"),
+    Route("POST", r"/api/qbo/payments", "_p_qbo_payments", "body", perm="record_payments"),
     # Sending pay apps to QuickBooks and what they go in on: the financials permission (qbo_sync.py);
     # choosing items and linking clients also needs "company" (connections), checked in the handler.
     Route("POST", r"/api/qbo/push", "_p_qbo_push", "body", perm="financials"),
@@ -4940,7 +4948,8 @@ JOB_ACTIONS = {
     "delete": (False, lambda h, st, j, i, c: domain.delete_job(st, j, c.actor)),
     # The New job record form: the Diary and the day's details, and each document section (T11, T12, M1).
     # A quantity past what its line has left asks first (gate_over; over_ok records it anyway, Nov 26).
-    "daily-record": (False, lambda h, st, j, i, c: _save_job_record(st, j, c)),
+    # A New job record can re-file an upload still waiting for its form, so it is held to the same rule.
+    "daily-record": (False, lambda h, st, j, i, c: _stays_private(c, st, lambda: _save_job_record(st, j, c))),
     # Edit on a saved job record (Nov 26): the same form, with the rows it saved (domain.update_job_record).
     "daily-record-edit": (True, lambda h, st, j, i, c: _stays_private(c, st, lambda: domain.update_job_record(st, j, i, _text(c.body, "notes"), c.actor, c.body, c.reply, answerer=_answerer(c, st)))),
     "record-delete": (True, lambda h, st, j, i, c: domain.delete_record(st, j, i, c.actor, c.reply)),

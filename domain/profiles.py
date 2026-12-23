@@ -185,9 +185,17 @@ def hide_sensitive_text(payload: Any, state: dict[str, Any]) -> Any:
       among them, to whoever holds the address.
     Returns a copy where something is hidden; what it shares with `payload` is left as it was."""
     import domain
-    records = {str(r.get("id")) for job in state.get("jobs", []) for r in job.get("records", []) if _sensitive_record(r)}
+    # By its files as well as its kind: a time sheet's Inbox item is a plain "ticket", and a payroll
+    # record changed to a note keeps its file closed through the item it came from. The text is
+    # that file's contents either way, so it is hidden wherever the file can't be opened.
+    closed = sensitive_file_ids(state)
+
+    def private(row: dict[str, Any]) -> bool:
+        return any(str(f) in closed for f in row.get("file_ids") or [])
+
+    records = {str(r.get("id")) for job in state.get("jobs", []) for r in job.get("records", []) if _sensitive_record(r) or private(r)}
     items = {str(i.get("id")) for i in state.get("inbox", [])
-             if i.get("kind") in SENSITIVE_KINDS or i.get("filed_kind") in SENSITIVE_KINDS}
+             if i.get("kind") in SENSITIVE_KINDS or i.get("filed_kind") in SENSITIVE_KINDS or private(i)}
 
     def walk(value: Any) -> Any:
         if isinstance(value, list):
