@@ -9,7 +9,7 @@ import { defaultJobId, RECORD_KINDS } from "../jobs.js";
 import { fmtQty, sovNum } from "../sov.js";
 import { pathFor } from "../routes.js";
 import { localDay } from "../tasks.js";
-import { recordFiles, saidHtml } from "./job-record.js";
+import { recordFiles, saidHtml, sayDraftChange } from "./job-record.js";
 import { teamUsers } from "./jobs.js";
 import { readJson, setNetBanner } from "../net.js";
 import { draftValue, clearForm, markClass, markHtml, formMarks, field, moneyField, formValues, formErrors, formDraft, refuseForm } from "../forms.js";
@@ -222,6 +222,12 @@ export function quantitiesNote(lines) {
   return "They add to the job's totals for the period.";
 }
 
+// On Edit, the open draft that bills this record's quantities, before one is changed.
+function draftNote() {
+  const dr = daily.editing && (state.daily_records || []).find(x => unesc(x.id) === daily.editing.dailyId);
+  return dr?.draft_bills ? `<p class="sub" id="daily-draft-note">The open draft ${dr.draft_bills} bills this work. Lower or remove a quantity and it will be updated. More work isn't added to it: Progress Pay App does that.</p>` : "";
+}
+
 function sectionHtml(key, j) {
   if (key === "quantities") {
     // On Edit, a line this record put quantities on stays, even if it is done now.
@@ -232,7 +238,7 @@ function sectionHtml(key, j) {
     const allLump = lines.length > 0 && lines.every(lumpSum);
     const anyLump = lines.some(lumpSum);
     return `<div class="daily-section"><h3>${allLump ? "Work done to date" : anyLump ? "Work done" : "Quantities put in place today"}</h3>
-      <p class="sub">${quantitiesNote(lines)}</p>${wordsPicksHtml()}
+      <p class="sub">${quantitiesNote(lines)}</p>${draftNote()}${wordsPicksHtml()}
       ${lines.length ? `<div class="table-wrap sov-wrap"><table class="sov-table">
         <tr><th>Item</th><th>Description</th><th>Done so far</th><th>${allLump ? "% done to date" : anyLump ? "Today, or % done to date" : "Today"}</th></tr>
         ${lines.map(l => `<tr><td>${l.item}</td><td class="sov-desc-cell">${l.description}</td>
@@ -793,8 +799,8 @@ async function saveRecord() {
     if (r && r.data && r.data.stale_record_ids) { daily.uploaded = daily.uploaded.filter(u => !r.data.stale_record_ids.includes(u.record_id)); render(); }
     if (r && r.ok && ed) {
       resetDaily(); clearForm("daily");
-      toast(ed.recordId ? "Record changed." : "Job record changed.");
       nav("job", job);
+      sayDraftChange(job, ed.recordId ? "Record changed." : "Job record changed.", r.data.draft_change || "");   // after the page change, which clears what was said
       return;
     }
     if (r && r.ok) {
