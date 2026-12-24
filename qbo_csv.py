@@ -688,8 +688,25 @@ def _unnumbered(recorded: list, free, take, nearest, cust: str, amount: int, day
     return take(pair) if pair else None
 
 
-def propose(state: dict[str, Any], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """A proposed pay app for each row, and why. Changes nothing."""
+def _off_by_number(row: dict[str, Any], gone: list, live: list) -> dict[str, Any] | None:
+    """The payment taken off that a row is by its check number (the digits: "CHK 2207" is 2207),
+    amount and client, unless one still recorded has that number."""
+    digits = "" if row.get("no_number") else re.sub(r"\D", "", row["ref"])
+    if not digits or not row["date"]:
+        return None
+    cust, qid = _norm(row["customer"]), row.get("qbo_id") or ""
+
+    def same(among: list) -> list[dict[str, Any]]:
+        return [p for _j, p, name in among if not _made_up(p) and re.sub(r"\D", "", p["reference"]) == digits and p["amount_cents"] == row["amount_cents"]
+                and not (qid and p.get("qbo_payment_id")) and (not cust or _same(cust, name)) and (_apart(_day(p), row["date"]) or 0) <= NEAR_DAYS]
+    if same(live):
+        return None
+    return next(iter(same(gone)), None)
+
+
+def propose(state: dict[str, Any], rows: list[dict[str, Any]], here: Any = ()) -> list[dict[str, Any]]:
+    """A proposed pay app for each row, and why. Changes nothing. here: the rows, by place, that
+    are recorded by their QuickBooks id (qbo.propose), so they are no other payment."""
     payers = {p["id"]: p for p in state.get("payers", [])}
     open_apps = []
     for job in state.get("jobs", []):
@@ -704,6 +721,13 @@ def propose(state: dict[str, Any], rows: list[dict[str, Any]]) -> list[dict[str,
     def choice(job: dict[str, Any], inv: dict[str, Any], owed: int) -> dict[str, Any]:
         return {"job_id": job["id"], "job": job["name"], "invoice_id": inv["id"], "number": inv["number"], "owed_cents": owed}
 
+    # A payment a person took off (domain/takeoff.py) and the books still show: never ticked for them.
+    # By its QuickBooks id or its check number it is known before any row is taken for a payment
+    # still recorded: the check that bounced isn't the one that replaced it.
+    gone = [(j, p, _norm(payers.get(j.get("payer_id"), {}).get("name", ""))) for j, p in domain.taken_off(state) if p.get("reference")]
+    by_id = {p["qbo_payment_id"]: p for _j, p, _name in gone if p.get("qbo_payment_id")}
+    taken_as: list[dict[str, Any] | None] = [None if n in here else by_id.get(row.get("qbo_id") or "") or _off_by_number(row, gone, recorded) for n, row in enumerate(rows)]
+
     # Which recorded payment each row already is: each one stands for one row only, the same day
     # first and then a few days apart, so one payment keyed in by hand doesn't hide a second.
     # Every row takes its own payment before any row takes two as a split, whatever the row order.
@@ -711,18 +735,14 @@ def propose(state: dict[str, Any], rows: list[dict[str, Any]]) -> list[dict[str,
     seen_as: list[tuple[dict[str, Any], str] | None] = [None] * len(rows)
     for stage in ("one", "split", "near"):
         for n, row in enumerate(rows):
-            if seen_as[n] is None:
+            if seen_as[n] is None and not taken_as[n] and n not in here:
                 seen_as[n] = _already(row, recorded, used, stage)
 
-    # A payment a person took off (domain/takeoff.py) and the books still show: never ticked for them.
-    # It is found the way a recorded one is, and by its QuickBooks id; the pay apps stay to pick from.
-    gone = [(j, p, _norm(payers.get(j.get("payer_id"), {}).get("name", ""))) for j, p in domain.taken_off(state) if p.get("reference")]
-    by_id = {p["qbo_payment_id"]: p for _j, p, _name in gone if p.get("qbo_payment_id")}
-    used_off: set[int] = set()
-    taken_as: list[dict[str, Any] | None] = [None if seen_as[n] else by_id.get(row.get("qbo_id") or "") for n, row in enumerate(rows)]
+    # The rest of what was taken off is found the way a recorded one is; the pay apps stay to pick from.
+    used_off: set[int] = {id(p) for p in taken_as if p}
     for stage in ("one", "near") if gone else ():
         for n, row in enumerate(rows):
-            if not seen_as[n] and not taken_as[n]:
+            if not seen_as[n] and not taken_as[n] and n not in here:
                 before = set(used_off)
                 if _already(row, gone, used_off, stage):
                     taken_as[n] = next(p for _j, p, _name in gone if id(p) in used_off - before)

@@ -367,7 +367,7 @@ def propose(state: dict[str, Any], rows: list[dict[str, Any]]) -> list[dict[str,
             row = {**row, "amount_cents": row["amount_cents"] - sum(got), "ref": (row["ref"] + " (rest)" * len(got))[:60]}
         left.append((row, sum(got), whole))
     out = []
-    for (row, recorded, whole), result in zip(left, qbo_csv.propose(state, [r for r, _, _ in left])):
+    for (row, recorded, whole), result in zip(left, qbo_csv.propose(state, [r for r, _, _ in left], {n for n, (_r, _got, whole) in enumerate(left) if whole})):
         if whole:
             result.update(status="already recorded", reason="This QuickBooks payment is already in Duracash.",
                           job_id=None, invoice_id=None, number=None)

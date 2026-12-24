@@ -52,6 +52,10 @@ class Case(unittest.TestCase):
     def sign(self, uid):
         domain.approve_payapp(self.state, self.job["id"], POOL[uid], uid, signature=f"{POOL[uid]} Ruiz")
 
+    def attach(self):
+        self.state["files"] = [{"id": "f-new", "name": "insurance.pdf", "ext": ".pdf", "size": 9}]
+        domain.add_packet_attachment(self.state, self.job["id"], self.inv["packet"][0]["id"], "insurance.pdf", "Sam", file_id="f-new", answer="other")
+
     def digest(self, uid, owner, perms=ALL):
         return domain.daily_digest(self.state, "https://app.example", NOW, user_id=uid, owner=owner, perms=perms,
                                    team_perms={"u-own": ALL, "u-ana": ["approve_payapps"], "u-ben": ["approve_payapps"], "u-cy": SENDER})
@@ -99,6 +103,37 @@ class Rows(Case):
         self.inv["pencil_status"] = "agreed"
         self.assertEqual([r["kind"] for r in self.rows("u-ana")], ["sign"])
 
+    def test_a_fix_made_after_the_client_wanted_changes_is_asked_to_be_signed(self):
+        self.approvers("u-ana")
+        domain.send_pencil(self.state, self.job["id"], "Sam")
+        domain.record_pencil_response(self.state, self.job["id"], False, "Send the new insurance", "Sam")
+        self.assertEqual(self.said("u-ana"), [("ready", "Waiting for Ana's signature")])
+        # The fix is a document, so the draft keeps its number and the client's answer.
+        self.attach()
+        self.assertEqual(self.said("u-ana"), [("sign", "To sign")])
+        self.assertIn("The client wanted changes: Send the new insurance. The draft has changed since.", self.rows("u-own")[0]["text"])
+        self.assertNotIn("Fix it", self.rows("u-own")[0]["text"])
+        self.assertEqual(self.inv["pencil_status"], "corrections", "what they said is kept")
+        # One answered before the version was kept waits as it did.
+        self.inv.pop("pencil_answer_stamp")
+        self.assertEqual(self.said("u-ana"), [("ready", "Waiting for Ana's signature")])
+
+    def test_a_due_date_set_while_it_waited_goes_once_it_can_be_sent(self):
+        self.approvers("u-ana")
+        key = self.rows("u-own")[0]["key"]
+        domain.assign_row(self.state, key, {"assignee_id": "u-own", "due": "2026-12-20"}, POOL, "Dana", now=NOW)
+        self.assertEqual(self.rows("u-own")[0]["due"], "2026-12-20")
+        self.sign("u-ana")
+        row = self.rows("u-own")[0]
+        self.assertEqual((row["label"], row["due"], row["assignee_id"]), ("Ready to send", "", "u-own"))
+        domain.prune_assignments(self.state, NOW)
+        self.assertNotIn("due_override", self.state["task_assignments"][key])
+        self.assertNotIn("row_waits", self.state["task_assignments"][key])
+        # Set while it can be sent, it holds; so does one saved before this was kept.
+        domain.assign_row(self.state, key, {"due": "2026-12-01"}, POOL, "Dana", now=NOW)
+        self.state["task_assignments"][key].pop("row_waits")
+        self.assertEqual(self.rows("u-own")[0]["due"], "2026-12-01")
+
     def test_a_client_with_nobody_to_approve_keeps_one_row_whose_page_says_so(self):
         domain.set_payapp_approvers(self.state, [], POOL, payer_id=self.job["payer_id"])
         self.assertEqual([r["kind"] for r in self.rows("u-own")], ["ready"])
@@ -135,9 +170,9 @@ class Rows(Case):
         payer = next(p for p in self.state["payers"] if p["id"] == self.job["payer_id"])
         payer["payapp_due_day"] = 12
         self.job["started_on"] = "2026-10-01"
-        due = {uid: self.rows(uid)[0]["due"] for uid in ("u-ana", "u-own")}
-        self.assertEqual(len(set(due.values())), 1)
-        for uid in due:
+        # To sign is for now, whenever the client's cutoff is; the row to send is due by it.
+        self.assertEqual([self.rows(uid)[0]["due"] for uid in ("u-ana", "u-own")], ["", "2026-11-12"])
+        for uid in ("u-ana", "u-own"):
             self.assertEqual(self.rows(uid)[0]["text"].count(" by Nov "), 1)
             self.assertLessEqual(self.rows(uid)[0]["rank"], 1.5)
 
@@ -175,6 +210,14 @@ class PageAgrees(Case):
             out = subprocess.run(["node", "--input-type=module", "-e", code, jobs_js], input=view, capture_output=True, text=True)
             self.assertEqual(out.returncode, 0, out.stderr)
             self.assertEqual(json.loads(out.stdout), self.rows("u-own")[0]["text"])
+        # The client wanted changes: before the fix, and after it.
+        domain.send_pencil(self.state, self.job["id"], "Sam")
+        domain.record_pencil_response(self.state, self.job["id"], False, "Send the insurance", "Sam")
+        for words in ("Fix it, then", "The draft has changed since."):
+            out = subprocess.run(["node", "--input-type=module", "-e", code, jobs_js], input=json.dumps(domain.job_view(self.state, self.job)), capture_output=True, text=True)
+            self.assertEqual(json.loads(out.stdout), self.rows("u-own")[0]["text"])
+            self.assertIn(words, self.rows("u-own")[0]["text"])
+            self.attach()
 
 
 class Http(ServerCase):
@@ -223,6 +266,15 @@ class Http(ServerCase):
         self.assertEqual((self.rows(self.ana), self.rows(self.owner)), ([("ready", "Ready to send")],) * 2)
         self.progress("0.5")
         self.assertEqual(self.rows(self.ana), [("sign", "To sign")])
+
+    def test_a_repeated_save_answers_with_the_approvers_own_row(self):
+        res, _ = self.request("POST", "/api/approvers", {"user_ids": [self.ana_user["id"]]}, cookie=self.owner)
+        said = []
+        for _again in range(2):
+            res, out = self.request("POST", "/api/tasks", {"title": "Call the GC"}, cookie=self.ana, headers={"X-Duracash-Request": "repeat-me-0001"})
+            self.assertEqual(res.status, 200, out)
+            said.append((out.get("repeated", False), [r["kind"] for r in out["today_rows"] if r["kind"] in ("sign", "ready")]))
+        self.assertEqual(said, [(False, ["sign"]), (True, ["sign"])])
 
     def test_the_daily_email_goes_to_an_approver_with_a_confirmed_email(self):
         with server.company_lock(self.company):
