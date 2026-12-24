@@ -1,10 +1,10 @@
 // Money, Closeout: lien waivers by pay app and the money held back (retainage), and each job's
 // waiver page.
 import { money, centsFrom, fmtDate, unesc } from "../format.js";
-import { WAIVER_KINDS, waiverKindLabel, waiverTypeWords, waiverHint, waiverSendForm, waiverPick, waiverStageText, retainageAskWaits, retainageFacts, daysAgoText, openJobs } from "../jobs.js";
+import { WAIVER_KINDS, waiverKindLabel, waiverTypeWords, waiverHint, waiverSendForm, waiverPick, waiverPicked, waiverAskText, waiverStageText, retainageAskWaits, retainageFacts, daysAgoText, openJobs } from "../jobs.js";
 import { pathFor } from "../routes.js";
 import { askConfirm } from "../dom.js";
-import { moneyField, field, formErrorLine, refuseForm, formValues } from "../forms.js";
+import { moneyField, field, formErrorLine, refuseForm, formValues, clearForm } from "../forms.js";
 import { termText } from "../terms.js";
 import { state, currentJobId } from "../state.js";
 import { may, perms, post, load, render, showRefused, backButton, emptyState, nav } from "../app-core.js";
@@ -76,10 +76,11 @@ export function waiverRows(j) {
 // The row's id: its pay app's or release's, or "job" for the earlier payment (domain.EARLIER_PAYMENT).
 function rowId(r) { return r.inv ? r.inv.id : r.release ? r.release.id : "job"; }
 
-// "Take a photo" and "Choose file" for the signed waiver of one row: its type, and the pay app or
+// "Take a photo" and "Choose file" for the signed waiver of one row: its type (the one picked in the
+// row's own list, when it has one: inbox.js pick-files), and the pay app or
 // release it is for (B1), so it can't go out for another.
 function uploadButtons(j, kind, forId = "") {
-  const also = `data-waiver-kind="${kind}"${forId ? ` data-waiver-for="${forId}"` : ""}`;
+  const also = `data-waiver-kind="${kind}" data-waiver-pick="${forId || "job"}"${forId ? ` data-waiver-for="${forId}"` : ""}`;
   return `<div class="form-inline">
     <button class="btn small" data-action="pick-files" data-job="${j.id}" data-kind="waiver" ${also} data-capture="1">Take a photo</button>
     <button class="btn small secondary" data-action="pick-files" data-job="${j.id}" data-kind="waiver" ${also}>Choose file</button>
@@ -135,7 +136,7 @@ export const views = {
         ${rows.length ? rows.map(r => `<div class="list-item waiver-row">
             <div><strong>${r.label}</strong>${r.amount != null ? " · " + money(r.amount) : ""} · ${r.due ? `<span class="pill amber">Due</span>` : r.notNeeded ? `<span class="pill">Not needed</span> ${r.notNeeded}` : `sent ${fmtDate(r.sent_at)}${r.kind ? " · " + waiverKindLabel(r.kind) : ""}`}</div>
             ${r.due && !j.summary && r.which && r.recordId && may("waiver") ? waiverForHtml(j, r, rows) : ""}
-            ${r.due && !j.summary && !r.onFile && !r.which ? `<p class="blocker">Add the signed ${waiverTypeWords(r.kind)} waiver to the job records, then send.</p>${uploadButtons(j, r.kind, rowId(r))}` : ""}
+            ${r.due && !j.summary && !r.onFile && !r.which ? `<p class="blocker" data-waiver-ask="${rowId(r)}">${waiverAskText(waiverPicked(j, r.inv || null, r.release || null))}</p>${uploadButtons(j, r.kind, rowId(r))}` : ""}
             ${r.due && r.onFile && r.record ? `<p class="sub">Sends ${r.record} from the job records.</p>` : ""}
             ${r.due ? (may("waiver") ? waiverSendForm(j, r.inv || null, false, r.release || null) + (j.summary ? "" : waiverNotNeededHtml(j, r)) : OWNER_SENDS) : ""}
           </div>`).join("")
@@ -236,7 +237,8 @@ export const actions = {
       const what = row ? `${unesc(row.label)}${row.amount != null ? ", " + money(row.amount) : ""}` : j.name;
       if (!(await askConfirm(`Email the signed ${waiverTypeWords(kind || (row && row.kind) || "")} waiver for ${what} to ${sendsTo(j)}?`, "Send the waiver"))) return;
     }
-    await post(`/api/jobs/${id}/waiver`, { ...body, ...said });
+    const sent = await post(`/api/jobs/${id}/waiver`, { ...body, ...said });
+    if (sent && sent.ok) clearForm(`waiver-${key}`);
   },
   // All of the retainage, or the part typed in the box, once the job is done (M24).
   "retainage": async (el, id) => {

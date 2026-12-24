@@ -5,7 +5,7 @@
 // words with the form still to be filled in by hand. Nothing is on the job until Save job record,
 // which files the photo with it. Offered only where the server reads photos (readsPhotos).
 import { esc, unesc } from "./format.js";
-import { readJson, setNetBanner } from "./net.js";
+import { readJson, sendFile, setNetBanner } from "./net.js";
 import { formDraft, draftValue } from "./forms.js";
 import { state, me, readsPhotos, currentView } from "./state.js";
 import { render, toast } from "./app-core.js";
@@ -155,19 +155,13 @@ export async function readPage(file) {
   const page = newPage(name, { typed: typedNow(), stop: new AbortController() });
   daily.pages.push(page);
   render();
-  let res, data;
-  try {
-    res = await fetch("/api/import/file?day_page=1", { method: "POST", signal: page.stop.signal,
-      headers: { "Content-Type": file.type || "application/octet-stream", "X-Filename": encodeURIComponent(name) }, body: file });
-    data = await readJson(res);
-  } catch (_) {
+  const { ok, status, data } = await sendFile("/api/import/file?day_page=1", file, name, "", { form: "daily", signal: page.stop.signal });
+  if (!status) {
     if (!onForm(page)) return;   // cancelled
-    setNetBanner(true);
     become(page, "failed", `The photo wasn't sent: can't reach Duracash. Remove it and try again when you're back online. ${BY_HAND}`);
     return;
   }
-  setNetBanner(false);
-  const id = res.ok && data.day_page ? data.day_page.id : "";
+  const id = ok && data.day_page ? data.day_page.id : "";
   if (!onForm(page)) { if (id) remove(id); return; }
   if (!id) { become(page, "failed", `The photo wasn't sent. ${data.error || "Try again in a minute."} ${BY_HAND}`); return; }
   page.id = id;

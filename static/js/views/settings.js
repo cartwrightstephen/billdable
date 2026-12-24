@@ -9,7 +9,7 @@ import { actionWords } from "../terms.js";
 import { jobFilterOptions, jobFilterShown } from "../jobs.js";
 import { inviteLocked, inviteLockHtml } from "../setup.js";
 import { state, me, currentView, formOpen, setMe, clearSession, onSessionEnd, setTeamData, teamData, mailReady, billingInfo, codesByEmail, twoStepPrompt, setTwoStepPrompt, helperAdmin } from "../state.js";
-import { DEMO_COMPANY_ID, post, render, toast, patch, moreDetails, emptyState, listPage, renderLanding, backButton, nav, can } from "../app-core.js";
+import { DEMO_COMPANY_ID, post, render, toast, patch, moreDetails, emptyState, listPage, listWaiting, renderLanding, backButton, nav, can } from "../app-core.js";
 import { THEMES, ACCENTS, applyAppearance, normalizeAppearance, storedAppearance } from "../theme.js";
 import { qboCardHtml } from "./payments.js";
 import { docusignCardHtml } from "./docusign.js";
@@ -693,6 +693,17 @@ function renderHelperAdminBody() {
   });
 }
 
+// A box ticked in the profile or the notifications being set stays through a redraw until saved.
+document.addEventListener("change", (e) => {
+  const el = e.target;
+  if (!el || !el.dataset) return;
+  if (el.dataset.perm && profileDraft) profileDraft.perms = [...document.querySelectorAll("[data-perm]:checked")].map(b => b.dataset.perm);
+  if (el.dataset.teamReminder && notesDraft) {
+    const kind = el.dataset.teamReminder;
+    notesDraft.prefs[kind] = [...document.querySelectorAll(`input[data-team-reminder="${kind}"]:checked`)].map(b => b.value);
+  }
+});
+
 // This module's pages, by the name their address opens (routes.js).
 export const views = {
   company() { return companyView(); },
@@ -734,7 +745,7 @@ export const views = {
           <tr><th>What happened</th><th>When</th><th>Who</th><th>Action</th></tr>
           ${events.map(e => `<tr><td>${e.detail}</td><td>${fmtDateTime(e.at)}</td><td>${e.actor}</td><td>${actionWords(e.action)}</td></tr>`).join("")}
         </table>
-      </div>${moreButton("audit", page)}` : !page ? `<p class="sub">Loading…</p>` : emptyState("No activity yet")}
+      </div>${moreButton("audit", page)}` : !page ? listWaiting("audit") : emptyState("No activity yet")}
     `;
   },
 };
@@ -850,7 +861,7 @@ export const actions = {
     const perms = [...document.querySelectorAll("[data-perm]")].filter(b => b.checked).map(b => b.dataset.perm);
     const name = profileDraft.id === "member" ? "" : (formValues("profile").name || "");
     if (profileDraft.id !== "member" && refuseForm("profile", name.trim() ? {} : { name: "Name the profile, like Office manager." })) return;
-    const r = await postJson(profileDraft.id ? `/api/team/profiles/${encodeURIComponent(profileDraft.id)}` : "/api/team/profiles", { name, perms });
+    const r = await postJson(profileDraft.id ? `/api/team/profiles/${encodeURIComponent(profileDraft.id)}` : "/api/team/profiles", { name, perms }, { form: "profile" });
     if (!r.ok) { refuseForm("profile", r.data.fields || { _form: r.data.error || "Not saved." }); return; }
     setTeamData(escDeep(teamOnly(r.data)));
     profileDraft = null; clearForm("profile");

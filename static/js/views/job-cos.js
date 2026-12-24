@@ -160,6 +160,8 @@ function readBackup() {
   return [...coBackup];
 }
 
+document.addEventListener("change", (e) => { if (e.target && e.target.dataset && e.target.dataset.coBackup) readBackup(); });
+
 // The New change order form: check it here, then save. The server checks the same.
 export async function addChangeOrder(jobId) {
   const v = formValues("newco");
