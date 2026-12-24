@@ -9,7 +9,7 @@ export const MAX_SHEET_FILE = 5 * 1024 * 1024;   // as sov_sheet.MAX_FILE_BYTES
 // What a column can be (sov_sheet.FIELDS), in the order they are offered.
 export const COLUMN_FIELDS = [["", "Not used"], ["item", "Item number"], ["description", "Description"], ["amount", "Scheduled value"], ["quantity", "Quantity"],
   ["unit", "Unit"], ["rate", "Unit price"], ["previous", "Billed before"], ["this", "This period"], ["stored", "Materials stored"],
-  ["to_date", "Total to date"], ["balance", "Balance to finish"], ["retainage", "Retainage"]];
+  ["to_date", "Total to date"], ["balance", "Balance to finish"], ["retainage", "Retainage"], ["pct", "Percent complete"]];
 
 const isFilled = (l) => [l.description, l.quantity, l.rate].some(x => String(x || "").trim());
 

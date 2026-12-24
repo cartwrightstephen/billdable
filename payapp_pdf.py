@@ -400,6 +400,7 @@ def render(company: dict[str, Any] | str, job: dict[str, Any], payer: dict[str, 
         # goes on to the lines below, so nothing is cut short. Figures of $10 million and more
         # (a totals row, most often) widen the money columns and the type gets smaller to fit, so
         # the columns stay under their headings and inside the margin.
+        # The item column is as wide as the longest item code, "31 00 00" or up to 12 characters.
         widths = [5, 15, 12, 12, 12, 11, 11, 12, 4, 12, 11]
         heads = ["Item", "Description", "Scheduled", "Previous", "This period", "Stored", "Qty to date", "To date", "%", "Balance", "Retainage"]
         pct_ret = int(invoice.get("retainage_pct", job.get("retainage_pct")) or 0)   # as held on this pay app (R4-07)
@@ -409,6 +410,8 @@ def render(company: dict[str, Any] | str, job: dict[str, Any], payer: dict[str, 
         largest = max(sum(abs(a) for a, _b in rows_in), sum(abs(b) for _a, b in rows_in)) + terms_for(job, invoice)["op_scheduled_cents"]
         need = len(f"{'-' if any(a < 0 or b < 0 for a, b in rows_in) else ''}{largest / 100:,.2f}")
         widths = [max(w, need) if i in (2, 3, 4, 5, 7, 9, 10) else w for i, w in enumerate(widths)]
+        lines_in = sheet_rows(job, invoice)
+        widths[0] = min(12, max([widths[0], *(len(" ".join(str(r["item"]).split())) for r in lines_in)]))
         size = min(SHEET_SIZE, (PAGE_W - 2 * MARGIN) / ((sum(widths) + len(widths) - 1) * 0.6))
 
         def row_text(cells: list[str]) -> str:
@@ -443,7 +446,7 @@ def render(company: dict[str, Any] | str, job: dict[str, Any], payer: dict[str, 
             y -= 12
 
         totals = [0, 0, 0, 0, 0, 0]  # scheduled, previous, this period, stored, to date, retainage
-        for r in sheet_rows(job, invoice):
+        for r in lines_in:
             put([_fit(r["item"], widths[0]),
                  *(f"{r[k] / 100:,.2f}" for k in ("scheduled", "previous", "this_period", "stored")),
                  _fit(r["qty"], widths[6]), f"{r['to_date'] / 100:,.2f}",
