@@ -34,7 +34,7 @@ function newJob(draft) {
 
 test("the retainage a new job starts at: the client's usual, else its type's", () => {
   assert.equal(jobs.newJobRetainage(null, ""), null);
-  for (const [kind, pct] of [["gc", 10], ["public", 10], ["sub", 10], ["owner", 0], ["homeowner", 0]]) assert.equal(jobs.newJobRetainage(null, kind), pct, kind);
+  for (const [kind, pct] of [["gc", 10], ["public", null], ["sub", 10], ["owner", 0], ["homeowner", 0]]) assert.equal(jobs.newJobRetainage(null, kind), pct, kind);
   assert.equal(jobs.newJobRetainage({ retainage_default: 10 }), 10);
   assert.equal(jobs.newJobRetainage({ retainage_pct: 5, retainage_default: 5 }, "gc"), 5, "the playbook's own figure wins");
   assert.equal(jobs.newJobRetainage({ retainage_pct: 0, retainage_default: 0 }, "gc"), 0, "a usual 0 is 0");
@@ -45,7 +45,7 @@ test("New job prefills Retainage % from the client picked, and keeps what was ty
   assert.match(newJobBox(newJob()), /value=""/, "no client yet: blank");
   assert.match(newJobBox(newJob({ client_mode: "existing", customer: "Northline GC" })), /value="10"/);
   assert.match(newJobBox(newJob({ client_mode: "new", customer: "Lee Home", client_type: "homeowner" })), /value="0"/);
-  assert.match(newJobBox(newJob({ client_mode: "new", customer: "City of Decatur", client_type: "public" })), /value="10"/);
+  assert.match(newJobBox(newJob({ client_mode: "new", customer: "City of Decatur", client_type: "public" })), /value=""/);
   // A figure left over from an earlier client follows the new one until the person types.
   assert.match(newJobBox(newJob({ client_mode: "existing", customer: "Northline GC", retainage_pct: "0" })), /value="10"/);
   assert.match(newJobBox(newJob({ client_mode: "existing", customer: "Northline GC", retainage_pct: "0", retainage_touched: true })), /value="0"/);

@@ -353,5 +353,58 @@ class AVisitAfterTheWorkIsDone(unittest.TestCase):
                 compliance.set_job_liens(state, "j1", {"later_work": bad}, "Pat")
 
 
+class PublicRetainage(unittest.TestCase):
+    """Item 7: a public client's job doesn't start at 10%, and over 5% on a Georgia state or local job says so."""
+
+    def make(self, retainage=None, **kw):
+        from test_playbook_required import new_job, new_state
+        state = new_state()
+        return state, new_job(state, name="School gym", client="Decatur Schools", client_type="public", retainage_pct=retainage, **kw)
+
+    def test_a_blank_is_asked_and_nothing_is_a_normal_answer(self):
+        self.assertIsNone(domain.jobinfo.default_retainage_pct({"client_type": "public"}))
+        self.assertEqual(domain.jobinfo.default_retainage_pct({"client_type": "public", "retainage_pct": 5}), 5, "the playbook's own figure")
+        with self.assertRaises(domain.GateError) as e:
+            self.make()
+        self.assertEqual(list(e.exception.fields), ["retainage_pct"])
+        for pct in (0, 5, 10):
+            state, job = self.make(pct)
+            self.assertEqual(job["retainage_pct"], pct)
+        self.assertIsNone(domain.job_view(*self.make(0))["retainage_usual"], "0% is a normal answer: nothing to warn about")
+
+    def notice(self, pct, owner="", client_type="gc", address=GA, line=None, draft=None):
+        state = company(client_type, address=address, retainage_pct=pct)
+        job = state["jobs"][0]
+        if owner:
+            job["prompt_pay"] = {"owner": owner}
+        if line is not None:
+            job["sov"] = {"lines": [{"id": "l1", "retainage_pct": line}]}
+        if draft is not None:
+            job["invoices"].append({"id": "i2", "number": "PA-2", "status": "draft", "amount_cents": 1, "retainage_pct_override": draft})
+        return domain.jobinfo.public_retainage_notice(state, job)
+
+    def test_over_five_percent_on_a_state_or_local_job_says_the_rule_and_its_exceptions(self):
+        text = self.notice(10, "public")
+        for words in ("10%", "O.C.G.A. 13-10-80", "5%", "state DOT road", "$250,000 or less", "45 days or less", "July 1, 2025", "$150,000"):
+            self.assertIn(words, text)
+        self.assertTrue(self.notice(6, "small_local"))
+        for quiet in (dict(pct=5, owner="public"), dict(pct=0, owner="public"), dict(pct=10, owner="federal"), dict(pct=10, owner="private"), dict(pct=10),
+                      dict(pct=10, owner="public", address="1 Main St, Rochester, NY 14604")):
+            self.assertEqual(self.notice(**quiet), "", quiet)
+
+    def test_a_public_client_whose_kind_isnt_said_is_told_when_it_applies(self):
+        self.assertIn("If the owner is the state or a local government", self.notice(10, client_type="public"))
+
+    def test_a_line_or_this_pay_apps_own_percent_counts_too(self):
+        self.assertIn("10%", self.notice(5, "public", line=10))
+        self.assertIn("8%", self.notice(5, "public", draft=8))
+
+    def test_nobodys_rate_is_changed(self):
+        state, job = self.make(10)
+        prompt_pay.set_terms(state, job["id"], {"owner": "public"}, "Pat", D("2026-11-27"))
+        self.assertTrue(domain.job_view(state, job)["retainage_notice"])
+        self.assertEqual(job["retainage_pct"], 10)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -273,11 +273,17 @@ export function newJobRetainageValue(known, clientType) {
   return pct === null ? "" : String(pct);
 }
 
+// A public client has no usual figure: the box stays blank and says why (Dec 24).
+const asksRetainage = (known, type) => newJobRetainage(known, type) === null && (unesc((known && known.client_type) || "") || type) === "public";
+
 export function prefillRetainage() {
   const form = document.querySelector('[data-form-key="newjob"]');
   const box = form?.querySelector('[data-field="retainage_pct"]');
+  const known = knownPayer(form?.querySelector('[data-field="customer"]')?.value), type = form?.querySelector('[data-field="client_type"]')?.value || "";
+  const hint = document.getElementById("nj-public-retainage");
+  if (hint) hint.hidden = !asksRetainage(known, type);
   if (!box || (formDraft.newjob || {}).retainage_touched) return;
-  box.value = newJobRetainageValue(knownPayer(form.querySelector('[data-field="customer"]')?.value), form.querySelector('[data-field="client_type"]')?.value || "");
+  box.value = newJobRetainageValue(known, type);
 }
 
 // ---------- Import contract (G4, S12) ----------
@@ -554,6 +560,7 @@ export const views = {
             ${jf.address}
             ${jf.contract_cents}
             ${jf.retainage_pct}
+            <p class="span-2 sub" id="nj-public-retainage" ${asksRetainage(known, draftValue("newjob", "client_type")) ? "" : "hidden"}>Public jobs vary, so enter the retainage in your contract. 0 is a normal answer. Many Georgia state and local contracts hold no more than 5%.</p>
             ${(state.payers || []).length ? `<div class="span-2 form-inline client-choice" role="group" aria-label="Client">
               ${[["existing", "Existing client"], ["new", "New client"]].map(([key, label]) => `<button type="button" class="${mode === key ? "btn" : "btn secondary"} small" data-action="nj-client-mode" data-mode="${key}" aria-pressed="${mode === key}">${label}</button>`).join("")}
             </div>` : ""}

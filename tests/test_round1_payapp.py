@@ -129,11 +129,11 @@ class OneTapToConfirmAFile(Case):
 
 
 class RetainageDefault(unittest.TestCase):
-    """Item 1: 10% for GC, public and lower-tier clients, 0% for owners and homeowners, unless the
+    """Item 1: 10% for GC and lower-tier clients, 0% for owners and homeowners, unless the
     client's playbook says its usual retainage; carried onto a new job; existing jobs unchanged."""
 
     def test_by_client_type_unless_the_playbook_says(self):
-        for kind, pct in (("gc", 10), ("public", 10), ("sub", 10), ("owner", 0), ("homeowner", 0)):
+        for kind, pct in (("gc", 10), ("sub", 10), ("owner", 0), ("homeowner", 0)):
             self.assertEqual(default_retainage_pct({"client_type": kind}), pct, kind)
         self.assertEqual(default_retainage_pct({"client_type": "homeowner", "retainage_pct": 5}), 5)
         self.assertEqual(default_retainage_pct({"client_type": "gc", "retainage_pct": 0}), 0)

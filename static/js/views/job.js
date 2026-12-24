@@ -19,6 +19,7 @@ import { sovCardHtml, progressDone } from "./job-sov.js";
 import { recordCardHtml } from "./job-record.js";
 import { retainageReceivedHtml, postAsking } from "./takeoff.js";
 import { moneyCardHtml } from "./job-money.js";
+import { retainageNoticeHtml } from "./payapps.js";
 import { promptPayJobHtml, acceptingHtml, acceptingLine } from "./promptpay.js";
 import { playbookMissingHtml, jobPaperworkHtml } from "./job-paperwork.js";
 import { earlierCardHtml, earlierLinkHtml, lineRetainageHtml, releaseCardHtml } from "./job-payapp-core.js";
@@ -378,6 +379,7 @@ export const views = {
             ${j.can_delete && may("delete") ? `<button class="btn secondary danger-text" data-action="delete-job" data-id="${j.id}" data-name="${j.name}"${j.invoices.length ? ` data-drafts="${j.invoices.length}"` : ""}>Delete job</button>` : ""}
           </div>
         </div>` : ""}
+      ${retainageNoticeHtml(j)}
       ${playbookMissingHtml(j)}
       ${standingCardHtml(j)}
       ${jobTasksHtml(tasks, blockers)}

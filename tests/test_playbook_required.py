@@ -256,7 +256,7 @@ class OlderClientTests(unittest.TestCase):
         payer = older_client(state, ap_email="o@old.example", phone="(404) 555-0111")
         del payer["client_type"]
         self.assertEqual(list(self.refused_fields(state)), ["client_type"])
-        domain.create_job(state, "Deck", "Old Client", 100_000, address="1 Elm St", client_type="public")
+        domain.create_job(state, "Deck", "Old Client", 100_000, address="1 Elm St", client_type="public", retainage_pct=0)
         self.assertEqual((payer["client_type"], payer["role"]), ("public", "Owner"))
 
     def test_their_running_jobs_arent_held_up(self):

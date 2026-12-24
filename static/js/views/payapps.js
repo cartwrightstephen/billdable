@@ -182,7 +182,10 @@ function undeliveredHtml(inv) {
 }
 
 // A GC, public or lower-tier job billed at 0% when the client usually holds some (round 1, item 1).
+// Over 5% on a Georgia state or local job (domain/jobinfo.py public_retainage_notice): said, never changed.
+export const retainageNoticeHtml = (j) => (j.retainage_notice ? `<p class="notice retainage-public" role="note">${j.retainage_notice}</p>` : "");
 function retainageZeroHtml(j) {
+  if (j.retainage_notice) return retainageNoticeHtml(j);
   if (Number(j.retainage_pct) || !Number(j.retainage_usual)) return "";
   return `<p class="notice retainage-zero">Retainage is 0% on this job. ${j.payer.name || "The client"} usually holds ${Number(j.retainage_usual)}%.</p>`;
 }

@@ -713,17 +713,18 @@ export const CLIENT_TYPES = [
 ];
 
 // The retainage a new job starts at (domain.jobinfo.default_retainage_pct, Round 1 item 1): the
-// client playbook's Usual retainage %, else 10% for a general contractor, a public agency and a
-// higher-tier sub, none for an owner or homeowner. A saved client goes by its own type; a type
+// client playbook's Usual retainage %, else 10% for a general contractor and a higher-tier sub, none
+// for an owner or homeowner; a public agency has no usual figure and is asked (null). A saved client goes by its own type; a type
 // picked on New job counts only for a new client or a saved one without a type (a type left in the
 // form from another client, or read from a contract, doesn't). null: no client or type picked yet.
-export const RETAINAGE_BY_TYPE = { gc: 10, public: 10, sub: 10 };
+export const RETAINAGE_BY_TYPE = { gc: 10, public: null, sub: 10 };
+const typeRetainage = (type) => (type in RETAINAGE_BY_TYPE ? RETAINAGE_BY_TYPE[type] : 0);
 export function newJobRetainage(known, clientType = "") {
   const saved = known && known.retainage_pct;
   if (saved !== undefined && saved !== null && saved !== "") return Number(saved);
   const own = known && unesc(known.client_type || "");
-  if (own) return known.retainage_default !== undefined && known.retainage_default !== null ? Number(known.retainage_default) : RETAINAGE_BY_TYPE[own] || 0;
-  if (clientType) return RETAINAGE_BY_TYPE[clientType] || 0;
+  if (own) return known.retainage_default !== undefined && known.retainage_default !== null ? Number(known.retainage_default) : typeRetainage(own);
+  if (clientType) return typeRetainage(clientType);
   if (known && known.retainage_default !== undefined && known.retainage_default !== null) return Number(known.retainage_default);
   return null;
 }

@@ -3025,6 +3025,7 @@ def job_view(state: dict[str, Any], job: dict[str, Any], today: date | None = No
         p["id"] = retainage_payment_id(p, n)
     out["payer"] = deepcopy(_payer(state, job["payer_id"]))
     out["retainage_usual"] = default_retainage_pct(out["payer"])   # the pay app warns at 0% (round 1, item 1)
+    out["retainage_notice"] = "" if job.get("closed") else public_retainage_notice(state, job)   # over 5% on a Georgia state or local job
     out["can_delete"] = can_delete_job(job)
     out["can_undo_done"] = can_undo_done(job)
     out["close_blocker_items"] = close_blocker_items(job)
@@ -6829,6 +6830,9 @@ def create_job(
         errors["contract_cents"] = f"Enter a contract amount up to {money(MAX_AMOUNT_CENTS)}."
     if retainage_pct is not None and (not isinstance(retainage_pct, int) or isinstance(retainage_pct, bool) or not 0 <= retainage_pct <= 20):
         errors["retainage_pct"] = "Enter a retainage from 0 to 20 percent."
+    # No usual figure for this client (a public agency): it is asked, and 0 is an answer (Dec 24).
+    if retainage_pct is None and customer_name and not near and default_retainage_pct(payer if payer and payer.get("client_type") else {**(payer or {}), "client_type": client_type or (payer or {}).get("client_type")}) is None:
+        errors["retainage_pct"] = "Enter the retainage in your contract. Public jobs vary, and 0 is fine."
     # ---- schedule of values at New job (Nov 3 Decision 1) ----
     schedule = None
     if auto_schedule and schedule_lines:
