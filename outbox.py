@@ -30,7 +30,7 @@ STUCK_MINUTES = 30  # an email still "sending" after this long died mid-send and
 def _snapshot(state: dict, user: dict | None) -> dict:
     """The reply, with only the To Do rows this person's permissions cover, as /api/state sends
     them (Round 2 decision 2: a change order to price is for those who can manage jobs)."""
-    return domain.light_snapshot(state, perms=profiles.perms_of(user, state) if user else None)
+    return domain.light_snapshot(state, perms=profiles.perms_of(user, state) if user else None, user_id=user["id"] if user else None)
 
 
 def deliver_queued(site, company_id: str, user: dict, only: set | None = None, rid: str = "") -> dict | None:

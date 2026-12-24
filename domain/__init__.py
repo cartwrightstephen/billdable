@@ -3265,9 +3265,10 @@ def email_moot(job: dict[str, Any], e: dict[str, Any]) -> str:
 
 
 def light_snapshot(state: dict[str, Any], now: datetime | None = None, perms: list[str] | None = None,
-                   today: Any = "") -> dict[str, Any]:
+                   today: Any = "", user_id: str | None = None) -> dict[str, Any]:
     """What /api/state sends: bounded by the open work, not by the company's whole history.
     perms: the signed-in person's permissions; a To Do row for one they don't hold is left out.
+    user_id: theirs, for the pay apps that wait on their signature (rows_with_perms).
     today: the day the page says it is where the person is (local_today: within a day of UTC's),
     so the To Do rows and dates match their day (Nov 27: "No job record yesterday" went by UTC)."""
     day = date.fromisoformat(local_today(today, now)) if today else None
@@ -3337,7 +3338,7 @@ def light_snapshot(state: dict[str, Any], now: datetime | None = None, perms: li
     out["pending_email_failures"] = len(failures)
     out["audit_total"] = len(state.get("audit", []))
     # Today's queue, drawn from the same rows as the daily email (R4-10).
-    out["today_rows"] = rows_with_perms(today_rows(state, now, today=day), perms)
+    out["today_rows"] = rows_with_perms(today_rows(state, now, today=day), perms, user_id)
     # The To Do list's own tasks (G5): open ones, and those done in the last 30 days.
     out["tasks"] = visible_tasks(state, now)
     out["task_assignments"] = deepcopy(state.get("task_assignments") or {})
@@ -3370,10 +3371,25 @@ def add_invoice_emails(state: dict[str, Any], job: dict[str, Any], view: dict[st
             inv["emails"] = mark_moot(state, [delivery.public({k: deepcopy(e[k]) for k in keep if k in e}) for e in reversed(mine[-10:])])
 
 
-def rows_with_perms(rows: list[dict[str, Any]], perms: list[str] | None) -> list[dict[str, Any]]:
+def rows_with_perms(rows: list[dict[str, Any]], perms: list[str] | None, user_id: str | None = None) -> list[dict[str, Any]]:
     """The rows this person is shown: a row with a perm (a change order to price, decision 2) only
-    for those who hold it. None: everyone's rows (tests, scripts)."""
-    return rows if perms is None else [r for r in rows if not r.get("perm") or r["perm"] in perms]
+    for those who hold it, and a pay app to sign (for_user) only for the one who signs it. Someone
+    who signs it and sends it sees the row to sign, not also the one that waits for signatures.
+    perms and user_id None: everyone's rows (tests, scripts)."""
+    if perms is None and user_id is None:
+        return rows
+    mine = [r for r in rows if (perms is None or not r.get("perm") or r["perm"] in perms)
+            and (not r.get("for_user") or r["for_user"] == user_id)]
+    to_sign = {r["invoice_id"] for r in mine if r.get("for_user")}
+    return [r for r in mine if not (r["kind"] == "ready" and r["invoice_id"] in to_sign)]
+
+
+def signature_words(names: list[str]) -> str:
+    """"Ana's signature", "Ana's and Ben's signatures", "3 signatures": who a pay app waits for
+    (static/js/format.js signatureWords says the same)."""
+    if len(names) > 2:
+        return f"{len(names)} signatures"
+    return " and ".join(f"{n}'s" for n in names) + (" signature" if len(names) == 1 else " signatures")
 
 
 def _day_words(value: Any) -> str:
@@ -3427,13 +3443,16 @@ def today_rows(state: dict[str, Any], now: datetime | None = None, today: date |
     co_id, email_id, item_id}. label and tone are the pill ("Ready to send", green); text the line
     under the job name; note a reason shown after it on Today only; button the main button's
     words (the app maps `kind` to what it does); path the app page that does it.
-    Kinds: email_failed, says_done, blocked, ready, waiver, not_billed, due_soon, new_job,
+    Kinds: email_failed, says_done, blocked, ready, sign, waiver, not_billed, due_soon, new_job,
     follow_up, approved, inbox. "approved" is a pay app the customer approved with a date to pay:
     waiting, not due, so it has no button.
     The To Do list (T3, G5) adds key (kind:job_id:item), due (YYYY-MM-DD: the client's next pay app
     cutoff for a pay app to send or bill, the follow-up day, the day the client said they'd pay,
     else today), ball_in_court ("us" or "client") and assignee_id/assignee_name
-    (domain/tasks.py decorate_rows)."""
+    (domain/tasks.py decorate_rows).
+    A pay app that waits on its approvers has one "sign" row for each who hasn't signed this
+    version, with for_user (their id) and for_name, and its "ready" row says who it waits for:
+    rows_with_perms gives each person theirs."""
     now = now or datetime.now(timezone.utc)
     today = today or now.date()   # the viewer's own day when the page sent it (light_snapshot)
     jobs = {j["id"]: j for j in state.get("jobs", []) if not j.get("closed")}
@@ -3505,8 +3524,21 @@ def today_rows(state: dict[str, Any], now: datetime | None = None, today: date |
             changes = draft.get("pencil_status") == "corrections"
             said = {"agreed": "The client agreed to it. ", "corrections": f"The client wants changes{': ' + draft['pencil_note'] if draft.get('pencil_note') else ''}. Fix it, then "}.get(draft.get("pencil_status"), "")
             email = "" if str(payer.get("ap_email") or "").strip() else f"{'add' if changes else 'Add'} the pay app email for {payer.get('name', 'the client')}, then "
-            add(1, "ready", job, "Ready to send", "green", f"{draft['number']} for {money(draft['amount_cents'])} to {payer.get('approver') or payer.get('name', '')} is ready. "
-                f"{said}{email}Review & send.", "Review & send", f"/money/pay-app/{job['id']}/{draft['id']}", invoice_id=draft["id"], due=cutoff_day)
+            what, to = f"{draft['number']} for {money(draft['amount_cents'])}", payer.get("approver") or payer.get("name", "")
+            page = f"/money/pay-app/{job['id']}/{draft['id']}"
+            # Its documents are in; the approvers sign this version before it can go (domain/jobrules.py).
+            unsigned = [p for p in approval_view(state, job, draft)["required"] if not p["approved_at"]] if draft["status"] == "awaiting_approval" else []
+            if unsigned:
+                signs = signature_words([p["name"] for p in unsigned])
+                add(2.2, "ready", job, f"Waiting for {signs}", "copper", f"{what} to {to} needs {signs}. {said}{email}Review & send once it is signed.",
+                    "Review & send", page, invoice_id=draft["id"], due=cutoff_day, waits="1")
+            else:
+                add(1, "ready", job, "Ready to send", "green", f"{what} to {to} is ready. {said}{email}Review & send.", "Review & send", page,
+                    invoice_id=draft["id"], due=cutoff_day)
+            # One the client wants changed isn't asked for yet: the change would clear the signature.
+            for p in [] if changes else unsigned:
+                add(1, "sign", job, "To sign", "amber", f"{draft['number']} for {job['name']} needs your signature. It is {money(draft['amount_cents'])} to {to}.",
+                    "Review & sign", page, invoice_id=draft["id"], due=cutoff_day, for_user=p["id"], for_name=p["name"], perm=APPROVE_PERM)
         elif job.get("waiver_due") and not job.get("waiver_sent"):
             released = any(r.get("waiver_due") and not r.get("waiver_sent") for r in job.get("retainage_waivers", []))
             owing = [inv for inv in job["invoices"] if inv.get("waiver_due") and not inv.get("waiver_sent")]
@@ -3545,8 +3577,7 @@ def today_rows(state: dict[str, Any], now: datetime | None = None, today: date |
             else:
                 add(7, "finish", job, "Ready to finish", "green", "Ready to finish the job. Finish job.", "Finish job")
         # A cutoff makes the job's row more urgent, and says so.
-        if due_soon and len(out) > before:
-            row = out[-1]
+        for row in out[before:] if due_soon else []:
             cutoff = term_text("Pay app due to", style)
             if cutoff not in row["text"]:
                 row["text"] += f" {cutoff} {payer.get('name', '')} by {_day_words(due[0].isoformat())}."
@@ -3676,6 +3707,7 @@ def dismiss_row(state: dict[str, Any], job_id: str, key: str, actor: str = "owne
 DIGEST_NOUNS = {
     "email_failed": ("email that didn't go out", "emails that didn't go out"), "says_done": ("job that may be done", "jobs that may be done"),
     "blocked": ("pay app missing supporting documents", "pay apps missing supporting documents"), "ready": ("pay app to send", "pay apps to send"),
+    "sign": ("pay app to sign", "pay apps to sign"), "waits": ("pay app waiting for a signature", "pay apps waiting for signatures"),
     "waiver": ("waiver", "waivers"), "due_soon": ("pay app due soon", "pay apps due soon"), "follow_up": ("follow-up", "follow-ups"),
     "not_billed": ("job to bill", "jobs to bill"), "new_job": ("new job to bill", "new jobs to bill"), "inbox": ("Inbox item", "Inbox items"),
     "closeout": ("job missing closeout documents", "jobs missing closeout documents"), "retainage": ("retainage to ask for", "retainages to ask for"),
@@ -3723,7 +3755,7 @@ def daily_digest(state: dict[str, Any], base: str = "", now: datetime | None = N
         return r["kind"] not in WEEKLY_DIGEST_KINDS or _digest_week_day(by_id.get(r["job_id"]), now.date())
 
     # A row said once (a Georgia waiver now in effect) goes in the email on its day only.
-    rows = [r for r in rows_with_perms(today_rows(state, now), perms) if r["kind"] in DIGEST_NOUNS and due_now(r) and this_week(r)
+    rows = [r for r in rows_with_perms(today_rows(state, now), perms, user_id) if r["kind"] in DIGEST_NOUNS and due_now(r) and this_week(r)
             and (r.get("digest_on") or day) == day]
     if team_perms is not None:
         # A row assigned to someone whose permissions don't cover it (a change order to price, for
@@ -3736,7 +3768,8 @@ def daily_digest(state: dict[str, Any], base: str = "", now: datetime | None = N
         return None
     counts: dict[str, int] = {}
     for r in rows:
-        counts[r["kind"]] = counts.get(r["kind"], 0) + 1
+        noun = "waits" if r.get("waits") else r["kind"]
+        counts[noun] = counts.get(noun, 0) + 1
     style = billing_style(state)
     parts = [term_text(f"{n} {DIGEST_NOUNS[k][0] if n == 1 else DIGEST_NOUNS[k][1]}", style) for k, n in counts.items()]
     if tasks:

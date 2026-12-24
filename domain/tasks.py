@@ -42,9 +42,10 @@ DONE_TASKS_SHOWN_DAYS = 30
 
 
 def row_key(row: dict[str, Any]) -> str:
-    """kind:job_id:item, the same for the same row from one snapshot to the next."""
+    """kind:job_id:item, the same for the same row from one snapshot to the next. A pay app to sign
+    has a row for each approver, so whose it is comes last."""
     item = row.get("invoice_id") or row.get("co_id") or row.get("item_id") or row.get("email_id") or ""
-    return f"{row.get('kind', '')}:{row.get('job_id', '')}:{item}"
+    return f"{row.get('kind', '')}:{row.get('job_id', '')}:{item}" + (f":{row['for_user']}" if row.get("for_user") else "")
 
 
 def decorate_rows(state: dict[str, Any], rows: list[dict[str, Any]], today: date) -> list[dict[str, Any]]:
@@ -61,7 +62,9 @@ def decorate_rows(state: dict[str, Any], rows: list[dict[str, Any]], today: date
         row["ball_in_court"] = "client" if row["kind"] in CLIENT_KINDS else "us"
         a = assigned.get(row["key"]) or {}
         job = jobs.get(row.get("job_id")) or {}
-        if a.get("assignee_id"):
+        if row.get("for_user"):   # only they can sign it, whoever has the job
+            row["assignee_id"], row["assignee_name"] = row["for_user"], row.get("for_name", "")
+        elif a.get("assignee_id"):
             row["assignee_id"], row["assignee_name"] = a["assignee_id"], a.get("assignee_name", "")
         else:
             row["assignee_id"] = str(job.get("assignee_id") or "")
@@ -268,7 +271,9 @@ def assign_row(state: dict[str, Any], key: Any, body: dict[str, Any], members: d
     said = []
     if "assignee_id" in body:
         uid, name = _assignee(members, body.get("assignee_id"))
-        if uid != entry.get("assignee_id", ""):
+        if row.get("for_user") and uid != row["for_user"]:
+            raise GateError(f"Only {row.get('for_name') or 'the person named'} can sign this one. Who approves pay apps is set in Settings, Company, or for one client in Client playbook.")
+        if not row.get("for_user") and uid != entry.get("assignee_id", ""):
             entry["assignee_id"], entry["assignee_name"] = uid, name
             said.append(f"assigned it to {_who(name)}")
     if "due" in body:
