@@ -1,4 +1,5 @@
 // Small DOM helpers shared by the views.
+import { onSessionEnd, SessionEnded } from "./state.js";
 
 export function moreButton(kind, page) {
   return page && page.entries.length < page.total
@@ -49,8 +50,11 @@ export function cancelConfirm() {
 // An in-page confirmation instead of the browser's confirm(): styled like the app, the focus
 // stays inside it, Escape cancels. The message is plain text. Resolves true for the main button,
 // false for Cancel, and "alt" for altLabel's button when there is one (a second, gentler way out).
+// Signed out while it is open: it closes, and what asked it goes no further (state.js SessionEnded).
+const asking = new Set();
+onSessionEnd(() => { for (const end of asking) end(); asking.clear(); });
 export function askConfirm(message, okLabel = "Yes", danger = false, altLabel = "") {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const back = document.activeElement;
     const dlg = document.createElement("dialog");
     dlg.className = "confirm-dialog";
@@ -80,9 +84,11 @@ export function askConfirm(message, okLabel = "Yes", danger = false, altLabel = 
     row.append(ok);
     dlg.append(text, row);
     document.body.append(dlg);
+    const shut = () => { asking.delete(end); dlg.close(); dlg.remove(); };
+    const end = () => { shut(); reject(new SessionEnded("signed out meanwhile")); };
+    asking.add(end);
     const done = (answer) => {
-      dlg.close();
-      dlg.remove();
+      shut();
       if (back && back.focus) back.focus();
       resolve(answer);
     };

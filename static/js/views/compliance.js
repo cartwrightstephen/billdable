@@ -8,7 +8,7 @@
 // client needs a certificate of insurance and the one on file has expired. It never blocks.
 import { unesc, escDeep, fmtDate } from "../format.js";
 import { askConfirm } from "../dom.js";
-import { field, formErrorLine, formValues, clearForm, tickBox, keptFileInput, chosenFile } from "../forms.js";
+import { field, formErrorLine, formValues, clearForm, tickBox, keptFileInput, chosenFile, stillOn } from "../forms.js";
 import { readJson, sendFile, setNetBanner, ALREADY } from "../net.js";
 import { state, me, currentView, onSessionEnd } from "../state.js";
 import { post, render, toast, can, moreDetails, dayHeader, TRY_AGAIN } from "../app-core.js";
@@ -258,26 +258,25 @@ export const actions = {
     const body = formValues(f);
     body.additional_insured = !!body.additional_insured;
     const file = chosenFile(f, "file");   // read before the save, which forgets the form
-    const r = await post("/api/compliance/docs", body, { formKey: f, quiet: true });
+    // The form is empty and shut from here on, so the next document can be typed while this one's file goes up.
+    const r = await post("/api/compliance/docs", body, { formKey: f, said: file ? "Saved. Sending its file…" : "Saved", then: () => { moreDetails["cdoc-add"] = false; } });
     if (!r || !r.ok) return;
     took(r.data);
     if (file) {
       const up = await sendFile(`/api/compliance/docs/${encodeURIComponent(r.data.doc_id)}/file`, file, file.name);
-      if (!up.ok) { toast(`Saved, but the file didn't upload: ${up.data.error || "try again"}`); await loadCompliance(true); return; }
+      if (!up.ok) { toast(`${body.holder ? `The document for ${body.holder} is saved` : "The document is saved"}, but its file didn't upload: ${up.data.error || "Try again."}`); await loadCompliance(true); return; }
       took(up.data);
+      toast(`${file.name} uploaded.`);
     }
-    clearForm(f);
-    moreDetails["cdoc-add"] = false;
-    toast("Saved");
     render();
   },
   "compliance-upload": async (el) => {
     const form = `cfile-${el.dataset.id}`;
     const file = chosenFile(form, "file");
     if (!file) { toast("Choose the file first."); document.getElementById(`cdoc-file-${el.dataset.id}`)?.focus(); return; }
-    const r = await sendFile(`/api/compliance/docs/${encodeURIComponent(unesc(el.dataset.id))}/file`, file, file.name);
+    const here = stillOn(form), r = await sendFile(`/api/compliance/docs/${encodeURIComponent(unesc(el.dataset.id))}/file`, file, file.name);
     if (!r.ok) { toast(r.data.error || "The file didn't upload."); return; }
-    clearForm(form);
+    if (here()) clearForm(form);
     took(r.data);
     toast(r.data.repeated ? ALREADY : "Uploaded");
     render();
@@ -291,8 +290,8 @@ export const actions = {
     const f = "creq-new";
     const body = formValues(f);
     body.additional_insured = !!body.additional_insured;
-    const r = await post("/api/compliance/requirements", body, { formKey: f });
-    if (r && r.ok) { took(r.data); moreDetails["creq-add"] = false; render(); }
+    const r = await post("/api/compliance/requirements", body, { formKey: f, then: () => { moreDetails["creq-add"] = false; } });
+    if (r && r.ok) { took(r.data); render(); }
   },
   "compliance-delete-req": async (el) => {
     const r = await post(`/api/compliance/requirements/${encodeURIComponent(unesc(el.dataset.id))}/delete`, {});

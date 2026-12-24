@@ -18,7 +18,7 @@ import { changeKept, typedFor, saveTyped } from "../typed.js";
 import { draftValue, clearForm, markClass, markHtml, formMarks, field, moneyField, formValues, formErrors, formDraft, refuseForm } from "../forms.js";
 import { termText } from "../terms.js";
 import { blankWords, dayWordsHtml, fillIn, pickLine, saidToSave, wordsFilling, wordsPicksHtml, answerJob } from "../daywords.js";
-import { askPageAgain, dropPages, fillPage, forgetPages, mayDropPages, pagesAgain, pagesToSave, pagesGoWith, pagesBack, pageSending, removePage, resumePages } from "../daypage.js";
+import { askPageAgain, fillPage, forgetPages, pagesAgain, pagesOnJob, pagesToSave, pageSending, removePage, resumePages } from "../daypage.js";
 import { state, onSessionEnd, currentView, teamData } from "../state.js";
 import { post, notSaved, toast, render, emptyState, nav, setState, HIDDEN_TEXT_WORDS } from "../app-core.js";
 import { pickUpDay, recordDay, typedDayHtml } from "../typedday.js";
@@ -75,8 +75,7 @@ export const RECORD_SECTIONS = [
 // on: the job the form was last drawn for. slot: the entry the device keeps it under (typed.js).
 // pages: the photos of a diary page read into the form (daypage.js), filed by the save.
 export const daily = { checked: new Set(), rows: { co: 1, crew: 1 }, files: {}, uploaded: [], saved: null, open: new Set(), photosDone: new Set(), editing: null, words: blankWords(), pages: [], on: "", slot: "" };
-export function resetDaily(saved = null) {
-  forgetPages(saved);
+export function resetDaily() {
   daily.checked = new Set();
   daily.open = new Set();
   daily.photosDone = new Set();
@@ -89,7 +88,7 @@ export function resetDaily(saved = null) {
   daily.on = "";
   daily.slot = "";
 }
-onSessionEnd(() => resetDaily());
+onSessionEnd(() => { forgetPages(); resetDaily(); });
 
 // The box each section keeps a record's note in: on Edit, a note the server hid (r.hidden) is said to
 // be hidden there, not shown as an empty box, and the save leaves it as it is.
@@ -328,8 +327,8 @@ export const views = {
     // Left for another page and back (which clears forms): the edit is over.
     if (daily.editing && !formDraft.daily) resetDaily();
     if (!formMarks.daily && !formDraft.daily) { daily.words = blankWords(); pagesAgain(); }
-    if (!daily.editing && !openingEdit) pickUpDay(lastDailyJob(), openJobs);   // what was typed here before a reload or a sign-out
     if (!daily.editing) resumePages();
+    if (!daily.editing && !openingEdit) pickUpDay(lastDailyJob(), openJobs);   // what was typed here before a reload or a sign-out
     const ed = daily.editing && openJobs.some(x => x.id === daily.editing.jobId) ? daily.editing : null;
     // With something on the form, a job finished meanwhile leaves the job to be picked: what was
     // typed for it never moves to the only other open job by itself.
@@ -523,7 +522,7 @@ if (typeof document !== "undefined" && document.addEventListener) document.addEv
   } else if (el.id === "daily-job" && currentView === "daily") {
     // Files already up are on the job they went to; they can't come along to another.
     if (daily.uploaded.length) { daily.uploaded = []; toast("The files already uploaded stay on the job they went to."); }
-    rememberDailyJob(el.value); daily.on = esc(el.value);
+    rememberDailyJob(el.value); daily.on = esc(el.value); pagesOnJob(el.value);
     if (daily.words.said.length) toast("Press Fill in the record again to read your words for this job.");
     daily.words.picks = []; daily.words.ask = null;
     render();
@@ -742,23 +741,19 @@ export const actions = {
     focusAfterDraw(() => document.getElementById(`daily-co-desc-${n}`));
   },
   // Edit on a saved job record: the same form, filled in (Nov 26).
-  "daily-edit": async (el, id) => {
+  "daily-edit": (el, id) => {
     const j = state.jobs.find(x => x.id === id);
     const dr = (state.daily_records || []).find(x => x.id === el.dataset.item);
     if (!j || !dr) { toast("That job record isn't here any more. Reload the page."); return; }
-    if (daily.pages.length && !(await mayDropPages())) return;
-    dropPages();
     resetDaily();
     openEdit(editPrefill(j, dr));
     focusAfterDraw(() => document.getElementById("daily-notes"));
   },
   // Edit on any other record: the same form, with its own section (Nov 27 audit).
-  "record-full-edit": async (el, id) => {
+  "record-full-edit": (el, id) => {
     const j = state.jobs.find(x => x.id === id);
     const r = j && (j.records || []).find(x => x.id === el.dataset.item);
     if (!j || !r) { toast("That record isn't here any more. Reload the page."); return; }
-    if (daily.pages.length && !(await mayDropPages())) return;
-    dropPages();
     resetDaily();
     openEdit(recordPrefill(j, r));
     focusAfterDraw(() => document.querySelector("[data-record-section] input, [data-record-section] select, [data-record-section] textarea"));
@@ -804,10 +799,7 @@ export const actions = {
     let s = null;
     try { s = await readyToSave(); } finally { asking = false; }
     const ed = s && s.ed;
-    if (s) await whileSaving("daily", async (save) => {
-      pagesGoWith(save, s.pages.map(p => p.file_id));
-      try { await saveRecord(s, save); } finally { pagesBack(save); }
-    }, ed ? () => currentView === "daily" && daily.editing === ed : null);
+    if (s) await whileSaving("daily", (save) => saveRecord(s, save), ed ? () => currentView === "daily" && daily.editing === ed : null);
   },
 };
 
@@ -850,7 +842,7 @@ async function readyToSave() {
     // The day it says is part of what is saved: set now, so the same record sent again tomorrow, or after a reload, is the same one.
     if (!ed && v.date) (formDraft.daily ||= {}).date ||= v.date;
     const j = state.jobs.find(x => x.id === job);
-    return { ed, job, j, name: j ? j.name : "", v, notes, users, pages, said: ed ? "" : await saidToSave(v),
+    return { ed, job, j, slot: daily.slot, name: j ? j.name : "", v, notes, users, pages, said: ed ? "" : await saidToSave(v),
       checked: new Set(daily.checked), files: daily.files, uploaded: daily.uploaded.slice(), marks: { ...(formMarks.daily || {}) }, unnamed: unnamedOf(daily.files) };
 }
 
@@ -904,9 +896,8 @@ async function saveRecord(s, save) {
     }
     if (r && r.ok) {
       const gone = Number(r.data.pages_gone) || 0;
-      const sentPages = pages.map(p => p.file_id);
-      if (r.mine) { resetDaily(sentPages); clearForm("daily"); }   // saved: the form is empty for the next one, on the same job
-      else forgetPages(sentPages);                                 // the form on the page is another record's
+      forgetPages(save.mark ? save.mark.slot : s.slot);
+      if (r.mine) { resetDaily(); clearForm("daily"); }   // saved: the form is empty for the next one, on the same job
       const words = [savedWords(notes.trim(), entries), pages.length > gone ? `the photo of the page` : ""].filter(Boolean).join(", ");
       const name = j ? j.name : "";
       const last = (state.daily_records || []).filter(x => x.job_id === job).slice(-1)[0];

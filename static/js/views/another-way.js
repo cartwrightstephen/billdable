@@ -3,7 +3,7 @@
 // went and its proof. The server's side is domain/another_way.py.
 import { esc, unesc, money, fmtDateTime } from "../format.js";
 import { askConfirm } from "../dom.js";
-import { field, formErrorLine, refuseForm, formValues, keptFileInput, chosenFile, clearForm, draftValue } from "../forms.js";
+import { field, formErrorLine, refuseForm, formValues, keptFileInput, chosenFile, clearForm, draftValue, stillOn } from "../forms.js";
 import { readJson, sendFile } from "../net.js";
 import { termText } from "../terms.js";
 import { state, formOpen, onSessionEnd } from "../state.js";
@@ -108,25 +108,25 @@ export function isRecorded(inv, body) {
 
 // After a save with no answer, or a refusal of the one tapped again after it: what is true now. It was
 // recorded (its proof goes up then), or it went some other way meanwhile, or it is still a draft (null).
-async function whatBecame(id, invId, body, file, key) {
+async function whatBecame(id, invId, body, file, key, here) {
   if (!state) return null;   // signed out
   unsaid.set(invId, { file, asking: true });
   await load();
   const inv = ((state && state.jobs.find(x => x.id === id)) || { invoices: [] }).invoices.find(i => i.id === invId);
   if (!inv || DRAFT.includes(inv.status)) { unsaid.set(invId, { file }); return null; }
-  if (isRecorded(inv, body)) return finished(id, inv, file, key, `${unesc(inv.number)} was recorded as submitted.`);
+  if (isRecorded(inv, body)) return finished(id, inv, file, key, `${unesc(inv.number)} was recorded as submitted.`, here);
   unsaid.delete(invId);
-  clearForm(key);
+  if (here()) clearForm(key);
   render();
   toast(`${unesc(inv.number)} has gone out already, and not as you entered it. Yours wasn't recorded.`);
   return { ok: false };
 }
 
+// here: whether the form tapped is still the one on the page.
 // Recorded: the form is done with, and the proof chosen on it goes up.
-async function finished(id, inv, file, key, said) {
+async function finished(id, inv, file, key, said, here) {
   unsaid.delete(inv.id);
-  clearForm(key);
-  formOpen[key] = false;
+  if (here()) { clearForm(key); formOpen[key] = false; }
   if (!file) { render(); if (said) toast(said); return { ok: true }; }
   const why = await uploadProof(id, inv.id, file, key);
   await load();
@@ -266,7 +266,7 @@ export const actions = {
     const j = state.jobs.find(x => x.id === id);
     const inv = j && j.invoices.find(i => i.id === invId && DRAFT.includes(i.status));
     if (!inv) { toast(termText("This pay app has gone out already.")); return null; }
-    const v = formValues(key), today = localDay(new Date());
+    const v = formValues(key), today = localDay(new Date()), here = stillOn(key);
     const errors = {};
     if (!v.how) errors.how = "Pick how you submitted it.";
     if (!v.on) errors.on = "Enter the day you submitted it.";
@@ -279,8 +279,9 @@ export const actions = {
     const pre = await post(`/api/jobs/${id}/submit-another-way`, { ...body, check_only: true }, { quiet: true, ownRefusal: true });
     if (!pre || !pre.ok) {
       // Saved again, as the page said to: the first one was in.
-      const became = unsaid.has(invId) ? await whatBecame(id, invId, body, file, key) : null;
+      const became = unsaid.has(invId) ? await whatBecame(id, invId, body, file, key, here) : null;
       if (became) return became;
+      if (pre && !pre.mine) return pre;
       const fields = pre && pre.data && pre.data.fields;
       if (fields && Object.keys(fields).length) refuseForm(key, fields);
       else if (pre && pre.status === 409) showRefused(pre.data, el);
@@ -288,17 +289,17 @@ export const actions = {
     }
     if (!(await askConfirm(outsideConfirmText(inv, v), "Record as submitted"))) return null;
     const r = await post(`/api/jobs/${id}/submit-another-way`, body, { formKey: key, close: key });
-    if (!r) return whatBecame(id, invId, body, file, key);
+    if (!r) return whatBecame(id, invId, body, file, key, here);
     if (!r.ok) return sendRefused(id, r);
-    await finished(id, inv, file, key, "");
+    await finished(id, inv, file, key, "", here);
     return r;
   },
   "add-submission-proof": async (el, id) => {
-    const key = `proof-${el.dataset.inv}`, file = chosenFile(key, "proof");
+    const key = `proof-${el.dataset.inv}`, file = chosenFile(key, "proof"), here = stillOn(key);
     if (!file) { toast("Choose the file first."); document.getElementById(`${key}-file`)?.focus(); return; }
     const why = await uploadProof(id, el.dataset.inv, file, key);
     if (why) { toast(`The file didn't upload: ${why}`); return; }
-    clearForm(key);
+    if (here()) clearForm(key);
     unsaid.delete(el.dataset.inv);
     await load();
     render();

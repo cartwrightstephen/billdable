@@ -284,8 +284,10 @@ export const actions = {
   "cf-save": async (el, id) => {
     const tpl = el.dataset.tpl, d = drafts[tpl];
     if (!d) return;
+    const sent = JSON.stringify(matchBody(d));
     const r = await post(`/api/payers/${encodeURIComponent(id)}/client-forms/${tpl}/match`, matchBody(d));
-    if (r && r.ok) { took(id, r.data); editing.delete(tpl); delete drafts[tpl]; for (const k of Object.keys(byPayapp)) delete byPayapp[k]; render(); }
+    // A match changed since the tap wasn't in it: that stays, to be saved.
+    if (r && r.ok) { took(id, r.data); if (drafts[tpl] === d && JSON.stringify(matchBody(d)) === sent) { editing.delete(tpl); delete drafts[tpl]; } for (const k of Object.keys(byPayapp)) delete byPayapp[k]; render(); }
   },
   "cf-send": async (el, id) => {
     const value = (document.getElementById(`cf-send-${id}`) || {}).value;

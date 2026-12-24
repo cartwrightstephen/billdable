@@ -11,6 +11,8 @@
 // text is kept on the device (typed.js) has one id for its save from the first word on, kept with the
 // text: a save whose answer was lost is still that save after a reload, on another job, or in another tab.
 
+import { me } from "./state.js";
+
 export const SEND_HEADER = "X-Duracash-Request";
 const LOOSE_MS = 10 * 60 * 1000;
 const kept = new Map();   // key -> {id, form, slot: the filling of a kept form it is for, path, what, at, main: the save of a kept form, n: when it was last sent, going: how many are on their way, lost: sent, and no answer yet}
@@ -21,6 +23,23 @@ let sent = 0;
 // ("no", or "sure" when only a save that isn't in gets that answer), is in "first" with other words, or "saved".
 let watching = { mark: () => null, main: () => "", changed() {}, busy: () => false, told() {} };
 export function watchSends(fns) { watching = { ...watching, ...fns }; }
+
+// Saves that had no answer when their form was left or cleared, by where they went and what they said: the page told the
+// person to save again, so the same words entered again soon go under the same id, once. While one is still on its way,
+// the same again waits (stillGoing). A number made from the words is kept, not the words, and only for who sent them.
+const left = [];   // the sends themselves, each with whose: the user's id
+const whose = () => (me && me.id) || "";
+function letGo(key, send) {
+  kept.delete(key);
+  if (send.lost && send.said && !send.main) left.push(send);
+}
+const leftOne = (path, said) => {
+  for (let n = left.length; n--;) if (!left[n].lost || (!left[n].going && Date.now() - left[n].at > LOOSE_MS)) left.splice(n, 1);
+  return left.findIndex(s => s.path === path && s.said === said && s.whose === whose());
+};
+const wordsOf = (body) => (body ? mark(body) : "");
+export const STILL = "The last one is still saving. Save again in a moment.";
+export function stillGoing(path, body) { const n = leftOne(path, wordsOf(body)); return n >= 0 && left[n].going > 0; }
 
 // crypto.randomUUID needs a secure page (https or localhost); this doesn't.
 export function newId() {
@@ -34,13 +53,18 @@ export function newId() {
 // another write to the same path (the button's data, the body, or fileKey(file)). mark: the filling it is for, when that may
 // not be the one on the page any more.
 const keyFor = (form, slot, path, what) => JSON.stringify([form, slot, path, what]);
-export function sendOf(path, { form = "", what = "", mark = null } = {}) {
-  const m = form ? mark || watching.mark(form) : null, slot = m ? m.slot : "";
+// body: the words it says, as sent.
+export function sendOf(path, { form = "", what = "", mark: its = null, body = "" } = {}) {
+  const m = form ? its || watching.mark(form) : null, slot = m ? m.slot : "";
   const main = m ? watching.main(m, path) : "";
   let key = main ? JSON.stringify([form, "main", main]) : keyFor(form, slot, path, what);
   let send = kept.get(key);
   if (main && (!send || send.id !== main)) kept.set(key, send = { id: main, form, slot, path, what, at: Date.now(), going: 0, main: true });
   else if (!send || (!send.form && Date.now() - send.at > LOOSE_MS)) kept.set(key, send = { id: newId(), form, slot, path, what, at: Date.now(), going: 0 });
+  const said = wordsOf(body), before = !main && !send.n ? leftOne(path, said) : -1;
+  if (before >= 0) send.id = left.splice(before, 1)[0].id;   // entered again after no answer: still that save
+  send.said = said; send.whose = whose();
+  if (form && !slot) send.at = Date.now();
   send.key = key;
   const n = send.n = ++sent;
   send.going++;
@@ -48,7 +72,7 @@ export function sendOf(path, { form = "", what = "", mark = null } = {}) {
   const tell = (what) => { if (send.main) watching.told(m, what); else if (form) watching.changed(form, send.slot); };
   tell("sent");   // kept before it goes: the page may close while it is on its way
   let answered = false;
-  const done = () => { answered = true; key = send.key; if (kept.get(key) === send) { kept.delete(key); if (form && !send.main) watching.changed(form, send.slot); } };
+  const done = () => { answered = true; send.lost = false; key = send.key; if (kept.get(key) === send) { kept.delete(key); if (form && !send.main) watching.changed(form, send.slot); } };
   return {
     id: send.id, headers: { [SEND_HEADER]: send.id }, done,
     over() { send.going--; if (send.main) setTimeout(() => { if (!answered) tell("lost"); }, 0); },
@@ -76,9 +100,9 @@ function mark(text) {   // cyrb53
 // Forget a form's ids: the one on the page. Another filling of it that is still saving needs its own.
 export function forgetSends(form) {
   const m = watching.mark(form);
-  for (const [key, send] of kept) if (send.form === form && ((m && send.slot === m.slot) || !watching.busy(send.slot))) kept.delete(key);
+  for (const [key, send] of kept) if (send.form === form && ((m && send.slot === m.slot) || !watching.busy(send.slot))) letGo(key, send);
 }
-export function forgetAllSends() { for (const [key, send] of kept) if (!send.slot || !watching.busy(send.slot)) kept.delete(key); }
+export function forgetAllSends() { for (const [key, send] of kept) if (!send.slot || !watching.busy(send.slot)) letGo(key, send); }
 
 // The ids of a filling's uploads, and the same put back when its typed text is picked up again after a reload.
 export function sendsOf(form, slot) {

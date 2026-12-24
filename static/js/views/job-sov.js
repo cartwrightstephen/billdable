@@ -7,7 +7,7 @@ import { askConfirm, focusAfterDraw, savingAttrs } from "../dom.js";
 import { whileSaving, savesForm, isGoing } from "../saving.js";
 import { field, formValues, formErrorLine, refuseForm, refuseCommas, clearForm } from "../forms.js";
 import { termText } from "../terms.js";
-import { state, formOpen, onSessionEnd, currentView, currentJobId } from "../state.js";
+import { state, onSessionEnd, currentView, currentJobId } from "../state.js";
 import { perms, post, toast, render, nav } from "../app-core.js";
 import { qtyImportForJob } from "./data.js";
 import { takeRead, sheetHtml, columnsParam, offerFrom, offerStill, offerHtml, carryFrom, carryBlocked, readBefore, billedOn, MAX_SHEET_FILE } from "../sovfile.js";
@@ -177,8 +177,7 @@ async function sovCorrectSave(jobId) {
   const said = `${unesc(line.description)}: ${unesc(lineQty(line, line.done_milli))} to ${unesc(lineQty(line, milli))}.`
     + (below ? ` ${unesc(lineQty(line, line.sent_qty_milli))} is already billed. Pay apps sent stay as they are, and nothing more is suggested on this line until the field total passes that.` : "");
   if (!(await askConfirm(said, "Correct field total", below))) return;
-  const r = await post(`/api/jobs/${jobId}/sov-correct`, { line_id: line.id, qty, reason: v.reason, below_billed: below }, { formKey: "sovcorrect" });
-  if (r && r.ok) { sovCorrecting = null; render(); }
+  await post(`/api/jobs/${jobId}/sov-correct`, { line_id: line.id, qty, reason: v.reason, below_billed: below }, { formKey: "sovcorrect", then: () => { sovCorrecting = null; } });
 }
 
 // "1 line · 25% billed": the folded card's summary (Round 1, item 13). What only a draft holds is
@@ -339,10 +338,10 @@ async function sovSave(jobId, updateContract) {
 // box going back to the suggested amount. On the pay app's page, the redrafted one opens.
 async function sovSaveAmounts(jobId, amounts) {
   const onDetail = !!document.querySelector(".send-check");
-  const r = await post(`/api/jobs/${jobId}/sov-amounts`, { amounts }, { formKey: "sovamounts" });
-  if (!r || !r.ok || !onDetail) return;
-  const draft = (state.jobs.find(x => x.id === jobId)?.sov_view?.period || {}).draft;
-  if (draft) nav("payapp-detail", jobId, draft.id);
+  await post(`/api/jobs/${jobId}/sov-amounts`, { amounts }, { formKey: "sovamounts", then: () => {
+    const draft = onDetail && (state.jobs.find(x => x.id === jobId)?.sov_view?.period || {}).draft;
+    if (draft) nav("payapp-detail", jobId, draft.id);
+  } });
 }
 
 function sovAmounts(jobId) {
@@ -407,8 +406,7 @@ async function sovProgress(jobId) {
     }
   }
   const notes = document.querySelector("#progress-notes")?.value || "";
-  const r = await post(`/api/jobs/${jobId}/sov-progress`, { done, stored, notes, period_to: formValues("sovprogress").period_to || "" }, { formKey: "sovprogress" });
-  if (r && r.ok) { formOpen.progress = false; progressDone(jobId); }
+  await post(`/api/jobs/${jobId}/sov-progress`, { done, stored, notes, period_to: formValues("sovprogress").period_to || "" }, { formKey: "sovprogress", close: "progress", then: () => progressDone(jobId) });
 }
 
 // Drafted from the Progress pay app page (Nov 26): the draft's own page, to review and send it.

@@ -435,10 +435,9 @@ export const actions = {
   "logout": () => logout(),
   "dismiss-check-email": () => { setCheckEmail(null); render(); },
   "claim-share": async () => {
-    const r = await post("/api/share/claim", {}, { quiet: true });
+    await post("/api/share/claim", {}, { said: "Added to the Inbox.", then: () => nav("inbox") });
     setAccount({ heldShare: 0 });
-    if (r && r.ok) { toast("Added to the Inbox."); nav("inbox"); }
-    else render();
+    render();
   },
   "discard-share": async () => {
     await postJson("/api/share/claim", { discard: true });

@@ -37,8 +37,17 @@ export function draftValue(key, name, fallback = "") {
   return d && d[name] != null ? d[name] : fallback;
 }
 
+// Which filling of a form is on the page: another one once it is cleared (it saved, or was cancelled) or the page is left.
+// With no form, which visit of the page. A save notes it at the tap (app-core.js post).
+let visits = 0;
+const fillings = {};
+export const fillingOf = (form = "") => `${visits}.${(form && fillings[form]) || 0}`;
+// Asked at the tap, answers later: is that filling still the one on the page?
+export function stillOn(form = "") { const at = fillingOf(form); return () => fillingOf(form) === at; }
+
 // Forget a form's typed values and errors (after it saved, or was cancelled).
 export function clearForm(key) {
+  fillings[key] = (fillings[key] || 0) + 1;
   delete formDraft[key];
   delete formFiles[key];
   delete formErrors[key];
@@ -294,6 +303,7 @@ export function askZipState(form) {
 
 // Forget every form (moving to another page).
 export function clearAllForms() {
+  visits++;
   for (const k of Object.keys(formDraft)) delete formDraft[k];
   for (const k of Object.keys(formFiles)) delete formFiles[k];
   for (const k of Object.keys(formErrors)) delete formErrors[k];

@@ -127,23 +127,23 @@ function tasksBlockHtml(eventsByDay) {
 
 // Saves an assignee picked in a To Do row (G5): a row the jobs make by its key, a task by its id.
 async function assignFrom(sel) {
-  const value = sel.value;
+  const value = sel.value, said = value ? "Assigned." : "Unassigned.";
   const key = sel.dataset.key;
   const r = sel.dataset.todoAssign === "task"
-    ? await post(`/api/tasks/${encodeURIComponent(key)}`, { assignee_id: value }, { quiet: true, anchor: sel })
-    : await post("/api/tasks/assign", { key, assignee_id: value }, { quiet: true, anchor: sel });
-  if (r && r.ok) toast(value ? "Assigned." : "Unassigned.");
+    ? await post(`/api/tasks/${encodeURIComponent(key)}`, { assignee_id: value }, { said, anchor: sel })
+    : await post("/api/tasks/assign", { key, assignee_id: value }, { said, anchor: sel });
+  return r;
 }
 
 // Saves a due date set by hand in a To Do row (T3): a row the jobs make by its key (blank puts its
 // own date back), a task by its id.
 async function dueFrom(input) {
-  const due = input.value;
+  const due = input.value, said = due ? `Due ${fmtDate(due)}.` : "Due date cleared.";
   const key = input.dataset.key;
   const r = input.dataset.todoDue === "task"
-    ? await post(`/api/tasks/${encodeURIComponent(key)}`, { due }, { quiet: true, anchor: input })
-    : await post("/api/tasks/assign", { key, due }, { quiet: true, anchor: input });
-  if (r && r.ok) toast(due ? `Due ${fmtDate(due)}.` : "Due date cleared.");
+    ? await post(`/api/tasks/${encodeURIComponent(key)}`, { due }, { said, anchor: input })
+    : await post("/api/tasks/assign", { key, due }, { said, anchor: input });
+  return r;
 }
 
 document.addEventListener("change", (e) => {
@@ -579,10 +579,9 @@ export const actions = {
   "task-add": async () => {
     const body = formValues("task");
     if (!body.title) { refuseForm("task", { title: "Enter what needs doing." }); return; }
-    const r = await post("/api/tasks", body, { formKey: "task", close: "task" });
-    if (r && r.ok) toast("Task added.");
+    await post("/api/tasks", body, { formKey: "task", close: "task", said: "Task added." });
   },
-  "task-done": async (el, id) => { const r = await post(`/api/tasks/${encodeURIComponent(id)}/done`, { done: true }, { quiet: true }); if (r && r.ok) toast("Done."); },
+  "task-done": async (el, id) => { await post(`/api/tasks/${encodeURIComponent(id)}/done`, { done: true }, { said: "Done." }); },
   // A reminder put away for the day (Nov 26: no job record yesterday, a change order with no work).
   "dismiss-row": (el, id) => post(`/api/jobs/${id}/dismiss-row`, { key: unesc(el.dataset.key || "") }, { quiet: true }),
   "dismiss-help": () => { helpDismissed = true; try { localStorage.setItem("duracash-help-dismissed", "1"); } catch (_) { /* hidden for this visit */ } render(); },

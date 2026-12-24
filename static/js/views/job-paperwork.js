@@ -77,8 +77,7 @@ export const actions = {
     const paperwork = paperworkValue(key, v.packet_other);
     if (refuseForm(key, paperwork && !paperwork.none && !paperwork.text ? { packet: "Tick what this job needs with each pay app, or Nothing needed." } : {})) return;
     const gates = gateValues(v);
-    const r = await post(`/api/jobs/${id}/paperwork`, { ...(paperwork && paperwork.none ? { no_paperwork: true } : { packet: paperwork ? paperwork.text : "" }), ...(Object.keys(gates).length ? { gates } : {}) }, { formKey: key, close: key });
-    if (r && r.ok) forgetPaperworkTicks(key);
+    await post(`/api/jobs/${id}/paperwork`, { ...(paperwork && paperwork.none ? { no_paperwork: true } : { packet: paperwork ? paperwork.text : "" }), ...(Object.keys(gates).length ? { gates } : {}) }, { formKey: key, close: key, then: () => forgetPaperworkTicks(key) });
   },
   "use-client-paperwork": async (el, id) => { await post(`/api/jobs/${id}/paperwork`, { use_client: true }); },
 };

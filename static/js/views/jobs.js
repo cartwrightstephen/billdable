@@ -5,7 +5,7 @@ import { nextStep, statusPill, CLIENT_TYPES, clientTypeLabel, openJobs, startDat
 import { pathFor } from "../routes.js";
 import { moreButton, savingAttrs } from "../dom.js";
 import { whileSaving, savesForm, isGoing } from "../saving.js";
-import { field, moneyField, formErrorLine, refuseForm, formValues, formDraft, formErrors, draftValue, tickBox, clearForm } from "../forms.js";
+import { field, moneyField, formErrorLine, refuseForm, formValues, formDraft, formErrors, draftValue, tickBox, clearForm, stillOn } from "../forms.js";
 import { checkFields, US_STATES } from "../validate.js";
 import { readJson, sendFile } from "../net.js";
 import { localDay } from "../tasks.js";
@@ -218,7 +218,9 @@ async function openMade(id, read, earlier) {
     if (read && !read.error) toast("The job is saved, but the contract wasn't added to its records. On the job page, use Add a file.");
     return;
   }
+  const here = stillOn();
   await fileContract(made.id, read);
+  if (!here()) return;   // they have gone on while its contract went up
   nav("job", made.id);
   if (earlier) { formOpen.earlier = true; render(); document.getElementById("earlier-card")?.scrollIntoView?.({ block: "start" }); }
 }

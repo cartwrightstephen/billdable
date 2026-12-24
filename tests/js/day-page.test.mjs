@@ -257,13 +257,38 @@ test("the form left and emptied after a page was read: its words are a tap away 
   assert.match(page.pagesHtml(), /The page is read\..*Fill in from this page/s);
 });
 
-test("a photo added while the save was going isn't forgotten with the ones it filed", async () => {
+test("a photo belongs to the record it was added to: another one doesn't show it, send it, or lose it when that one saves", async () => {
+  daily.slot = "oak";
   await page.readPage(photo());
+  daily.slot = "birch";
   upload = async () => reply(200, { day_page: { id: "file-00000000000000ff" } });
-  looks = [{ state: "unread", why: "" }];
-  await page.readPage(photo({ name: "late.jpg" }));
-  page.forgetPages(["file-0123456789abcdef"]);
+  assert.deepEqual([page.pagesToSave(), /IMG_1/.test(page.pagesHtml())], [[], false]);
+  await page.readPage(photo({ name: "birch.jpg" }));
+  assert.deepEqual(JSON.parse(localStorage.getItem("duracash-day-pages")).pages.map(p => p.slot), ["oak", "birch"], "kept with it, for a reload");
+  page.forgetPages("oak");
   assert.deepEqual(page.pagesToSave(), [{ file_id: "file-00000000000000ff", as: "diary" }]);
+  page.pagesMoved("birch", "birch2");
+  assert.deepEqual(page.pagesToSave(), []);
+  daily.slot = "birch2";
+  page.dropPages();
+  assert.deepEqual([daily.pages.length, localStorage.getItem("duracash-day-pages")], [0, null]);
+  assert.ok(calls.includes("POST /api/day-pages/file-00000000000000ff/remove"));
+});
+
+test("a page read while another record is on the form waits for a tap there", async () => {
+  daily.slot = "oak";
+  looks = [{ state: "reading" }, READ];
+  upload = async () => { daily.slot = "birch"; return reply(200, { day_page: { id: "file-0123456789abcdef" } }); };
+  await page.readPage(photo());
+  assert.deepEqual([daily.pages[0].state, forms.formDraft.daily], ["ready", undefined]);
+});
+
+test("photos with no words beside them are found again by their job, and an entry of the older kind goes to the first record", async () => {
+  localStorage.setItem("duracash-day-pages", JSON.stringify({ user: "u1", pages: [{ id: "file-0123456789abcdef", name: "a.jpg", slot: "s1", job: "j1" }, { id: "file-00000000000000ff", name: "b.jpg" }] }));
+  daily.slot = "s2";
+  page.resumePages();
+  assert.deepEqual([page.pagesSlot("j1", []), page.pagesSlot("j1", ["s1"]), page.pagesSlot("j2", [])], ["s1", "", ""]);
+  assert.deepEqual(page.pagesToSave().map(p => p.file_id), ["file-00000000000000ff"]);
 });
 
 test("every figure off a photo says Check, though nothing on it was repaired", async () => {
@@ -305,15 +330,4 @@ test("words changed since they were read: Save asks, and Fill in again fills in 
   assert.deepEqual([got.answer, got.said], [false, []], "the same words aren't asked about");
   got = await answering("Cancel", () => words.saidToSave({ said: "Ben  7 hrs\n", notes: "x" }, "stop"));
   assert.deepEqual(got.said, [], "nor a space more");
-});
-
-test("Edit on another record asks before a waiting photo is deleted", async () => {
-  assert.equal(await page.mayDropPages(), true, "nothing waiting, nothing asked");
-  await page.readPage(photo());
-  let got = await answering("Cancel", () => page.mayDropPages());
-  assert.equal(got.answer, false);
-  assert.match(got.said[0], /a photo of a page that isn't saved yet/);
-  got = await answering("Delete the photo", () => page.mayDropPages());
-  assert.equal(got.answer, true);
-  assert.equal(daily.pages.length, 1, "asking deletes nothing by itself");
 });

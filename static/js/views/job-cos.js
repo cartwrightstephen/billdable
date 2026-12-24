@@ -163,7 +163,7 @@ function readBackup() {
 document.addEventListener("change", (e) => { if (e.target && e.target.dataset && e.target.dataset.coBackup) readBackup(); });
 
 // The New change order form: check it here, then save. The server checks the same.
-export async function addChangeOrder(jobId) {
+export async function addChangeOrder(jobId, then = () => {}) {
   const v = formValues("newco");
   const errors = {};
   const items = [];
@@ -189,13 +189,11 @@ export async function addChangeOrder(jobId) {
   else if (items.length && !Object.keys(errors).some(k => k.startsWith("item_")) && amount.cents !== sum) errors.amount_cents = `The cost lines add up to ${money(sum)}. Make the amount match, or leave it blank.`;
   if (days && !/^[-+]?\d{1,3}$/.test(days)) errors.schedule_days = "Enter the schedule change in whole days, like 3, or leave it blank.";
   if (refuseForm("newco", errors)) return null;
-  const r = await post(`/api/jobs/${jobId}/add-co`, {
+  return post(`/api/jobs/${jobId}/add-co`, {
     title: v.title, reason: v.reason, description: v.description, contract_ref: v.contract_ref || "", pricing: v.pricing || "lump_sum",
     amount_cents: amount.cents, items, schedule_days: days ? Number(days) : 0, work_started_on: v.work_started_on || "",
     support_record_ids: readBackup(),
-  }, { formKey: "newco" });
-  if (r && r.ok) { coItemRows = 0; coBackup = new Set(); }
-  return r;
+  }, { formKey: "newco", then: () => { coItemRows = 0; coBackup = new Set(); then(); } });
 }
 
 // What this module's buttons do: ACTIONS[name](el, el.dataset.id, event), merged in views/index.js.
@@ -222,11 +220,9 @@ export const actions = {
     render();
     focusAfterDraw(() => document.getElementById(`co-item-label-${coItemRows - 1}`));
   },
-  "add-co-here": async (el, id) => {
-    const r = await addChangeOrder(id);
-    if (!(r && r.ok)) return;
+  "add-co-here": (el, id) => addChangeOrder(id, () => {
     const j = state.jobs.find(x => x.id === id);
     const co = j && j.change_orders.reduce((a, c) => (!a || c.number > a.number ? c : a), null);
-    if (co) { newCoMade = { job: id, co: co.id }; render(); }
-  },
+    if (co) newCoMade = { job: id, co: co.id };
+  }),
 };
