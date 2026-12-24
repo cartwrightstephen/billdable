@@ -1956,7 +1956,7 @@ def match_payment(
     qbo_total_cents: int | None = None,
     again_of: dict[str, Any] | None = None,
     separate: bool | None = None,
-    not_asked: tuple[str, ...] = (),
+    path: str = "typed",
 ) -> dict[str, Any]:
     """Record money received against a pay app. `received_on` (YYYY-MM-DD) is the date the books
     show, for imports; without it the payment is dated now. `qbo_payment_id` is QuickBooks' id
@@ -1965,8 +1965,8 @@ def match_payment(
     apps (R5-03), and once when its amount isn't given. again_of: the payment taken off that this
     records again (takeoff.py). separate: False asks first when a payment already recorded may be
     this one (samepay.py), naming it; True is a person's answer that they are two; None doesn't ask.
-    not_asked: the ways of being one (samepay.py) the caller has looked at itself, so what gets this
-    far is another payment."""
+    path: which way it comes in, for what is asked then (samepay.LIKE): "typed" by a person, or
+    "apply" for a row of Import."""
     job = _open_job(state, job_id)
     qbo_payment_id = str(qbo_payment_id or "").strip()[:40] or None
     if qbo_payment_id:
@@ -2009,20 +2009,16 @@ def match_payment(
         _refuse("", {"amount_cents": f"Enter no more than the {money(remaining)} still owed on {invoice['number']}. You entered {money(amount_cents)}."})
     reference = reference.strip() if isinstance(reference, str) else ""
     if separate is False:
-        facts = pay_facts(ref=reference, cents=amount_cents, day=received_on or utcnow(), qbo_id=qbo_payment_id, pay_app=invoice["number"])
+        facts = pay_facts(ref=reference, cents=amount_cents, day=received_on or utcnow(), qbo_id=qbo_payment_id, pay_app=invoice["number"], sent=sent_day(invoice))
         # The rest of a split check (payimport.js) is a part of it by its own words.
-        like = recorded_like(state, job, invoice["id"], facts, skip=("id", "number", "amount", "maybe", "other", "far", "late", *not_asked) if facts["rest"] else ("id", *not_asked))
-        # One check number with another amount is asked about too. A word ("ACH") is no check number: every payment can carry it.
-        twin = next((p for p in job["payments"] if facts["numbers"] and p.get("reference") == reference and not (qbo_payment_id and p.get("qbo_payment_id"))), None)
-        if twin and same_payment(facts, pay_facts(twin, pay_app=invoice["number"])) in not_asked:
-            twin = None
-        if like or twin:
-            ask_same_payment(like or ("ref", job, next((i for i in job["invoices"] if i["id"] == twin.get("invoice_id")), {}), twin))
+        like = recorded_like(state, job, invoice["id"], facts, "rest" if facts["rest"] else path)
+        if like:
+            ask_same_payment(like[1])
     # Two QuickBooks payments with different ids are two payments, even with one reference ("ACH").
     def used_here(ref: str) -> bool:
         return any(p.get("reference") == ref and not (qbo_payment_id and p.get("qbo_payment_id") and p["qbo_payment_id"] != qbo_payment_id) for p in job["payments"])
 
-    if reference and (separate is not None or not_asked or qbo_payment_id) and used_here(reference):
+    if reference and (separate is not None or qbo_payment_id) and used_here(reference):
         # One check paying two pay apps, or ACH every month: named as the sync names it. Whether it is the same payment was asked above, or by the sync.
         named = [f"{reference[:60 - len(end)]}{end}" for end in [f" {invoice['number']}", *(f" {invoice['number']} ({n})" for n in range(2, 100))]]
         reference = next((ref for ref in named if not used_here(ref)), reference)
@@ -2917,9 +2913,11 @@ def record_retainage_payment(
     amount_cents: int,
     reference: str = "",
     actor: str = "owner",
+    separate: bool | None = None,
 ) -> dict[str, Any]:
     """Record retainage the payer released. Kept apart from pay-app payments. Each release owes
-    its own lien waiver (M20): unconditional, on final payment only when the job is finished by it."""
+    its own lien waiver (M20): unconditional, on final payment only when the job is finished by it.
+    separate: as for match_payment; the same check can be recorded on a pay app already."""
     job = _open_job(state, job_id)
     # Retainage on a release pay app still a draft is paid on that pay app once it is sent.
     open_retainage = job_money(job)["retainage_open_cents"] - release_drafted_cents(job)
@@ -2930,6 +2928,10 @@ def record_retainage_payment(
     if amount_cents > open_retainage:
         raise GateError(f"{money(amount_cents)} is more than the {money(open_retainage)} retainage still open.")
     reference = reference.strip() if isinstance(reference, str) else ""
+    if separate is False:
+        like = recorded_like(state, job, "", pay_facts(ref=reference, cents=amount_cents, day=utcnow()), "typed")
+        if like:
+            ask_same_payment(like[1])
     job["retainage_released_cents"] = job.get("retainage_released_cents", 0) + amount_cents
     now = utcnow()
     legacy = _legacy_waiver_pending(job)

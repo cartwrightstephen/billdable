@@ -522,7 +522,7 @@ class SameCheckTests(Base):
         for b in ("CHK 2207", "002207", "chk#2207", "2207 PA-PINE-01", "CHK 2207 11/02", "2207 (rest)"):
             self.assertEqual(how("2207", b), "number", b)
         self.assertEqual([how("417", "2417"), how("2207", "2208"), how("2207", "2207 / 2208"), how("2207", ""), how("ACH", "wire"), how("ACH", "ACH", day="2026-11-20"), how("ACH", "ACH", day="2026-11-23")],
-                         ["other", "other", "maybe", "day", "day", "late", ""])
+                         ["typo", "other", "maybe", "day", "half", "late", ""])
         self.assertEqual([how("2207", "CHK 2207", cents=90), how("2207", "CHK 2207", day="2026-12-02"), how("2207", "2207", day="2026-12-02")], ["amount", "far", "far"])
 
     def test_one_taken_off_stays_off_when_the_revised_pay_app_has_a_new_amount(self):
@@ -708,7 +708,7 @@ class ThirdReviewTests(Base):
         for r in rows:
             if r["status"] == "match":
                 domain.match_payment(self.state, r["job_id"], r["amount_cents"], r["ref"], "Ana", invoice_id=r["invoice_id"], received_on=r["date"],
-                                     qbo_payment_id=r.get("qbo_id"), qbo_total_cents=r.get("qbo_total_cents"), separate=False, not_asked=("other", "far"))
+                                     qbo_payment_id=r.get("qbo_id"), qbo_total_cents=r.get("qbo_total_cents"), separate=False, path="apply")
 
     # 1. Another number is no proof of another payment.
     def test_a_small_number_a_date_or_a_typo_is_not_another_check(self):
@@ -1015,7 +1015,7 @@ class QuickBooksHistoryTests(Base):
                     c = pids[row.get("qbo_id") or row["was"]]
                     asked(f"import {c['pid']}{'' if by_id else ' from a file'}", lambda sep: domain.match_payment(
                         self.state, row["job_id"], row["amount_cents"], row["ref"], "Ana", invoice_id=row["invoice_id"], received_on=row["date"],
-                        qbo_payment_id=row.get("qbo_id"), qbo_total_cents=row.get("qbo_total_cents"), separate=sep, not_asked=("other", "far")), checks.index(c), row["invoice_id"])
+                        qbo_payment_id=row.get("qbo_id"), qbo_total_cents=row.get("qbo_total_cents"), separate=sep, path="apply"), checks.index(c), row["invoice_id"])
 
         def changed():
             """Checks recorded here by their QuickBooks id otherwise than QuickBooks has them now."""
