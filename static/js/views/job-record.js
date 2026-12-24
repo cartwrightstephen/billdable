@@ -6,7 +6,7 @@ import { draftValue, clearForm, formDraft } from "../forms.js";
 import { askConfirm } from "../dom.js";
 import { termText } from "../terms.js";
 import { state, onSessionEnd } from "../state.js";
-import { post, toast, render, nav, fileLink, may } from "../app-core.js";
+import { post, toast, render, nav, fileLink, may, HIDDEN_TEXT_WORDS } from "../app-core.js";
 
 
 // A record on the job page, with Edit for its label, kind and what a conversation or note says
@@ -28,7 +28,7 @@ function recordRow(j, stored) {
       <input id="rec-edit-label-${r.id}" data-field="label" value="${esc(draftValue(key, "label", unesc(r.label)))}" maxlength="120">
       <label class="inline-label" for="rec-edit-kind-${r.id}">Kind</label>
       <select id="rec-edit-kind-${r.id}" data-field="kind">${Object.entries(RECORD_KINDS).map(([k, v]) => `<option value="${k}"${kind === k ? " selected" : ""}>${termText(v)}</option>`).join("")}</select>
-      ${said ? `<label class="inline-label" for="rec-edit-note-${r.id}">${kind === "conversation" ? "What they said" : "Note"}</label>
+      ${said && r.hidden ? `<p class="sub">${HIDDEN_TEXT_WORDS} Saving keeps it as it is.</p>` : said ? `<label class="inline-label" for="rec-edit-note-${r.id}">${kind === "conversation" ? "What they said" : "Note"}</label>
       <textarea id="rec-edit-note-${r.id}" data-field="note" rows="3" maxlength="5000">${esc(draftValue(key, "note", unesc(r.note || "")))}</textarea>` : ""}
       <button class="btn small" data-action="record-save" data-id="${j.id}" data-item="${r.id}">Save</button>
       <button class="btn small secondary" data-action="record-edit" data-item="">Cancel</button>
@@ -41,7 +41,7 @@ function recordRow(j, stored) {
   const shown = labelAfterKind(r.label, word);
   const label = files.length === 1 ? fileLink(files[0].id, shown) : shown;
   const when = r.source || r.added_at || r.on_date ? ` <span class="sub">${r.source ? r.source + " · " : ""}${fmtDate(r.on_date || r.added_at)}</span>` : "";
-  return `<div class="list-item record-line"><span class="pill">${word}</span> ${label}${files.length > 1 ? ` <span class="sub">${recordFiles(r)}</span>` : ""}${r.note ? ` <span class="sub">— ${r.note.length > 240 ? r.note.slice(0, 240) + "…" : r.note}</span>` : ""}${when}${j.closed ? "" : editButton(j, r)}${(r.quantities || []).length && !j.closed && j.work_status !== "complete" ? ` <button class="linkish" data-action="quantities-undo" data-id="${j.id}" data-item="${r.id}" aria-label="Undo import: ${r.label}">Undo import</button>` : ""}${r.quantities_undone ? `<div class="sub">Quantities taken off by ${r.quantities_undone.by}, ${fmtDate(r.quantities_undone.at)}</div>` : ""}${unesc(r.kind) === "daily" && r.daily_record_id ? saidHtml((state.daily_records || []).find(d => d.id === r.daily_record_id)) : ""}</div>`;
+  return `<div class="list-item record-line"><span class="pill">${word}</span> ${label}${files.length > 1 ? ` <span class="sub">${recordFiles(r)}</span>` : ""}${r.note ? ` <span class="sub">— ${r.note.length > 240 ? r.note.slice(0, 240) + "…" : r.note}</span>` : r.hidden ? ` <span class="sub">— text hidden</span>` : ""}${when}${j.closed ? "" : editButton(j, r)}${(r.quantities || []).length && !j.closed && j.work_status !== "complete" ? ` <button class="linkish" data-action="quantities-undo" data-id="${j.id}" data-item="${r.id}" aria-label="Undo import: ${r.label}">Undo import</button>` : ""}${r.quantities_undone ? `<div class="sub">Quantities taken off by ${r.quantities_undone.by}, ${fmtDate(r.quantities_undone.at)}</div>` : ""}${unesc(r.kind) === "daily" && r.daily_record_id ? saidHtml((state.daily_records || []).find(d => d.id === r.daily_record_id)) : ""}</div>`;
 }
 
 // The words a record was filled in from ("Tell us about the day"), as they were said.

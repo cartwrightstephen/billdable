@@ -17,7 +17,7 @@ import { termText } from "../terms.js";
 import { blankWords, dayWordsHtml, fillIn, pickLine, saidToSave, wordsFilling, wordsPicksHtml, answerJob } from "../daywords.js";
 import { askPageAgain, dropPages, fillPage, forgetPages, mayDropPages, pagesAgain, pagesToSave, pageSending, removePage, resumePages } from "../daypage.js";
 import { state, onSessionEnd, currentView, teamData } from "../state.js";
-import { post, toast, render, emptyState, nav, setState } from "../app-core.js";
+import { post, toast, render, emptyState, nav, setState, HIDDEN_TEXT_WORDS } from "../app-core.js";
 import { focusAfterDraw, askConfirm } from "../dom.js";
 
 // The New job record form starts on the job last used on this device (R2-07).
@@ -85,6 +85,9 @@ function resetDaily(saved = null) {
 }
 onSessionEnd(() => resetDaily());
 
+// The box each section keeps a record's note in: on Edit, a note the server hid (r.hidden) is said to
+// be hidden there, not shown as an empty box, and the save leaves it as it is.
+const NOTE_BOX = { delivery: "what", inspections: "outcome", conversation: "text", other: "note" };
 const typed = (name, fallback = "") => esc(draftValue("daily", name, fallback));
 const errorOf = (name) => esc((formErrors.daily || {})[name] || "");
 const errSpan = (id, name) => `<span class="field-error" id="${id}-err">${errorOf(name)}</span>`;
@@ -125,6 +128,7 @@ function recordSectionHtml(s, j) {
   const waiting = !!(j && (j.invoices || []).some(i => ["sent", "approved", "partial"].includes(i.status)));
   const rows = Array.from({ length: daily.rows[s.key] || 1 }, (_, n) => {
     const boxes = s.fields.filter(f => !f.waiting || waiting).map(f => {
+      if (NOTE_BOX[s.key] === f.name && isHidden(daily.editing, `${s.key}_${n}`)) return `<div class="field span-2"><span class="field-label">${f.label}</span><p class="sub">${HIDDEN_TEXT_WORDS} Saving keeps it as it is.</p></div>`;
       const opts = { form: "daily", name: `${s.key}_${f.name}_${n}`, id: `daily-${s.key}-${f.name}-${n}`, label: f.label, wide: f.wide, multiline: !!f.multiline, placeholder: f.placeholder || "", inputmode: f.inputmode || "", type: f.type || "text" };
       if (f.money) return moneyField(opts);
       return field(f.options ? { ...opts, options: f.options() } : opts);
@@ -395,6 +399,9 @@ export function dailyBody(v, j, checked) {
   return body;
 }
 
+// Whether a row of Edit was saved with a note this person isn't shown.
+const isHidden = (editing, key) => !!(editing && (editing.hidden || []).includes(editing.recordIds[key]));
+
 // The document sections' rows that have something in them, for the request: what was typed and
 // the records of the files already uploaded. A row's Kind alone is not something in it. The time
 // sheet is one entry of crew rows. On Edit, a row saved before carries its record_id; one emptied
@@ -418,7 +425,7 @@ export function recordEntries(v, uploaded = [], editing = null, users = []) {
       const hit = name.startsWith(`${s.key}_`) && /_(\d+)$/.exec(name);
       if (hit && s.fields.some(f => name === `${s.key}_${f.name}_${hit[1]}`)) rows.add(+hit[1]);
     }
-    for (const key of Object.keys(ids)) if (key.startsWith(`${s.key}_`) && kept(key)) rows.add(+key.slice(s.key.length + 1));
+    for (const key of Object.keys(ids)) if (key.startsWith(`${s.key}_`) && (kept(key) || isHidden(editing, key))) rows.add(+key.slice(s.key.length + 1));
     for (const n of [...rows].sort((a, b) => a - b)) {
       const entry = { section: s.key, row: n };
       for (const f of s.fields) if (v[`${s.key}_${f.name}_${n}`]) entry[f.name] = v[`${s.key}_${f.name}_${n}`];
@@ -426,7 +433,7 @@ export function recordEntries(v, uploaded = [], editing = null, users = []) {
       if (attachments.length) entry.attachments = attachments;
       const rid = ids[`${s.key}_${n}`];
       if (rid) entry.record_id = rid;
-      if (Object.keys(entry).some(k => !["section", "row", "kind", "record_id"].includes(k)) || (rid && kept(`${s.key}_${n}`))) out.push(entry);
+      if (Object.keys(entry).some(k => !["section", "row", "kind", "record_id"].includes(k)) || (rid && (kept(`${s.key}_${n}`) || isHidden(editing, `${s.key}_${n}`)))) out.push(entry);
     }
   }
   return out;
@@ -577,7 +584,7 @@ export function editPrefill(j, dr) {
   if (sec.photos && !(j.records || []).some(r => r.daily_record_id === dr.id && r.kind === "photo")) { open.add("photos"); d.photos_note_0 = raw(sec.photos.note); }
   const saved = (j.records || []).filter(x => x.daily_record_id === dr.id && x.kind !== "daily");
   fillRows(saved, d, rows, recordIds, files, open);
-  return { draft: d, checked, open, rows, editing: { jobId: j.id, dailyId: unesc(dr.id), day, recordIds, files } };
+  return { draft: d, checked, open, rows, editing: { jobId: j.id, dailyId: unesc(dr.id), day, recordIds, files, hidden: hiddenIds(saved) } };
 }
 
 // Edit on any other record (Nov 27 audit): the same form with only that record's section, filled in.
@@ -586,8 +593,9 @@ export function recordPrefill(j, r) {
   const day = unesc(String(r.on_date || r.added_at || "")).slice(0, 10);
   if (day) d.date = day;
   fillRows([r], d, rows, recordIds, files, open);
-  return { draft: d, checked: new Set(), open, rows, editing: { jobId: j.id, dailyId: "", recordId: unesc(r.id), label: unesc(r.label || ""), day, recordIds, files } };
+  return { draft: d, checked: new Set(), open, rows, editing: { jobId: j.id, dailyId: "", recordId: unesc(r.id), label: unesc(r.label || ""), day, recordIds, files, hidden: hiddenIds([r]) } };
 }
+const hiddenIds = (records) => records.filter(r => r.hidden).map(r => unesc(r.id));
 
 // The form's rows for saved records: each record in the section its kind and fields say.
 function fillRows(saved, d, rows, recordIds, files, open) {

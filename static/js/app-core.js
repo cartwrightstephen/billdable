@@ -505,6 +505,8 @@ export function mayOpenFile(id) {
   const f = ((state && state.files) || []).find(x => x.id === id);
   return !(f && f.sensitive);
 }
+// The text of a record or an Inbox item the server left out for the same reason (its `hidden`).
+export const HIDDEN_TEXT_WORDS = 'The text is hidden. Reading it needs the permission "See payroll and sensitive documents".';
 export const LOCKED_FILE_WORDS = "Your permissions don't include See payroll and sensitive documents.";
 export function lockedFile(text) {
   return `<span class="locked-file" title="${LOCKED_FILE_WORDS}">${text} <span class="sub">(private)</span></span>`;
