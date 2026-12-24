@@ -839,11 +839,16 @@ def nothing_unsaid(test, grid, out, where):
     end = next((int(m[1]) - 1 for m in [re.search(r"Row (\d+) starts a second table", whole)] if m), len(grid))
     letters = set(re.findall(r"column ([A-Z]{1,2})\b", whole)) | set(re.findall(r"\b([A-Z]{1,2}) \(“", whole))
     fields = {c["n"]: c["field"] for c in out["columns"]}
-    for c in range(max(map(len, grid))):
+    wide = max(map(len, grid))
+    if any(str(x).strip() for r in grid for x in r[sov_sheet.MAX_COLS:]):
+        test.assertIn(f"first {sov_sheet.MAX_COLS} columns", whole, (where, "columns past the last one read"))
+    for c in range(min(wide, sov_sheet.MAX_COLS)):
         field = fields.get(c, "")
         beside = next((k for k in range(c - 1, -1, -1) if any(c["n"] == k and c["heading"] for c in out["columns"])), None)
         if fields.get(beside) and not any(x["n"] == c and x["heading"] for x in out["columns"]) and not any(c < len(r) and figure(r[c]) and r[beside] for r in grid[start:end]):
             continue           # a merged heading, over a figure that stands beside it
+        if not out["header"]:
+            break              # read with no headings, and it says so
         if (not field or field in ("previous", "this", "stored", "to_date") and not billed) and any(c < len(r) and figure(r[c]) for r in grid[start:end]):
             test.assertIn(sov_sheet.column_letter(c), letters, (where, "a column with figures that nothing speaks of"))
     rows = set()
@@ -859,13 +864,42 @@ def nothing_unsaid(test, grid, out, where):
             continue
         if words and not lost and any(w[:200] in d for w in words for d in lines) or not lost and any(re.search(r"total|forward", w, re.I) for w in words):
             continue
+        if words and any(w[:40] in n for w in words for n in out["notes"]):
+            continue           # a section's title, with something under no heading beside it
         if out["op_pct"] and any("rofit" in w or "verhead" in w for w in words):
             continue
         test.fail((where, f"row {k + 1} isn't a line and nothing speaks of it"))
+    # A word or a mark where the value goes is not an empty cell, and a quantity that didn't come in is said.
+    at = {f: next((c["n"] for c in out["columns"] if c["field"] == f), None) for f in ("amount", "quantity", "description")}
+    cell = lambda r, f: " ".join(str(r[at[f]]).split()) if at[f] is not None and at[f] < len(r) else ""
+    loaded = {l["description"]: l for l in out["lines"]}
+    for k in range(start, end):
+        line = loaded.get(cell(grid[k], "description"))
+        if line and k + 1 not in rows:
+            test.assertNotRegex(cell(grid[k], "amount"), MARKED, (where, f"row {k + 1} has no value, and one was worked out for it"))
+            if at["amount"] is not None and figure(q := cell(grid[k], "quantity")) and len(loaded) == len(out["lines"]):
+                test.assertEqual(float(q.replace(",", "")), float(line["quantity"]), (where, f"row {k + 1} came in with another quantity"))
+    # What a heading says in brackets, or after its name, is seen.
+    top = grid[start - 1] if start else []
+    for c in out["columns"]:
+        h, field = " ".join(c["heading"].lower().split()), c["field"]
+        if re.search(r"\b(?:each|per (?:unit|lf|sf))\b", h) and "rate" not in fields.values() and not (field == "amount" and at["quantity"] is not None and any(l["quantity"] != "1" for l in out["lines"]) and out["check"]["status"] == "match"):   # beside a unit price, or quantity times cost with the total agreeing, the figures settle it
+            test.assertNotEqual(field, "amount", (where, h))
+        if field == "amount" and re.search(r"\bcos\b|with change orders|\brevised\b", h) and not all(cell(r, "amount") in [" ".join(str(x).split()) for k, x in enumerate(r) if k != at["amount"] and "hange" in str(top[k] if k < len(top) else "")] for r in grid[start:end] if figure(cell(r, "amount"))):   # a first load, where the change is the whole value
+            test.assertIn("change order", whole, (where, h))
+        if billed and not billed.get("problem") and field in ("previous", "this", "to_date"):
+            test.assertNotRegex(h, r"\bnet\b|\b(?:after|excl\w*\.?|less) ret", (where, h))
+        if billed.get("retainage_cents") is not None and f"column {c['letter']}" in out["used"].partition("Retainage from ")[2].split(".")[0]:
+            test.assertNotRegex(h, r"\bperiod\b|\breleased\b|\bpaid\b|\bprevious\b|\bcurrent\b", (where, h))
     if billed.get("retainage_cents"):
         for c, h in enumerate(grid[next((k for k, r in enumerate(grid) if any("etain" in str(x) for x in r)), 0)]):
             if re.search(r"Retainage (?:Released|Paid|Balance)|Net Retainage", str(h)) and any(c < len(r) and figure(r[c]) for r in grid[start:end]):
                 test.assertRegex(out["used"], r"Retainage from (?:Net Retainage|Retainage Balance)", where)
+
+
+MARKED = r"(?i)^(?:nic|n\.i\.c\.|included|incl\.?|n/a|none|\$?\s*-+)$"
+FOR_ONE = re.compile(r"\(each\)|Each$|\(per unit\)|per LF$")
+QUALIFIERS = ["(Net)", "(after retainage)", "(excl. retainage)", "(This Period)", "This Period", "(Released)", "(Paid)", "(Previous)", "(Current)", "for Period", "(incl. COs)", "(with change orders)", "(Revised)", "(each)", "Each", "(per unit)", "per LF"]
 
 
 def made_worse(rng, grid, lines):
@@ -874,7 +908,17 @@ def made_worse(rng, grid, lines):
     grid, width = [list(r) for r in grid], max(map(len, grid))
     top = next((k for k, r in enumerate(grid) if sum(1 for x in r if x) > 1 and not any(re.search("PAGE|APPLICATION NO", str(x)) for x in r)), 0)
     is_line = lambda r: any(str(x) in lines for x in r)
-    what = rng.choice(["Retainage Released", "Net Retainage", "Retainage Paid", "CO #", "Quantity Installed to Date", "Total Installed", "Override", "Cost Code", "Notes", "Net Billed to Date", "lookup", "lookup", "words"])
+    what = rng.choice(["Retainage Released", "Net Retainage", "Retainage Paid", "CO #", "Quantity Installed to Date", "Total Installed", "Override", "Cost Code", "Notes", "Net Billed to Date", "lookup", "lookup", "words", "bracket", "bracket", "bracket", "bracket", "wide"])
+    if what == "bracket":      # a heading that says more, or something else, in brackets
+        c = rng.choice([c for c, x in enumerate(grid[top]) if str(x).strip() and not re.search(r"(?i)item|no\.|#|desc|work|code|unit$|uom|%", str(x))] or [0])
+        more, heads = rng.choice(QUALIFIERS), list(grid[top])
+        for r in grid:
+            if r == heads:     # on every page
+                r[c] = f"{r[c]} {more}"
+        return grid
+    if what == "wide":         # and figures out past the last column that is read
+        more = max(0, 60 - width) + rng.randint(1, 5)
+        return [[*r, *[""] * (width - len(r)), *((f"Area {n}" if k == top else str(rng.randint(1, 9)) if n == more - 1 and is_line(r) else "") for n in range(more))] for k, r in enumerate(grid)]
     if what in ("lookup", "words"):
         at = next((k for k in range(len(grid) - 1, 0, -1) if is_line(grid[k])), None)
         if at is not None:
@@ -1002,14 +1046,19 @@ class NeverSilentlyWrongTests(unittest.TestCase):
                 continue
             read += 1
             nothing_unsaid(self, grid, out, where)
+            if any(FOR_ONE.search(x) for r in grid for x in r):
+                continue           # the value's own heading now says it is for one: read as it says
             names = {name: f for name, f in truth}
             # Words in a column with no heading may follow the description; a figure there never does.
-            worth = {re.sub(r"( see plans)+$", "", l["description"]): sov.extend(sov.to_milli(l["quantity"]), sov.to_cents(l["rate"])) for l in out["lines"]}
+            worth = {re.sub(r"( see plans| TBD)+$", "", l["description"]): sov.extend(sov.to_milli(l["quantity"]), sov.to_cents(l["rate"])) for l in out["lines"]}
             self.assertEqual(len(worth), len(out["lines"]), where)
             priced = [worth.pop(name) for name in list(worth) if name.startswith("Overhead and Profit")]   # the percent's own row, at its dollars
-            if set(worth) == set(names) and self.markup and (priced or out["op_pct"]):
+            if set(worth) == set(names) and self.markup and (priced or out["op_pct"]) and "(Deduct per bid): Scheduled value must" not in " ".join(out["warnings"]):   # an unread deduction, named, isn't in what the percent is of
                 self.assertEqual(out["total_cents"] - sum(worth.values()), self.markup["amount"], where)
             for name, cents in worth.items():
+                if f"({name}) may be the sheet's total" in " ".join(out["warnings"]):
+                    self.assertNotEqual(out["check"]["status"], "match", where)
+                    continue           # a total typed wrong, with only a note for its name
                 self.assertIn(name, names, where)   # no subtotal, title or change order comes in as a line
                 self.assertEqual(cents, names[name]["amount"], where)
             if not out["op_pct"]:
@@ -1060,6 +1109,7 @@ class NeverSilentlyWrongTests(unittest.TestCase):
             cols += [] if {"rate", "amount"} & set(cols) else ["rate"]
         else:
             cols = [c for c in cols if c in ("description", "amount") or rng.random() < 0.75]
+        long = "amount" in cols and priced and rng.random() < 0.08   # more lines than warnings are said for, and one for each
         clean = not priced and rng.random() < 0.4         # nothing in the way of carrying what is billed, but how it is laid out
         for name in rng.sample(self.OTHER, 0 if clean else rng.choice([0, 0, 1, 2])):
             cols.insert(rng.randrange(1, len(cols) + 1), "other:" + name)
@@ -1079,7 +1129,7 @@ class NeverSilentlyWrongTests(unittest.TestCase):
             done, was = rng.choice([0, value // 4, value // 3]), rng.choice([0, 0, value // 10])
             moved = rng.choice([0, was, was // 2])
             new, kept = rng.choice([0, value // 5]), was - moved + rng.choice([0, 0, value // 20])
-            f = {"quantity": q, "rate": value if whole_price else value // q, "amount": value, "previous": done, "this": new + moved, "stored": kept}
+            f = {"quantity": q, "rate": value if whole_price else value // q, "amount": value + 1 if long else value, "previous": done, "this": new + moved, "stored": kept}
             f.update(to_date=done + new + moved + kept, last=done + was)
             return {**f, "balance": value - f["to_date"], "retainage": f["to_date"] // 10}
 
@@ -1120,6 +1170,10 @@ class NeverSilentlyWrongTests(unittest.TestCase):
             out = []
             for _ in range(count):
                 n[0] += 1
+                if priced and "amount" in cols and rng.random() < 0.06:   # its price is there for the asking, and it isn't in the contract
+                    row = cells(str(n[0]), f"Not ours {n[0]}x", figures())
+                    row[cols.index("amount")] = rng.choice(["NIC", "Included", "N/A", "-", "$ -", "incl."])
+                    out.append(row)
                 name = rng.choice(["Rough-in", "Panels", "Doors", "Mobilization", "Curb", "Trim"]) + f" {n[0]}x"
                 into[name] = figures()
                 out.append(cells(str(n[0]), name, into[name]))
@@ -1127,7 +1181,7 @@ class NeverSilentlyWrongTests(unittest.TestCase):
 
         top = [heads[c] for c in cols]
         block = [["CONTINUATION SHEET", *[""] * (len(cols) - 2), "PAGE 1 OF 2"], ["", "APPLICATION NO:", *[""] * (len(cols) - 3), "4"]] if len(cols) > 3 and rng.random() < 0.2 else []
-        rows = [*block, top, *some(lines, rng.randint(1, 6))]
+        rows = [*block, top, *some(lines, rng.randint(62, 80) if long else rng.randint(1, 6))]
         if rng.random() < 0.3:
             rows += [cells("", "PAGE TOTAL", add(lines), True), *([[*block[0][:-1], "PAGE 2 OF 2"], block[1]] if block else []), top, *some(lines, rng.randint(1, 4))]
         if rng.random() < 0.35:
@@ -1178,6 +1232,8 @@ class NeverSilentlyWrongTests(unittest.TestCase):
             read += 1
             if len(sheets) == 1:
                 nothing_unsaid(self, sheets[0], out, where)
+                if any(FOR_ONE.search(x) for r in sheets[0] for x in r):
+                    continue
             self.assertTrue(out["used"].startswith(("Amount from ", "Quantity from ", "Unit price from ")), where)
             for heading, letter in re.findall(r"(?:from|\+|read:|;) ([^.;]*?), column ([A-Z])", out["used"]):   # the sheet's own words, over that column
                 col = ord(letter) - 65
@@ -1190,13 +1246,20 @@ class NeverSilentlyWrongTests(unittest.TestCase):
                     self.assertRegex(said, "after the change orders|may be (?:a )?change order", where)
                     right = right and "may be" in said   # kept as a line, and named
                     continue
+                if "Not ours" in name:   # nothing it could be told from but a word in a column that isn't read
+                    dash = next((r for r in sheets[0] if name in r and not re.search(r"(?i)nic|incl", " ".join(r[r.index(name) + 1:]))), None)
+                    if not dash or out["used"].startswith("Amount from"):   # a dash or N/A under This Period is only nothing billed
+                        self.assertRegex(said, rf"\({name}\) says “|\({name}\): \d+ (?:\w+ )?has no price|has figures too|{name}\) isn't", where)
+                    right = False
+                    continue
                 self.assertIn(name, lines, where)
-                if cents != lines[name]["amount"]:   # only a price that is said to be a guess
+                if abs(cents - lines[name]["amount"]) > 1:   # only a price that is said to be a guess
                     self.assertTrue("If it is the whole line's price" in said or re.search(rf"\({name}\): quantity × rate is \S+, but the row says", said), where)
                     right = False
+            self.assertTrue("change order" in said or "load them on their own" in said or "have the same problem" in said or "something written on" in f"{said} {out['notes']}" or all(name in said for name in orders), where)
             for name in set(lines) - set(worth):
                 right = False
-                self.assertTrue(name in said or "load them on their own" in said or "The rows above them have figures too" in said or "also has rows" in said or "also have rows" in said, where)
+                self.assertTrue(name in said or "have the same problem" in said or "load them on their own" in said or "The rows above them have figures too" in said or "also has rows" in said or "also have rows" in said, where)
             if out["check"]["status"] == "match":
                 matched += 1
                 self.assertTrue(right, where)
