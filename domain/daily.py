@@ -18,8 +18,6 @@ are imported inside each function, so the two modules never import each other at
 
 from __future__ import annotations
 
-import hashlib
-import json
 import secrets
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
@@ -32,7 +30,6 @@ __all__ = [
 ]
 
 _HOLD_HOURS = 24   # how long an uploaded file waits for its New job record
-_SAME_SAVE_MINUTES = 10   # how long the same form sent again by the same person is the same save (save_job_record)
 WEATHER = ("Clear", "Cloudy", "Rain", "Snow", "Wind", "Heat", "Cold")
 # The ticked boxes under the Diary, each opening its own fields (T11).
 DAILY_SECTIONS = {
@@ -616,16 +613,13 @@ def _crew_from_sheet(details: dict[str, Any], entries: list[dict[str, Any]], kep
 
 
 def save_job_record(state: dict[str, Any], job_id: str, notes: str, actor: str, body: dict[str, Any],
-                    report: dict[str, list] | None = None, gate_over: bool = False, once: bool = False) -> dict[str, Any]:
+                    report: dict[str, list] | None = None, gate_over: bool = False) -> dict[str, Any]:
     """What the New job record form saves: the Diary and the day's details as a daily record, when
     there are any, and one job record per file or filled section. A document alone needs no Diary;
     the day's details do. Nothing is written if any of it is refused. A file the form lists that it
     can't file never holds the rest up: report says what became of it. Its own file filed already
-    means the answer to the same save was lost, so what that save wrote isn't written twice. once
-    (the form's own save) does the same for a save with no file: the same form from the same person
-    within a few minutes is refused as saved already (saved_before; Dec 23 hunt: a retry after a lost
-    answer added the day's quantities twice), unless body["again"] says it is a second one just like it."""
-    from domain import GateError, _open_job, _refresh_draft_gate, _refuse, local_today, utcnow
+    means the answer to the same save was lost, so what that save wrote isn't written twice."""
+    from domain import GateError, _open_job, _refresh_draft_gate, _refuse, local_today
     job = _open_job(state, job_id)
     notes = (notes or "").strip()
     report = report if report is not None else {}
@@ -633,15 +627,6 @@ def save_job_record(state: dict[str, Any], job_id: str, notes: str, actor: str, 
     report.setdefault("not_added", [])
     entries = clean_record_entries(job, body.get("entries"), actor, report)
     day = _record_day(body)
-    key = hashlib.sha256(json.dumps([notes, day, {k: v for k, v in body.items() if k not in ("today", "date", "over_ok", "again", "notes")}],
-                                    sort_keys=True, default=str).encode()).hexdigest()[:24]
-    # Each person's last save on the job, kept while it can still be sent again.
-    since = (datetime.fromisoformat(utcnow()) - timedelta(minutes=_SAME_SAVE_MINUTES)).isoformat(timespec="seconds")
-    recent = {by: last for by, last in (job.get("record_saved") or {}).items() if str(last.get("at") or "") >= since}
-    if once and not report["already_saved"] and body.get("again") is not True and (recent.get(actor) or {}).get("key") == key:
-        message = ("This job record was already saved a few minutes ago, so it wasn't saved again. "
-                   "If this is a second one just like it, save it again and choose Add another, or say in the diary entry what is different.")
-        raise GateError(message, fields={"notes": message}, extra={"saved_before": True})
     if report["already_saved"]:
         entries = [e for e in entries if e["attachments"]]
         said = {d.get("notes") for d in state.get("daily_records", [])
@@ -672,8 +657,6 @@ def save_job_record(state: dict[str, Any], job_id: str, notes: str, actor: str, 
         _apply_entry(state, job, entry, day, actor, daily_id)
     if entries and not job.get("closed"):
         _refresh_draft_gate(job, state)
-    if once:
-        job["record_saved"] = {**recent, actor: {"key": key, "at": utcnow()}}
     return job
 
 
@@ -881,8 +864,7 @@ def _change_kind(state: dict[str, Any], job: dict[str, Any], rec: dict[str, Any]
             rec["ticket_type"] = entry["ticket_type"]
 
 
-def _fits_now(state: dict[str, Any], job: dict[str, Any], rec: dict[str, Any], rows: list[dict[str, Any]], short: dict[str, int],
-              lifts: dict[str, int]) -> set[str]:
+def _fits_now(state: dict[str, Any], job: dict[str, Any], rec: dict[str, Any], rows: list[dict[str, Any]], short: dict[str, int]) -> set[str]:
     """The lines whose figure an Edit leaves as it was that weren't all added when it was saved (over the
     schedule then, or the work marked done) and have room now: they are tried again (Dec 23 hunt: once
     another record's deletion made room, saving it again left it half counted). None once a pay app may
@@ -902,9 +884,9 @@ def _fits_now(state: dict[str, Any], job: dict[str, Any], rec: dict[str, Any], r
         if base[i] != beside[i] if i in base else not mine or changed_since(state, job, [{**rec, "quantities_added": mine}]):
             continue
         if "to_date_milli" in row:
-            step = row["to_date_milli"] - max(0, _field_floor(job, by_id[i]) - lifts.get(i, 0))
-            if step > sum(r["qty_milli"] for r in mine):
-                row["qty_milli"] = step
+            floor = _field_floor(job, by_id[i])
+            if floor < min(row["to_date_milli"], by_id[i]["qty_milli"]):
+                row["qty_milli"] = sum(r["qty_milli"] for r in mine) + row["to_date_milli"] - floor
                 out.add(i)
         elif by_id[i]["qty_milli"] > sov.field_total(by_id[i]):
             out.add(i)
@@ -998,25 +980,32 @@ def update_job_record(state: dict[str, Any], job_id: str, daily_id: str, notes: 
             raise GateError("The quantities on this job record can't be changed yet, and nothing was changed.", by_hand,
                             fields={"quantities": "A field total was changed by hand since. Set it back first."})
     short = {i: qty - credit.get(i, 0) for i, (qty, _) in new.items() if i not in redo and credit.get(i, 0) < qty}   # said on it, not all added
-    redo |= _fits_now(state, job, rec, new_q, short, lifts)
-    if redo:
-        off = [row for row in old_rows if row["line_id"] in redo]
-        stays = [row for row in old_rows if row["line_id"] not in redo]
+    again = _fits_now(state, job, rec, new_q, short)
+    if redo or again:
+        # What stays on a line through the change: only the difference moves. Taken off whole and put on
+        # again, a step under another record's % done to date would be counted on top of it.
+        keep = {r["line_id"]: credit.get(r["line_id"], 0) if r["line_id"] in again else min(credit.get(r["line_id"], 0), r["qty_milli"])
+                for r in new_q if r["line_id"] in again or (r["line_id"] in redo and "to_date_milli" not in r)}
+        redo |= again
+        off = [{"line_id": i, "qty_milli": n - keep.get(i, 0)} for i, n in credit.items() if i in redo and (i not in keep or n > keep[i])]
         before = _totals_of(job, off)
         _take_off(state, job, rec, off)
-        new_rows = [row for row in new_q if row["line_id"] in redo]
+        new_rows = [{**r, "qty_milli": r["qty_milli"] - keep.get(r["line_id"], 0)} for r in new_q
+                    if r["line_id"] in redo and (r["line_id"] not in keep or r["qty_milli"] > keep[r["line_id"]])]
         added, not_applied = _apply_quantities(job, new_rows, day) if new_rows else ([], "")
-        rec["quantities_added"] = stays + added
+        on = {r["line_id"]: r["qty_milli"] for r in added}
+        rec["quantities_added"] = [r for r in old_rows if r["line_id"] not in redo] + [
+            {"line_id": r["line_id"], "qty_milli": keep.get(r["line_id"], 0) + on.get(r["line_id"], 0)}
+            for r in new_q if r["line_id"] in redo and (r["line_id"] in on or keep.get(r["line_id"]))]
         still = _still_short(job, str(rec.get("quantities_not_applied") or ""), {i: n for i, n in short.items() if i not in redo})
         if still or not_applied:
             rec["quantities_not_applied"] = " ".join(x for x in (still, not_applied) if x)
         else:
             rec.pop("quantities_not_applied", None)
         rec["field_base"] = {**{i: base for i, base in (rec.get("field_base") or {}).items() if i in new and i not in redo},
-                             **_beside_records(state, job, {row["line_id"] for row in new_rows})}
+                             **_beside_records(state, job, redo & new.keys())}
         # When what it adds was last changed: a pay app that went before then can't have billed it (_billed_since).
         rec["quantities_at"] = utcnow()
-    job.pop("record_saved", None)   # as Delete: New job record's form saved again is a new record
     rec["notes"] = notes
     keep_attached = [rid for rid in rec.get("attachments", []) if rid in linked]
     for k in ("crew_count",):
@@ -1105,7 +1094,6 @@ def delete_job_record(state: dict[str, Any], job_id: str, daily_id: str, actor: 
         raise GateError("This job record can't be deleted yet, and nothing was changed.", changed)
     if check and follow:
         revision_keeps_work(state, job, lambda trial: delete_job_record(trial, job_id, daily_id, actor, check=False), "Deleting this job record")
-    job.pop("record_saved", None)   # the same form saved again after this is a new record, not that save again
     old_rows = _added_rows(rec)
     before = _totals_of(job, old_rows)
     if old_rows:
@@ -1151,7 +1139,6 @@ def delete_record(state: dict[str, Any], job_id: str, record_id: str, actor: str
     if went:
         raise GateError(f"This record went out with {went['number']}, so it stays on the job records.")
     _drop_typed_record(state, job, rec, actor)
-    job.pop("record_saved", None)
     if not job.get("closed"):
         _refresh_draft_gate(job, state)
     return job

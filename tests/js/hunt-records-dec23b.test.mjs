@@ -1,5 +1,5 @@
-// The Dec 23 hunt on job records, second round: a day with two time sheets on Edit, and the same
-// form saved twice. node --test tests/js
+// The Dec 23 hunt on job records, second round: a day with two time sheets on Edit, and what
+// Revise says after a correction. node --test tests/js
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { installFakeDom } from "./fakedom.mjs";
@@ -27,36 +27,6 @@ test("Edit on a day with two time sheets shows the last one alone, and says the 
   assert.equal(daily.otherSheetsText(p.editing), "This job record has 2 time sheets. This is the last one. The other stays as it is.");
   assert.equal(daily.otherSheetsText({ otherSheets: 0 }), "");
   assert.equal(daily.otherSheetsText(null), "");
-});
-
-test("the same form saved again: the page asks, and the person adds another, keeps one, or goes back to the form", async () => {
-  page.setMe({ name: "Pat", company_id: "co-p", role: "owner" });
-  const path = "/api/jobs/j1/daily-record";
-  const run = async (press) => {
-    core.setState(company());
-    dom.bySelector["#daily-notes"] = { value: "Two pallets of block came" };
-    dom.bySelector["#daily-job"] = { value: "j1" };
-    dom.requests.length = 0;
-    dom.answers = [(p, opts) => (p !== path ? undefined : JSON.parse(opts?.body || "{}").again ? { status: 200, body: company() }
-      : { status: 409, body: { error: "Saved already.", saved_before: true, fields: { notes: "Saved already." } } })];
-    const made = [], create = document.createElement;
-    document.createElement = (tag) => {
-      const el = create.call(document, tag), on = el.addEventListener;
-      el.addEventListener = function (name, fn, ...rest) { (el.heard ||= {})[name] = fn; return on && on.call(el, name, fn, ...rest); };
-      if (tag === "dialog") el.showModal = () => { queueMicrotask(() => made.find(b => b.textContent === press).heard.click()); };
-      el.close ||= () => {}; el.remove ||= () => {}; el.focus ||= () => {}; el.append ||= () => {};
-      made.push(el);
-      return el;
-    };
-    try { await reg.actions["daily-save"](); } finally { document.createElement = create; }
-    return { sent: dom.requests.filter(r => r.path === path).map(r => r.body.again === true), asked: made.find(e => e.id === "confirm-text")?.textContent };
-  };
-  const added = await run("Add another");
-  assert.equal(added.asked, daily.savedBeforeText("Oak & Sons job"));
-  assert.match(added.asked, /already saved to Oak & Sons job a few minutes ago, so it wasn't saved again\. Is this a second one just like it\?/);
-  assert.deepEqual(added.sent, [false, true]);
-  assert.deepEqual((await run("Keep the one saved")).sent, [false]);
-  assert.deepEqual((await run("Cancel")).sent, [false]);
 });
 
 test("Revise after a field total was corrected: the page says what changed and opens the draft made in its place", async () => {

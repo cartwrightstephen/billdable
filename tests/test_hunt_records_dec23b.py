@@ -4,7 +4,6 @@ keeps its number and is never emptied behind their back."""
 
 import copy
 import datetime
-import json
 import sys
 import unittest
 from pathlib import Path
@@ -187,9 +186,17 @@ class PercentToDate(Case):
         self.assertEqual((sov.field_total(self.line(1)), self.dr(first)["sections"]["quantities"][0]), (300, {"line_id": self.line(1)["id"], "qty_milli": 300, "to_date_milli": 300}))
         self.all_from_records()
 
+    def test_a_step_changed_under_a_percent_moves_only_by_the_difference(self):
+        self.bring(sheet(PERCENT))
+        step, _ = self.last(), self.to_date("60")
+        for typed, total, steps in (("30", 650, [300, 350]), ("10", 600, [100, 500])):   # % done today, as a script or an older page sends it
+            self.edit(step, {"1": typed})
+            self.assertEqual((sov.field_total(self.line(1)), [d["quantities_added"][0]["qty_milli"] for d in self.state["daily_records"]]), (total, steps))
+            self.all_from_records()
+
     def test_a_percent_corrected_by_hand_since_holds_nothing_up(self):
         self.to_date("60")
-        self.correct("50", 1)
+        self.correct("0.5", 1)
         entry, _ = self.bring(sheet(PERCENT))
         self.assertEqual(sov.field_total(self.line(1)), 750)
         self.undo(entry)
@@ -401,63 +408,6 @@ class TheDayItIsFor(Case):
         rec.update(day="2026-12-22", at="2026-12-23T02:10:00+00:00")   # 9:10 pm US Eastern on Dec 22
         domain.delete_job_record(self.state, self.job["id"], rec["id"], "Ann")
         self.assertEqual(self.state["audit"][-1]["detail"], "Ann deleted the job record of 2026-12-22.")
-
-
-class SavedOnce(Case):
-    def body(self, qty="30"):
-        return {"today": TODAY, "sections": {"quantities": [{"line_id": self.line()["id"], "qty": qty}]}}
-
-    def save(self, notes="Pulled wire", qty="30", actor="Ann", **also):
-        """Whether it was refused as saved already."""
-        try:
-            domain.save_job_record(self.state, self.job["id"], notes, actor, {**self.body(qty), **also}, {}, gate_over=True, once=True)
-        except domain.GateError as e:
-            self.assertTrue(e.extra["saved_before"])
-            self.assertIn("already saved a few minutes ago, so it wasn't saved again", str(e))
-            self.assertIn("choose Add another", e.fields["notes"])
-            return True
-        return False
-
-    def test_the_same_form_sent_again_is_the_same_save(self):
-        self.assertFalse(self.save())
-        before = json.dumps(self.state, sort_keys=True)
-        self.assertTrue(self.save(), "the answer to the first was lost, and Save was pressed again")
-        self.assertEqual(json.dumps(self.state, sort_keys=True), before)
-        self.assertEqual(sov.field_total(self.line()), 30_000)
-
-    def test_a_second_one_just_like_it_is_saved_when_said(self):
-        self.save()
-        self.assertFalse(self.save(again=True))
-        self.assertEqual((len(self.state["daily_records"]), sov.field_total(self.line())), (2, 60_000))
-        self.assertTrue(self.save(), "and that save sent again isn't a third")
-
-    def test_someone_elses_save_between_doesnt_hide_it(self):
-        self.save()
-        self.assertFalse(self.save(notes="Bo's own", actor="Bo"))
-        self.assertTrue(self.save())
-        self.assertEqual(len(self.state["daily_records"]), 2)
-
-    def test_anything_different_is_a_new_record(self):
-        self.save()
-        self.assertFalse(self.save(notes="Pulled more wire"))
-        self.assertFalse(self.save(qty="31"))
-        self.assertFalse(self.save(qty="31", actor="Bo"))
-        self.assertEqual(len(self.state["daily_records"]), 4)
-
-    def test_later_or_after_it_was_deleted_or_edited_it_is_saved(self):
-        self.save()
-        self.job["record_saved"]["Ann"]["at"] = "2026-12-01T00:00:00+00:00"
-        self.assertFalse(self.save())
-        self.delete(self.last())
-        self.assertFalse(self.save())
-        self.edit(self.last(), {"0": "30"}, notes="Changed")
-        self.assertFalse(self.save())
-        self.assertEqual(len(self.state["daily_records"]), 3)
-
-    def test_an_import_and_a_script_save_what_they_are_given(self):
-        for _ in range(2):
-            domain.save_job_record(self.state, self.job["id"], "Pulled wire", "Ann", self.body(), {}, gate_over=True)
-        self.assertEqual(len(self.state["daily_records"]), 2)
 
 
 class WorkMarkedDone(Case):

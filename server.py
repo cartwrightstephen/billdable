@@ -4740,7 +4740,7 @@ def _save_job_record(state: dict, job_id: str, ctx: "Ctx") -> dict:
     gone = day_pages.file_pages(state, job_id, ctx.body, ctx.user["id"], ctx.actor)
     if gone:
         ctx.reply["pages_gone"] = gone
-    return domain.save_job_record(state, job_id, _text(ctx.body, "notes"), ctx.actor, ctx.body, ctx.reply, gate_over=True, once=True)
+    return domain.save_job_record(state, job_id, _text(ctx.body, "notes"), ctx.actor, ctx.body, ctx.reply, gate_over=True)
 
 
 def _queue_for_ocr(company_id: str, stored: list) -> None:
