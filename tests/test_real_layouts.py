@@ -900,6 +900,12 @@ class FifthLookTests(unittest.TestCase):
         out = self.read(["Overhead doors", 3000], ["Overhead coiling door", 2000], ["Overhead", 500], ["Overhead and Profit 10%", 500], ["Overhead & fee", 90])
         self.assertEqual([l["description"] for l in out["lines"]], ["Overhead doors", "Overhead coiling door"])
 
+    def test_what_is_payable_or_due_to_date_is_after_retainage(self):
+        for name in ("Total Payable to Date", "Total Due to Date"):
+            out = self.read(["Item", "Description", "Contract Value", "Retainage", name, "Balance"], ["1", "Demo", 8000, 600, 5400, 2600], ["2", "Paint", 2000, 100, 900, 1100], ["", "Total", 10000, 700, 6300, 3700])
+            self.assertEqual(out["total_cents"], 1_000_000, name)
+            self.assertNotIn("to_date_cents", out.get("billed") or {}, name)
+
     def test_how_many_this_period_beside_a_price(self):
         for name in ("Qty (This Period)", "Quantity This Period", "Qty Installed"):
             rows = [["Item", "Description", name, "Price"], ["1", "Pipe", 100, 85], ["2", "Curb", 30, 20]]

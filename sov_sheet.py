@@ -182,7 +182,7 @@ def _words(text: str) -> str:
 # "(D + E)", "(incl. previous)": what the column is made of, not which figure it is.
 _ASIDE = re.compile(r"[+&=*]|\bx\b|\band\b|\bor\b|\bincl|\bwith\b|\bw/|\bplus\b")
 _RET = r"ret(?:ainage|ention|ained|\b)"
-_NET = re.compile(rf"\bnet\b|\b(?:less|after|minus|without|excl\w*) (?:\w+ ){{0,2}}{_RET}|\bless (?:\d+ )*\d+ ?%")
+_NET = re.compile(rf"\bnet\b|\b(?:payable|due) to ?date\b|\b(?:less|after|minus|without|excl\w*) (?:\w+ ){{0,2}}{_RET}|\bless (?:\d+ )*\d+ ?%")
 # "Scheduled Value (each)", "Bid Amount per LF": what one of them is worth, whatever else the heading calls it.
 _FOR_ONE = re.compile(r"^each\b|\b(?:each|unit)$|(?:/|\bper ) ?(?:unit|each|ea|[lsc][fy]|(?:lin\w*|sq\w*|cu\w*) (?:ft|foot|feet|yd|yard|yards)|foot|feet|yard|tons?|hr|hour|day)\b")
 _MONEY_WORD = re.compile(r"\b(?:price|cost|rate|value|amount|sum)\b")
