@@ -736,6 +736,15 @@ def apply_payments(state: dict[str, Any], payments: list[dict[str, Any]], actor:
         owed = inv["amount_cents"] - sum(x["amount_cents"] for x in live)
         if live and cents > owed and not domain.job_money(job)["refund_owed_cents"]:
             return problem(inv["qbo"], pid, about, f"QuickBooks shows {named} paid on it, and only {domain.money(owed)} is still owed on it here. If something recorded on it here is wrong, take it off, then sync again.")
+        if not several:
+            # Its number on another pay app of the job with another amount: typed wrong, or a part of it.
+            apps = {i["id"]: i.get("number") or "" for i in job["invoices"]}
+            part = next((x for x in job.get("payments", []) if not x.get("qbo_payment_id") and x.get("invoice_id") != inv["id"]
+                         and domain.same_payment(seen, domain.pay_facts(x, pay_app=apps.get(x.get("invoice_id"), ""))) == "amount"), None)
+            if part:
+                other = apps.get(part["invoice_id"])
+                return problem(inv["qbo"], pid, about, f"QuickBooks shows {named}, and {domain.money(part['amount_cents'])} ({part['reference']}) is recorded on {other} here. "
+                               f"If it is one payment, take it off {other}, then sync again. If they are two, record this one with Record a payment.")
         ref = number or f"QBO {pid}"
         if several:
             ref = f"{ref} {inv['number']}"

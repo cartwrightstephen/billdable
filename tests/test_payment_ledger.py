@@ -196,6 +196,18 @@ class FourthReviewTests(Ledger):
         report = self.sync(self.qb("3", "ACH", "2026-11-20", (0, 50_000)))   # the first isn't in QuickBooks yet
         self.assertEqual((report["problems"], self.held()), ([], [150_000, 0, 0]))
 
+    def test_the_sync_asks_about_one_check_number_with_another_amount_on_another_pay_app(self):
+        check = self.qb("1", "2207", "2026-10-06", (1, FULL))
+        self.type(0, 100_000, "CHK 2207", "2026-10-05"), self.type(0, 50_000, "2207", "2026-10-05", separate=True)
+        for _ in range(2):
+            (said,) = self.sync(check)["problems"]
+            self.assertIn(f"is recorded on {self.number(0)} here. If it is one payment, take it off {self.number(0)}, then sync again", said["error"])
+            self.off(0, next(p for p in self.on(0) if f"({p['reference']})" in said["error"]))
+        self.assertEqual((self.sync(check)["problems"], self.held()), ([], [0, FULL, 0]))
+        self.start(3)   # a check split over two pay apps, one part typed
+        self.type(0, 100_000, "2207", "2026-10-05")
+        self.assertEqual((self.sync(self.qb("1", "2207", "2026-10-06", (0, 100_000), (1, FULL)))["problems"], self.held()), ([], [100_000, FULL, 0]))
+
     # 4. What the sync says to do is what puts it right.
     def test_what_the_sync_says_to_do_puts_it_right(self):
         check = self.qb("1", "2207", "2026-10-06", (0, 100_000))
