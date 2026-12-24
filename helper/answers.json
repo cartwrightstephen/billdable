@@ -2396,11 +2396,10 @@
       "id": "prompt-pay-notice",
       "category": "Money",
       "questions": [
-        "How do I put the interest notice on my pay apps?",
-        "Interest notice on pay apps"
+        "How do I print the late interest line on my pay apps?"
       ],
       "keywords": [
-        "interest notice"
+        "interest line"
       ],
       "answer": "Settings, Company, 'Print the interest notice on Georgia pay apps'. It is off until someone turns it on, and the wording is waiting for an attorney's approval, so ask yours first. It goes on Georgia pay apps sent from then on; ones already sent don't change. If the notice went another way, like in your own letter, tick that on the pay app's Georgia prompt pay card.",
       "handler": null,

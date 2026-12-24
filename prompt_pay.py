@@ -370,7 +370,7 @@ def _interest(out, terms, statute, contract, due, trigger, as_of, owed, received
     else:
         out["interest_why"] = (f"Estimate: {out['rate_words']} on {money(base)}, whole months plus the days left over, not compounded.")
         if contract and own is None:
-            out["interest_why"] += " Your contract sets the days but no rate; the Act's 1% is for a payer who breaks them willfully."
+            out["interest_why"] += " Your contract sets the days but no rate; the Act's 1% is for a client who breaks them willfully."
         if sub and not entered.get("paid_cents"):
             out["interest_why"] += " It assumes they were paid in full for this work."
 
@@ -482,6 +482,8 @@ def set_terms(state: dict[str, Any], job_id: str, body: dict[str, Any], actor: s
     """Save the answers about a job and its contract. A blank answer goes back to what the job says."""
     import domain
     job = domain._open_job(state, job_id)
+    if not body:   # the form always sends its boxes: nothing at all isn't "clear every answer"
+        raise domain.GateError("Answer at least one question.")
     errors: dict[str, str] = {}
     out: dict[str, Any] = {"hired": _pick(body, "hired", HIRED, errors), "property": _pick(body, "property", PROPERTY, errors),
                            "owner": _pick(body, "owner", OWNERS, errors), "pay_terms": _pick(body, "pay_terms", PAY_TERMS, errors),

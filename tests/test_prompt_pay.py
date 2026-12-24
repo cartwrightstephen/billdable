@@ -375,6 +375,8 @@ class Saving(unittest.TestCase):
         self.assertEqual(set(e.exception.fields), {"hired", "contract_days", "rate"})
         with self.assertRaises(domain.GateError):
             prompt_pay.set_terms(state, "j1", {"pay_terms": "none", "contract_days": "30"})
+        with self.assertRaises(domain.GateError):
+            prompt_pay.set_terms(state, "j1", {})
         prompt_pay.set_terms(state, "j1", {"property": "commercial", "owner": "private", "pay_terms": "days", "contract_days": "30", "rate": "1.5%", "rate_per": "month"})
         self.assertEqual({k: job["prompt_pay"][k] for k in ("property", "contract_days", "contract_from", "rate_bp")},
                          {"property": "commercial", "contract_days": 30, "contract_from": "payapp", "rate_bp": 150})
