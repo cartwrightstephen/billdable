@@ -14,27 +14,55 @@ export const COLUMN_FIELDS = [["", "Not used"], ["item", "Item number"], ["descr
 const isFilled = (l) => [l.description, l.quantity, l.rate].some(x => String(x || "").trim());
 
 // The answer to a read put on the draft. Reading the same rows or file again (another sheet, other
-// columns) replaces the lines it gave; anything else read is added below the lines already there.
+// columns) replaces the lines it gave, and so does a file chosen to replace earlier reads
+// (source.replaces, their ids); anything else read is added below the lines already there.
 export function takeRead(draft, data, source) {
   const before = draft.sheet;
   const again = !!before && before.source === source;
+  const nothing = !!(data.error || data.ask || data.pick_sheet);
+  const gone = new Set([...(again ? [before.id] : []), ...(nothing ? [] : source.replaces || [])]);
+  // The overhead and profit a replaced read filled in goes with it; one typed since stays.
+  if (draft.opRead && gone.has(draft.opRead.id)) {
+    if (draft.op_pct === draft.opRead.pct) draft.op_pct = "";
+    draft.opRead = null;
+  }
+  draft.kept = (draft.kept || []).filter(r => !gone.has(r.id));
   const sheet = { source, id: again ? before.id : (draft.reads = (draft.reads || 0) + 1), data, choosing: false, choice: null };
-  if (data.error || data.ask || data.pick_sheet) {
+  if (nothing) {
     // Nothing was read: lines this same file gave under other columns go, so none is left from a wrong reading.
     if (again) draft.lines = draft.lines.filter(l => l.from !== sheet.id);
     draft.sheet = sheet;
     draft.warnings = data.warnings || [];
     return;
   }
-  const kept = draft.lines.filter(l => isFilled(l) && l.from !== sheet.id);
+  const kept = draft.lines.filter(l => isFilled(l) && !gone.has(l.from));
   sheet.added = kept.length;
   draft.lines = kept.concat((data.lines || []).map(l => ({ id: "", item: l.item, description: l.description, quantity: l.quantity, unit: l.unit, rate: l.rate,
     needsPrice: !!l.needs_price, from: sheet.id, ...(l.billed ? { billed: l.billed } : {}) })));
-  if (data.op_pct && !String(draft.op_pct || "").trim()) draft.op_pct = data.op_pct;
+  if (data.op_pct && !String(draft.op_pct || "").trim()) {
+    draft.op_pct = data.op_pct;
+    draft.opRead = { id: sheet.id, pct: data.op_pct };
+  }
   draft.warnings = data.warnings || [];
   draft.sheet = sheet;
-  // One sheet's billed figures, whole: two sheets' can't be told apart on one pay app.
-  sheet.billed = data.billed && kept.some(l => l.billed) ? { problem: "Two sheets with work billed were read. Load one of them." } : data.billed || null;
+  // What each read gave stays with its lines, whatever is read after it.
+  draft.kept.push({ id: sheet.id, name: nameOf(sheet), file: !!source.file, billed: data.billed || null });
+}
+
+const linesOf = (draft, id) => draft.lines.filter(l => l.from === id && isFilled(l));
+
+// The reads of a file by this name whose lines are still on the draft: {ids, lines: how many}.
+export function readBefore(draft, name) {
+  const held = (draft.kept || []).filter(r => r.file && r.name === name && linesOf(draft, r.id).length);
+  return { ids: held.map(r => r.id), lines: held.reduce((n, r) => n + linesOf(draft, r.id).length, 0) };
+}
+
+// The billed figures of the reads whose lines are still there, {name, ...}, or null. One sheet's,
+// whole: two sheets' can't be told apart on one pay app.
+export function billedOn(draft) {
+  const held = (draft.kept || []).filter(r => r.billed && linesOf(draft, r.id).length);
+  if (held.length > 1) return { name: held.map(r => r.name).join(" and "), problem: "Two sheets with work billed were read. Load one of them." };
+  return held.length ? { name: held[0].name, ...held[0].billed } : null;
 }
 
 // The columns chosen, as the server takes them: "item,description,,amount".
@@ -63,23 +91,27 @@ function columnsHtml(s) {
 
 const nameOf = (s) => s.source.name || "the pasted rows";
 
+function billedHtml(draft) {
+  const b = billedOn(draft);
+  if (!b) return "";
+  return b.problem ? `<p>${esc(b.name)}: work was already billed, but it can't be carried to Earlier pay apps. ${esc(b.problem)}</p>`
+    : `<p>${esc(b.name)}: ${money(b.to_date_cents || b.previous_cents)} already billed. Once the schedule is saved, you can carry it to Earlier pay apps.</p>`;
+}
+
 // What stands between the paste box and the lines: the last read, or what it asks.
 export function sheetHtml(draft) {
   const s = draft.sheet;
   if (!s) return "";
   const d = s.data;
+  const billed = billedHtml(draft);
   const sheets = (d.sheets || []).length > 1 ? sheetButtons(d) : "";
-  if (d.error) return `<div class="sov-read" id="sov-read-said" tabindex="-1" role="alert"><p class="form-error">${esc(d.error)}</p>${sheets}</div>`;
-  if (d.pick_sheet) return `<div class="sov-read asks" id="sov-read-said" tabindex="-1" role="status"><p><strong>${esc(d.pick_sheet)}</strong> ${esc(nameOf(s))} has ${d.sheets.length}.</p>${sheets}</div>`;
+  if (d.error) return `<div class="sov-read" id="sov-read-said" tabindex="-1" role="alert"><p class="form-error">${esc(d.error)}</p>${sheets}${billed}</div>`;
+  if (d.pick_sheet) return `<div class="sov-read asks" id="sov-read-said" tabindex="-1" role="status"><p><strong>${esc(d.pick_sheet)}</strong> ${esc(nameOf(s))} has ${d.sheets.length}.</p>${sheets}${billed}</div>`;
   if (d.ask) {
     return `<div class="sov-read asks" id="sov-read-said" tabindex="-1" role="status"><p><strong>No lines were read.</strong> ${esc(d.ask)}</p>${sheets}
-      <p>Pick what each column is, then tap Read with these columns. Leave the ones that don't matter as Not used.</p>${columnsHtml(s)}</div>`;
+      <p>Pick what each column is, then tap Read with these columns. Leave the ones that don't matter as Not used.</p>${columnsHtml(s)}${billed}</div>`;
   }
   const c = d.check || {};
-  const b = s.billed;
-  const billed = !b ? "" : b.problem
-    ? `<p>The sheet shows work already billed, but it can't be carried to Earlier pay apps. ${esc(b.problem)}</p>`
-    : `<p>The sheet shows ${money(b.to_date_cents || b.previous_cents)} already billed. Once the schedule is saved, you can carry it to Earlier pay apps.</p>`;
   return `<div class="sov-read ${c.status === "match" ? "agrees" : "asks"}" id="sov-read-said" tabindex="-1" role="status">
       <p><strong>Read ${esc(c.read || `${(d.lines || []).length} lines`)}</strong> from ${esc(nameOf(s))}${s.added ? `, added below the ${s.added} line${s.added === 1 ? "" : "s"} already here` : ""}. ${esc(c.message || "")} Check ${(d.lines || []).length === 1 ? "it" : "them"} below, then save.</p>
       ${sheets}${(d.notes || []).map(n => `<p class="sub">${esc(n)}</p>`).join("")}${billed}
@@ -88,20 +120,25 @@ export function sheetHtml(draft) {
 
 // ---------- what the sheet shows as billed ----------
 
+// Why earlier pay apps can't be entered on the job as it stands now, or "".
+export function carryBlocked(job) {
+  const e = job.earlier_payapps || {};
+  if (e.count) return "This job has earlier pay apps already.";
+  return e.can_enter ? "" : "Earlier pay apps are entered before the first pay app here. Delete the draft first.";
+}
+
 // After the schedule is saved: the sheet's billed figures against the lines as they were saved.
 // sent: the draft's lines in the order they were saved. {problem} when they no longer agree.
 export function offerFrom(draft, sent, job) {
-  const s = draft.sheet;
-  const b = s && s.billed;
+  const b = billedOn(draft);
   if (!b) return null;
-  const offer = { jobId: job.id, name: nameOf(s), ...b };
+  const offer = { jobId: job.id, ...b };
   if (b.problem) return offer;
   const view = job.sov_view || {};
   const saved = (view.lines || []).filter(l => !l.co_id);
-  const e = job.earlier_payapps || {};
   const refuse = (problem) => ({ jobId: job.id, name: offer.name, problem });
-  if (e.count) return refuse("This job has earlier pay apps already.");
-  if (!e.can_enter) return refuse("Earlier pay apps are entered before the first pay app here. Delete the draft, then enter them by hand.");
+  const blocked = carryBlocked(job);
+  if (blocked) return refuse(blocked);
   if (view.op_bp) return refuse("Overhead and profit was added on top of the lines, and the sheet doesn't say what was billed on it.");
   const sum = (key) => sent.reduce((a, l) => a + ((l.billed || {})[key] || 0), 0);
   const same = saved.length === sent.length && saved.every((l, i) => unesc(l.description) === String(sent[i].description || "").trim().slice(0, 200));
@@ -126,13 +163,15 @@ export function carryFrom(offer, which) {
   };
 }
 
-export function offerHtml(offer, mayEnter) {
+export function offerHtml(offer, mayEnter, blocked = "") {
   if (!offer) return "";
   const later = `<button class="btn secondary" data-action="sov-offer-close">${offer.problem || !mayEnter ? "OK" : "Not now"}</button>`;
   const head = `<div class="sov-read asks" id="sov-offer" tabindex="-1" role="status"><h3>Work billed before Duracash</h3>`;
   if (offer.problem) return `${head}<p>${esc(offer.name)} shows work already billed. It wasn't carried to Earlier pay apps: ${esc(offer.problem)}</p><div class="form-inline">${later}</div></div>`;
   const shown = money(offer.to_date_cents || offer.previous_cents);
   if (!mayEnter) return `${head}<p>${esc(offer.name)} shows ${shown} already billed. Someone who can change a job's contract can enter it under Earlier pay apps.</p><div class="form-inline">${later}</div></div>`;
+  // A pay app drafted since: the offer waits for it to be deleted.
+  if (blocked) return `${head}<p>${esc(offer.name)} shows ${shown} already billed. It can't be carried to Earlier pay apps now. ${esc(blocked)}</p><div class="form-inline">${later}</div></div>`;
   const both = offer.to_date_cents && offer.previous_cents;
   return `${head}<p>${esc(offer.name)} shows ${shown} already billed. Carry it to Earlier pay apps, check it there, and save it. Nothing is entered until you do.</p>
     ${both ? `<p>If this sheet has gone to the client, carry its total to date. If its period isn't billed yet, carry only what was billed before it.</p>` : ""}

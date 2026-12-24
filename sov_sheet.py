@@ -8,13 +8,16 @@ The rule here: a figure may be refused or flagged, never silently wrong. So
   they multiply to it to the cent; otherwise the line is a lump sum at the value, and that is said;
 - a cell that isn't plainly a number, two figures where one belongs, a comma that may have split a
   number, and a formula Excel saved no value for refuse their row, by name;
+- a column with figures that isn't read is named, and when it could be the price or the quantity the
+  lines are asked about instead (`_unread`);
 - subtotals, totals, page headings and blank rows aren't lines, and each total is checked against the
   rows it covers. `check` says whether what was read agrees with the sheet's own total.
 
 Change order rows are left out and said: Duracash adds a line for each signed change order, and the
 job's contract amount is without them. When the sheet shows work already billed, `billed` is what the
-Earlier pay apps card can be filled in from (domain/payapp_core.py), or the reason it can't be: those
-figures too must agree with the sheet to the cent.
+Earlier pay apps card can be filled in from (domain/payapp_core.py), or the reason it can't be. Every
+line billed must be borne out by another column (the balance to finish, the percent complete, or before
++ this period + stored = to date): with nothing to compare it with, it isn't offered.
 
 Nothing is saved here. sov.parse_rows reads pasted rows through this module when they have headings;
 rows with none are read one by one there (sov.read_plain), unless they look like a table (`_doubt`).
@@ -34,6 +37,7 @@ from sov import SovError
 MAX_FILE_BYTES = 5 * 1024 * 1024   # as a time sheet file (field_import.py)
 MAX_TEXT = 2_000_000               # characters of a CSV file
 MAX_ROWS = 2_000
+MAX_CELL = 300                     # characters of a cell; a line's description keeps 200, and says when it was cut
 MAX_COLS = 60                      # columns shown and read; a G703 has ten, a wide estimate thirty
 MAX_WARNINGS = 60
 HEADING_ROWS = 60                  # how far down the headings are looked for, under a title block
@@ -55,11 +59,14 @@ _ITEM = {"item", "item no", "item number", "item #", "item no #", "no", "#", "li
 _QUANTITY = {"qty", "quantity", "quantities", "count", "units", "est qty", "estimated qty", "estimated quantity", "contract qty", "contract quantity",
              "scheduled qty", "scheduled quantity", "bid qty", "bid quantity", "total qty", "total quantity"}
 _UNIT = {"unit", "uom", "um", "u/m", "unit of measure"}
+_BARE = re.compile(r"(?:(?:bid|contract|subcontract|sov|schedule|scheduled) )?(?:price|cost)")   # one, or the whole line's? The sheet's total or the person says
 _RATE = {"rate", "unit rate", "unit price", "price", "unit cost", "cost", "each", "price per unit", "cost per unit", "price each", "cost each",
          "contract unit price", "bid unit price", "unit value"}
 _AMOUNT = {"amount", "total", "value", "extended", "ext", "line total", "sum", "total amount", "total price", "total cost", "total value", "extended price",
            "extended amount", "extended cost", "extended total", "extension", "item total", "price total"}
-_SCHEDULED = re.compile(r"\b(?:scheduled?|contract|subcontract|sov|bid)\s+(?:value|amount|sum|total|price)\b|^(?:original|revised|adjusted)\s+(?:value|amount)$|^(?:scheduled?|contract)$")
+_SCHEDULED = re.compile(r"\b(?:scheduled?|contract|subcontract|sov|bid)\s+(?:value|amount|sum|total|price)\b|^(?:original|revised|adjusted|current)\s+(?:value|amount|(?:sub)?contract(?:\s+(?:value|amount|sum|total|price))?)$|^(?:scheduled?|contract)$")
+_QUANTITY_LIKE = re.compile(r"\b(?:qty|quantity|quantities|units|count|pieces|pcs|hours|hrs)\b")
+_PCT_WORDS = re.compile(r"%|\b(?:percent|percentage|pct|complete|completed|completion|billed|done|work|total|to|date|of|g|c|and|stored)\b|/")
 
 
 # ---------- the cells ----------
@@ -116,7 +123,9 @@ def _numeric(cell: str) -> bool:
 def _marker_row(cells: list[str]) -> bool:
     """A row that names the columns by letter ("A", "B", "C - G", "(D + E)") or by number, 1 to n."""
     held = [_plain(c) for c in cells if c]
-    if len(held) < 3:
+    if len(held) < 3 or len(held[-1]) > 15:
+        return False
+    if not re.search(r"[A-La-l%]", held[0]) and held[0] != "1":   # most rows, told apart at once
         return False
     letters = [re.sub(r"[()\s]", "", c).upper() for c in held]
     if all(re.fullmatch(r"[A-L](?:[-+/\u00f7][A-L])*%?|%", c) for c in letters):
@@ -147,13 +156,13 @@ def _field(words: str) -> str:
 
 
 def _named(h: str) -> str:
-    previous = re.search(r"\b(?:previous|previously|prior|last (?:application|period|billing))\b", h)
+    previous = re.search(r"\b(?:previous|previously|prev|prior|last (?:application|period|billing))\b", h)
     this = re.search(r"\b(?:this|current)\b", h)
     percent = "%" in h or re.search(r"\b(?:percent|percentage|pct)\b", h)
     if re.search(r"\b(?:retainage|retention|retained)\b", h):
         return "other" if percent or previous or this or re.search(r"\b(?:rate|net|less|released)\b", h) else "retainage"
-    if percent:
-        return "other"
+    if percent:   # of the work done: what the billed columns are checked against
+        return "other" if previous or this or _PCT_WORDS.sub("", h).strip() else "pct"
     if re.search(r"\b(?:qty|quantity|quantities|units)\b", h) and (previous or this or re.search(r"\b(?:date|complete|completed|installed|remaining|balance|billed)\b", h)):
         return "other"
     if re.search(r"\bbalance\b|\bto finish\b|\bremaining\b", h):
@@ -162,18 +171,26 @@ def _named(h: str) -> str:
         return "change"
     if previous:
         return "other" if "stored" in h and "complet" not in h else "previous"
-    if re.search(r"\bto ?date\b", h) or re.search(r"\btotal\b", h) and re.search(r"\bcomplet", h):
+    if _SCHEDULED.fullmatch(h):   # "Current Contract" is the contract, not this period
+        return "amount"
+    if re.search(r"\bto ?date\b", h) and re.search(r"\b(?:paid|payments?|received|collected|cost|costs|hours|hrs|spent|expended)\b", h):
+        return "other"            # money in, or the job's own cost: not what was billed
+    if re.search(r"\bto ?date\b", h) or not this and re.search(r"\btotal\b", h) and re.search(r"\b(?:complet\w*|billed|billings?|earned|invoiced)\b", h):
         return "stored" if "stored" in h and not re.search(r"complet|total|earned|billed|work", h) else "to_date"
     if _SCHEDULED.search(h):
         return "other" if re.search(r"\bunit\b", h) else "amount"
     if this:
         return "other" if "stored" in h and "complet" not in h else "this"
-    if re.search(r"\bstored\b", h):
+    if re.search(r"\bstored\b|\bmaterials? on (?:site|hand)\b|^on site$", h):
         return "stored"
     for field, names in (("item", _ITEM), ("quantity", _QUANTITY), ("unit", _UNIT), ("rate", _RATE), ("amount", _AMOUNT), ("description", _DESCRIPTION)):
         if h in names:
             return field
-    return "description" if re.search(r"\bdescription\b", h) else "other"
+    if re.search(r"\bdescription\b", h):
+        return "description"
+    if re.search(r"\b(?:price|cost|rate)\b", h):
+        return "rate" if re.search(r"\b(?:unit|per|each)\b", h) and not re.search(r"\b(?:labou?r|materials?|equipment)\b", h) else "other"
+    return "quantity" if re.search(r"\b(?:qty|quantity|quantities)\b", h) else "other"   # "Plan Quantity", "Approx. Qty"
 
 
 def _joined(rows: list[list[str]]) -> list[str]:
@@ -200,7 +217,7 @@ def _find_headings(rows: list[tuple[int, str, list[str]]], anywhere: bool) -> tu
             if any(_numeric(c) for c in last) and not _marker_row(last):
                 break
             fields = [_field(_words(h)) for h in _joined([r for _, _, r in rows[i:i + span]])]
-            count = len(set(fields) - {"", "other"})
+            count = len(set(fields) - {"", "other", "pct"})
             if not _usable(fields) or count < (2 if anywhere or i + span <= 5 else 3):
                 continue
             # A second row of three words or more goes on with the headings ("Cost" over "Code"), even
@@ -215,13 +232,16 @@ def _find_headings(rows: list[tuple[int, str, list[str]]], anywhere: bool) -> tu
 
 # ---------- reading a table ----------
 
-TOTAL_WORD = re.compile(r"\b(?:sub\s*-?\s*)?totals?\b|\b(?:brought|carried|balance)\s+forward\b|\bsum of\b", re.I)
+TOTAL_WORD = re.compile(r"\b(?:sub\s*-?\s*)?totals?\b|\b(?:brought|carried|balance)\s+forward\b|\bsum of\b|^(?:(?:carried|brought)\s+)?(?:forward\s+)?from\s+(?:the\s+)?(?:previous\s+|last\s+|prior\s+)?(?:page|sheet)\b", re.I)
 GRAND = re.compile(r"^(?:grand\s+totals?|totals?|(?:total\s+)?(?:contract|subcontract|project|job|base\s+(?:bid|contract)|schedule(?:\s+of\s+values)?|sov)\s+(?:totals?|sum|amount|price|value)"
                    r"|totals?\s+(?:base\s+)?(?:contract|subcontract|project|job|schedule|bid|price|amount|cost|value)(?:\s+(?:sum|amount|price|value|of values))?)\s*[:.]*$", re.I)
 MARKUP = re.compile(r"^(?:overhead|o\s*&\s*p|profit|mark\s*-?\s*up)(?:\s*(?:and|&|\+|/|,)\s*(?:overhead|profit|fee))*(?:\s+at)?[\s\d.,%()@:-]*$", re.I)   # never "Overhead doors"
 RETAINAGE_ROW = re.compile(r"^(?:less\s+)?(?:retainage|retention)(?:\s+(?:held|withheld|to date|amount|\(?\d+(?:\.\d+)?%\)?))*\W*$", re.I)
 CO_ITEM = re.compile(r"^P?COR?[\s#.\-]*\d+$", re.I)
 CO_TEXT = re.compile(r"^(?:P?COR?\s*(?:#|No\.?|-|\s)\s*\d+\b|(?i:(?:approved |pending |deductive |additive )?change\s+orders?\b))")
+CO_TITLE = re.compile(r"^(?:(?:approved|pending|additional|contract)\s+)?(?:changes(?:\s+to\s+(?:the\s+)?contract)?|modifications|extras?|extra\s+work|additional\s+work)\W*$", re.I)
+CO_PART = re.compile(r"^(?:not\s+yet\s+|un)?(?:approved|pending|executed|signed|proposed|submitted|additive|additions?|deductive|deductions?|deducts?|adds?|credits?|continued|cont'?d)\b", re.I)
+BASE_TITLE = re.compile(r"^(?:base|original)\b", re.I)
 _PERCENT = re.compile(r"(?<![\d.,])(\d{1,3}(?:\.\d{1,2})?)\s*%")
 
 
@@ -312,7 +332,7 @@ def _pick(table: dict[str, Any], spans: list[range]) -> tuple[dict[str, list[int
     fields, names = table["fields"], table["names"]
     cols: dict[str, list[int]] = {}
     for c, f in enumerate(fields):
-        if f in FIELDS or f == "change":
+        if f in FIELDS or f in ("change", "pct"):
             cols.setdefault(f, []).append(c)
     if "description" in cols:   # "Line item" beside "Description of Work" is the number, not the words
         # and of two others ("Work", "Scope of Work") the one with words on more rows.
@@ -336,6 +356,164 @@ def _pick(table: dict[str, Any], spans: list[range]) -> tuple[dict[str, list[int
         return cols, "no column is headed as the scheduled value", ""
     doubled = next((f for f in (*BILLING, "retainage") if len(cols.get(f, [])) > 1 and not _same_figures(table, spans, cols[f])), "")
     return cols, "", f"Columns {_letter_list(cols[doubled], names)} could each be “{FIELDS[doubled]}”, and they differ." if doubled else ""
+
+
+def _unread(table: dict[str, Any], spans: list[range], cols: dict[str, list[int]]) -> list[int]:
+    """The columns with a heading and figures that no field was found for."""
+    if table["given"]:
+        return []
+    used = {c for held in cols.values() for c in held}
+    out = []
+    body = [r for _, _, r in table["body"] if not _marker_row(r)]
+    for c, h in enumerate(table["names"]):
+        if h and c not in used:
+            figures = [x for r in body for x in _held(r, spans[c]) if _numeric(x) and re.search(r"[1-9]", x)]
+            if any(not x.endswith("%") for x in figures):
+                out.append(c)
+    return out
+
+
+def _unknown(table: dict[str, Any], spans: list[range], cols: dict[str, list[int]]) -> list[int]:
+    """Every column nothing is known of: a heading that isn't one read, or figures under no heading."""
+    known = {k for held in cols.values() for c in held for k in spans[c]}
+    body = [r for _, _, r in table["body"] if not _marker_row(r)]
+    return [c for c, h in enumerate(table["names"]) if c not in known
+            and (not re.search(r"%|\b(?:percent|pct)\b", h, re.I) if h else any(c < len(r) and re.search(r"[1-9]", r[c]) and _numeric(r[c]) for r in body))]
+
+
+def _uncertain(table: dict[str, Any], spans: list[range], cols: dict[str, list[int]], unread: list[int]) -> str:
+    """Why the lines' values can't be told without guessing, or "": a column that isn't read could be
+    the price, or the quantity beside it."""
+    names = table["names"]
+    if table["given"]:
+        return ""
+    column = lambda c: _letter_list([c], names)
+    if "amount" not in cols and "rate" in cols and "quantity" not in cols:
+        c = cols["rate"][0]
+        if not _BARE.fullmatch(_bare_words(names[c])):
+            return f"column {column(c)} is a price for one, and no column is headed as the quantity"
+        if unread:
+            return f"column {column(unread[0])} has figures too, so column {column(c)} may not be the whole price"
+        units = {x.strip(".").lower() for _, _, r in table["body"] for x in (_held(r, spans[cols["unit"][0]]) if "unit" in cols else [])}
+        if units - {"ls", "lump", "lump sum", "lot", "job", "ea", "each", "1"}:
+            return f"column {column(c)} may be a price for one unit, and no column is headed as the quantity"
+        return ""
+    weak = "amount" in cols and not re.search(r"\b(?:scheduled?|(?:sub)?contract)\b", _words(names[cols["amount"][0]]))   # "Bid Price" or "Total" could be for one
+    if {"amount", "rate", "quantity"} <= set(cols):   # "Bid Price" and "Price": which is for one?
+        fits = apart = 0
+        for _, _, row in table["body"]:
+            try:
+                q, r, a = (_number(_figure(row, spans[cols[f][0]]), "") for f in ("quantity", "rate", "amount"))
+            except SovError:
+                continue
+            if q and r and a and q != 1 and q * a == r:
+                return f"column {column(cols['rate'][0])} is the quantity times column {column(cols['amount'][0])}, so it may be the scheduled value"
+            if q and a and r is None and q != 1 and _BARE.fullmatch(_bare_words(names[cols["amount"][0]])):
+                return f"columns {_letter_list([cols['amount'][0], cols['rate'][0]], names)} are both prices, and one of them is blank on some rows"
+            if q and r and a and q != 1:
+                near = abs(q * r - a) <= abs(a) / 100
+                fits, apart = fits + near, apart + (not near)
+        if weak and apart > 1 and not fits:
+            return f"column {column(cols['amount'][0])} is read as the value, but it isn't the quantity times column {column(cols['rate'][0])} on any row"
+    if {"amount", "rate"} <= set(cols) and "quantity" not in cols and _BARE.fullmatch(_bare_words(names[cols["amount"][0]])):
+        return f"columns {_letter_list([cols['amount'][0], cols['rate'][0]], names)} are both prices, and no column is headed as the quantity"
+    if not unread:
+        return ""
+    if "amount" in cols and not weak:
+        return ""
+    # Where the other columns add up or multiply to the value on every row, they are what it is made of.
+    rows = filled = made_up = 0
+    here = {c: 0 for c in unread}
+    for _, _, row in table["body"]:
+        try:
+            q, r, a = (_number(_figure(row, spans[cols[f][0]]), "") if f in cols else None for f in ("quantity", "rate", "amount"))
+        except SovError:
+            continue
+        value = a if a is not None else q * r if q is not None and r is not None else None
+        if value is None and q is None and r is None:
+            continue
+        rows += 1
+        others = []
+        for c in unread:
+            try:
+                x = _number(_figure(row, spans[c]).rstrip("%"), "")
+            except SovError:
+                x = None
+            if x:
+                here[c] += 1
+                others.append(x)
+        if others:
+            filled += 1
+            near = lambda x: value is not None and abs(x - value) <= Decimal("0.01")
+            made_up += near(sum(others)) or any(near(x) for x in others) or a is not None and q is not None and r is not None and near(q * r)
+    c = max(unread, key=lambda c: here[c])
+    if not filled or made_up == filled or here[c] * 2 < rows and not _QUANTITY_LIKE.search(_words(names[c])):
+        return ""
+    if weak:
+        return f"column {column(cols['amount'][0])} is read as the value, but column {column(c)} has figures too"
+    return f"column {column(c)} has figures that aren't read, and may be part of the price"
+
+
+def _bare_words(heading: str) -> str:
+    return re.sub(r"^[a-l] (?=\w)|(?<=\w) [a-l]$", "", _words(heading))
+
+
+def _price_of(events: list[dict[str, Any]], cols: dict[str, list[int]], names: list[str], given: bool, warnings: list[str]) -> tuple[bool, str]:
+    """With quantity and price columns and no line totals: (whether the price is the whole line's, why
+    it can't be told or ""), by the total under it. A total that fits is put as the row's own value, so
+    it is checked like any other."""
+    c = cols["rate"][0]
+    bare = not given and bool(_BARE.fullmatch(_bare_words(names[c])))
+    column = _letter_list([c], names)
+    extended = plain = 0
+    fits = whole = other = False
+    for e in events:
+        rate = e.get("rate")
+        if e["kind"] in ("line", "co") and not e["error"]:
+            extended += _worth(e) or 0
+            plain += int((rate or 0) * 100)
+        elif e["kind"] in ("total", "total?") and not e["error"] and e["amount"] is None and rate and extended:
+            cents = int(rate * 100)
+            if cents == extended:
+                e["amount"] = cents
+                fits = fits or extended != plain   # one of each so far: it says nothing about the price
+            elif cents == plain:
+                whole = True
+            else:
+                other = True
+    if whole:
+        return (True, "") if bare and not other and not fits else (False, f"the total under column {column} adds up the prices without the quantities")
+    if bare and other and not fits:
+        return False, f"column {column} could be the price of one or of the whole line, and the total under it is neither"
+    if bare and not fits and any(e["kind"] == "line" and e.get("rate") and e.get("quantity") not in (None, 1) for e in events):
+        warnings.append(f"Column {column} was read as the price of one, times the quantity. If it is the whole line's price, tap Change what each column is and pick Scheduled value.")
+    return False, ""
+
+
+_THREE = re.compile(r"\$?\s*[-(]?\s*\$?\s*[1-9]\d{0,2}\.\d{3}\s*[-)]?")
+_DOT_THOUSANDS = re.compile(r"\D*\d{1,3}(?:(?:\.\d{3})+,\d{1,2}|(?:\.\d{3}){2,})\D*|[^\d,]*\d+,\d{1,2}\D*")   # 1.250,50 or 1.250.000 or 91,25
+
+
+def _dotted(table: dict[str, Any], span: range, field: str, valued: bool) -> bool:
+    """Whether this column may write its thousands with a dot: 30.000 for thirty thousand. Another figure
+    on the sheet does (1.250,50), or a file with semicolons, from where that is usual; or the column has a
+    zero at the end, which Excel's own numbers don't; or every figure of dollars in it could be one."""
+    held = [(how, _plain(x)) for _, how, r in table["body"] for x in _held(r, span) if _numeric(x) and re.search(r"[1-9]", x)]
+    three = [(how, x) for how, x in held if _THREE.fullmatch(x)]
+    if not three:
+        return False
+    if any(_DOT_THOUSANDS.fullmatch(_plain(x)) for _, _, r in table["body"] for x in r if x[-1:].isdigit() or x[-1:] in ")-"):
+        return True
+    if field in ("quantity", "rate") and (valued or any(re.search(r"\d{4}\.\d|,\d{3}\.\d|\.\d{1,2}\D*$|^0?\.", x) for _, x in held)):
+        return False   # checked against the line's value instead, or "1250.000" and "0.5" say the dot is a decimal point
+    return (any(re.search(r"0\D*$", x) or how == "semi" for how, x in three)
+            or field not in ("quantity", "rate") and all(_THREE.fullmatch(x) or re.fullmatch(r"\D*\d{1,3}\D*", x) for _, x in held))
+
+
+def _undotted(cell: str, dotted: bool) -> str:
+    if dotted and _THREE.fullmatch(_plain(cell)):
+        raise SovError(f"{cell[:20]} could be {cell[:20].split('.')[0].lstrip('$ (-')} or {cell[:20].strip('$ ()-').replace('.', ',')}, so it isn't read")
+    return cell
 
 
 def _read_table(table: dict[str, Any], file: bool) -> dict[str, Any]:
@@ -362,9 +540,16 @@ def _read_table(table: dict[str, Any], file: bool) -> dict[str, Any]:
     head_width = max((c + 1 for c in range(len(names)) if names[c]), default=0)
     head_cells = sum(1 for h in names if h)
     billing = [f for f in BILLING if f in cols]
-    # A column headed "Price" or "Cost" with no quantity column is the line's price, not a unit's.
+    if "amount" in cols and "quantity" in cols and "rate" not in cols and not table["given"] and not table.get("settled") and _BARE.fullmatch(_bare_words(names[cols["amount"][0]])):
+        cols["rate"] = cols.pop("amount")   # "Bid Price" beside a quantity
+    unread = _unread(table, spans, cols)
+    unsure = _uncertain(table, spans, cols, unread)
+    if unsure:
+        return _ask(f"Duracash can't be sure what each line comes to: {unsure}.", table)
+    # A column headed "Price" or "Cost" and nothing beside it is the line's price, not a unit's.
     if "rate" in cols and "quantity" not in cols and "amount" not in cols:
         cols["amount"] = cols.pop("rate")
+    dotted = {c: _dotted(table, spans[c], f, "amount" in cols) for f in (*FIGURES, *BILLING, "balance", "retainage") for c in cols.get(f, [])}
 
     # Where the column beside a heading has figures of its own on some rows, a figure found only there isn't the heading's.
     crowded = {c for f in FIGURES for c in cols.get(f, []) if any(c < len(row) and row[c] not in ("", "$") and sum(1 for x in _held(row, spans[c]) if not x.endswith("%")) > 1 for _, _, row in table["body"])}
@@ -372,7 +557,10 @@ def _read_table(table: dict[str, Any], file: bool) -> dict[str, Any]:
     events: list[dict[str, Any]] = []
     rounded: list[int] = []
     unsaved: list[int] = []
-    in_cos = False
+    in_cos = seen_cos = untitled = False   # under a change order heading; one was seen; and rows went on after its end
+    co_sum = 0
+    under: list[dict[str, Any]] = []       # titles among the change orders that aren't plainly theirs
+    after: list[int] = []
     tables_checked = 0
     for index, (n, how, row) in enumerate(table["body"]):
         if _marker_row(row) or tuple(_words(c) for c in row if c) in head_rows:
@@ -419,7 +607,7 @@ def _read_table(table: dict[str, Any], file: bool) -> dict[str, Any]:
                 for f in FIGURES:
                     if f not in cols or f != "amount" and MARKUP.match(desc) and "%" in "".join(row):
                         continue
-                    cells = [x for c in cols[f] if (x := _figure(row, spans[c]))]
+                    cells = [_undotted(x, dotted[c]) for c in cols[f] if (x := _figure(row, spans[c]))]
                     if cells and any(c in crowded and not (c < len(row) and row[c]) for c in cols[f]):
                         raise SovError(f"its figure ({cells[0][:20]}) is in a column with no heading")
                     if cells and not _figure(row, spans[cols[f][0]]):   # "Total" says the same elsewhere, but here it is on its own
@@ -440,7 +628,8 @@ def _read_table(table: dict[str, Any], file: bool) -> dict[str, Any]:
                 unsaved.append(n)
             entry["error"], entry["amount"] = str(exc).rstrip("."), None
         if not short:
-            _read_billing(entry, row, cols, spans, billing)
+            _read_billing(entry, row, cols, spans, billing, how == "comma", dotted)
+        entry["figures"] = any(_numeric(c) and not c.endswith("%") and re.search(r"[1-9]", c) for c in row if c != item)
 
         has_figure = entry["error"] or any(entry.get(f) is not None for f in FIGURES)
         billed_here = any(entry["bill"].get(f) for f in BILLING) or entry["bill_error"]
@@ -448,26 +637,52 @@ def _read_table(table: dict[str, Any], file: bool) -> dict[str, Any]:
             continue
         if is_total:
             entry["kind"] = "total"
-            in_cos = False
+            # A page's total, or one of rows that go on, leaves the change orders open: only their own total or the sheet's ends them.
+            if in_cos and not re.search(r"\bpage\b|\bforward\b", desc, re.I) and (GRAND.match(desc) or re.search(r"\bchange", desc, re.I) or entry["amount"] == co_sum):
+                in_cos, untitled = False, True
         elif not desc and not entry["error"]:
             entry["kind"] = "total?"   # a figure with no words: the sum under a column, or something missing
         elif not has_figure:
             if billed_here:
                 entry["kind"], entry["error"] = "line", "has work billed and no scheduled value"
             else:
-                in_cos = bool(CO_TEXT.match(desc))
                 entry["kind"] = "title"
                 if MARKUP.match(desc):
                     entry["kind"] = "markup"
+                elif CO_TEXT.match(desc) or CO_TITLE.match(desc) or seen_cos and CO_PART.match(desc):
+                    in_cos, seen_cos, co_sum = True, True, 0
+                elif BASE_TITLE.match(desc) or not in_cos:
+                    in_cos = untitled = False
+                else:
+                    under.append(entry)
         elif in_cos or CO_TEXT.match(desc) or CO_ITEM.match(item):
             entry["kind"] = "co"
+            co_sum += entry["amount"] or 0
+            if under and "rows" not in under[-1]:
+                under[-1]["rows"] = True
         elif MARKUP.match(desc) and not billing and not entry["error"] and _PERCENT.search(" ".join(row)):
             entry["kind"] = "markup"
         else:
             entry["kind"] = "line"
+        if untitled and entry["kind"] == "line":
+            after.append(n)
         entry["pct"] = (p := _PERCENT.search(" ".join(row))) and p[1]
         events.append(entry)
 
+    warnings += [f"{e['said']}: the rows under it come after the change orders, so they were left out with them. If they are part of the contract, add them as lines." for e in under if e.get("rows")]
+    if after:
+        warnings.append(f"{_rows(after)} {'comes' if len(after) == 1 else 'come'} after the change orders and {'was' if len(after) == 1 else 'were'} read as part of the contract. Take off any that is a change order.")
+    if "amount" not in cols and "rate" in cols and "quantity" in cols:
+        whole, unsure = _price_of(events, cols, names, table["given"], warnings)
+        if whole:
+            c = cols["rate"][0]
+            out = _read_table({**table, "settled": True, "fields": ["amount" if k == c else f for k, f in enumerate(table["fields"])],
+                               "columns": [{**x, "field": "amount"} if x["n"] == c else x for x in table["columns"]]}, file)
+            if not out.get("ask"):
+                out["warnings"].insert(0, f"Column {_letter_list([c], names)} was read as each whole line's price: that is what adds up to the sheet's total.")
+            return out
+        if unsure:
+            return _ask(f"Duracash can't be sure what each line comes to: {unsure}.", table)
     made = _lines_from(events, warnings, notes, unsaved)
     if not made["lines"] and not table["given"] and any(e["kind"] == "stop" or e.get("error") and e["n"] not in unsaved for e in events):
         return _ask("No row could be read under the headings found, so they may not be what they seem.", table, **{"warnings": warnings[:MAX_WARNINGS]})
@@ -476,9 +691,9 @@ def _read_table(table: dict[str, Any], file: bool) -> dict[str, Any]:
         warnings.append(f"{_rows(rounded)}: the scheduled value had more than two decimals and was rounded to the cent.")
     if "change" in cols and any(_nonzero(row, spans[c]) for c in cols["change"] for _, _, row in table["body"]):
         warnings.append(f"Column {_letter_list(cols['change'], names)} has changes to the contract. They weren't added: enter them as change orders on the job.")
-    unread = [h[:40] for c, h in enumerate(names) if h and table["fields"][c] == "other" and not re.search(r"%|percent|pct", h, re.I) and any(_nonzero(row, spans[c]) for _, _, row in table["body"])]
     if unread:
-        notes.append(f"Columns not used: {', '.join(unread[:8])}.")
+        said = _letter_list(unread[:8], names)
+        warnings.append(f"Column{'s' if len(unread) > 1 else ''} {said} {'have' if len(unread) > 1 else 'has'} figures and {'weren’t' if len(unread) > 1 else 'wasn’t'} read. {'If one of them matters' if len(unread) > 1 else 'If it matters'}, tap Change what each column is.")
     bare = [c for f in ("item", "description", "unit") if f in cols for c in spans[cols[f][0]] if c != cols[f][0] and any(_nonzero(row, range(c, c + 1)) for _, _, row in table["body"])]
     if bare:
         warnings.append(f"Column {_letter_list(sorted(bare), names)} has figures and no heading, and wasn't read.")
@@ -486,7 +701,7 @@ def _read_table(table: dict[str, Any], file: bool) -> dict[str, Any]:
            "op_pct": made["op_pct"], "header": table["header"], "notes": notes, "check": check, "columns": table["columns"],
            "total_cents": made["cents"]}
     if billing:
-        billed = _billed(events, made, cols, check, sheet_total, billed_problem)
+        billed = _billed(events, made, cols, check, sheet_total, names, billed_problem, "stored" in cols or any("stored" in _words(h) for h in names), _unknown(table, spans, cols))
         if billed:
             out["billed"] = billed
     return out
@@ -516,20 +731,25 @@ def _other_headings(table: dict[str, Any], index: int) -> bool:
         if len(rows) < span or any(_numeric(c) for c in rows[-1]):
             return False
         fields = [_field(_words(h)) for h in _joined(rows)]
-        if _usable(fields) and len(set(fields) - {"", "other"}) >= 3:
+        if _usable(fields) and len(set(fields) - {"", "other", "pct"}) >= 3:
             mine = {(c, f) for c, f in enumerate(table["fields"]) if f in FIELDS}
             return not {(c, f) for c, f in enumerate(fields) if f in FIELDS} <= mine
     return False
 
 
-def _read_billing(entry: dict[str, Any], row: list[str], cols: dict[str, list[int]], spans: list[range], billing: list[str]) -> None:
-    """The row's billed columns, and whether they agree with each other and with the scheduled value."""
+def _read_billing(entry: dict[str, Any], row: list[str], cols: dict[str, list[int]], spans: list[range], billing: list[str],
+                  comma: bool, dotted: dict[int, bool]) -> None:
+    """The row's billed columns, whether they contradict each other or the scheduled value (bill_error,
+    off), and which other columns bear the total to date out (agree: "parts", "balance", "pct")."""
+    entry["agree"] = agree = set()
     if not billing:
         return
     bill, problem = entry["bill"], ""
     for f in (*billing, *(x for x in ("balance", "retainage") if x in cols)):
         try:
-            cells = [x for c in cols[f] if (x := _figure(row, spans[c]))]
+            if comma and any(_split_billed(row, spans[c].start) for c in cols[f]):
+                raise SovError(f"{FIELDS[f]} may be split in two by a comma inside the number")
+            cells = [_undotted(x, dotted[c]) for c in cols[f] if (x := _figure(row, spans[c]))]
             if cells and cells[0].endswith("%") and f == "retainage":
                 bill["retainage_pct"] = True
                 continue
@@ -540,14 +760,43 @@ def _read_billing(entry: dict[str, Any], row: list[str], cols: dict[str, list[in
             else:
                 problem = problem or f"{exc}"
     parts = [bill.get(f) for f in ("previous", "this", "stored")]
-    if bill.get("to_date") is None and any(p is not None for p in parts) and "this" in billing:
-        bill["to_date"] = sum(p or 0 for p in parts)
-    elif bill.get("to_date") is not None and "previous" in billing and "this" in billing and abs(sum(p or 0 for p in parts) - bill["to_date"]) > 1:
-        problem = problem or f"billed before, this period and stored add up to {_dollars(sum(p or 0 for p in parts))}, but its total to date is {_dollars(bill['to_date'])}"
+    added = sum(p or 0 for p in parts)
+    bill["added"] = bill.get("to_date") is None   # its total to date is worked out here, not the sheet's
+    if bill["added"] and any(p is not None for p in parts) and "this" in billing:
+        bill["to_date"] = added
+    elif not bill["added"] and "previous" in billing and "this" in billing:
+        if abs(added - bill["to_date"]) > 1:
+            problem = problem or f"billed before, this period and stored add up to {_dollars(added)}, but its total to date is {_dollars(bill['to_date'])}"
+        else:
+            agree.add("parts")
     entry["bill_error"] = problem
-    if not problem and entry["amount"] is not None and bill.get("balance") is not None and bill.get("to_date") is not None \
-            and abs(entry["amount"] - bill["to_date"] - bill["balance"]) > 1:
-        entry["off"] = f"the scheduled value less the total to date is {_dollars(entry['amount'] - bill['to_date'])}, but its balance to finish is {_dollars(bill['balance'])}"
+    value, done = entry["amount"] if entry["amount"] is not None else _worth(entry), bill.get("to_date")
+    if problem or not value or done is None:
+        return
+    if "balance" in cols:
+        left = bill.get("balance")
+        if left is None and done == value or left is not None and abs(value - done - left) <= 1:
+            agree.add("balance")
+        elif left is not None:
+            entry["off"] = f"the scheduled value less the total to date is {_dollars(value - done)}, but its balance to finish is {_dollars(left)}"
+    if "pct" in cols:
+        try:
+            cell = _figure(row, spans[cols["pct"][0]][:1])
+            said = _number(cell.rstrip("%"), "") if cell else None
+        except SovError:
+            said = None
+        if said is not None:
+            true = Decimal(done * 100) / value
+            if abs(true - said) <= 1 or not cell.endswith("%") and abs(said) <= 2 and abs(true - said * 100) <= 1:
+                agree.add("pct")
+            else:
+                entry.setdefault("off", f"{_dollars(done)} billed to date is {true:.0f}% of its scheduled value, but the sheet says {cell[:12]}{'' if cell.endswith('%') else '%' if said > 2 else ''}")
+
+
+def _split_billed(row: list[str], c: int) -> bool:
+    """"9,000" with no quotes is 9 and 000 in a comma file. A figure never starts with a zero, so the
+    second cell gives it away; a previous 0 beside this period's 500 is two figures."""
+    return c + 1 < len(row) and bool(re.fullmatch(r"-?\(?\$?\s?[1-9]\d{0,2}", row[c])) and bool(re.fullmatch(r"0\d\d(?:\.\d{1,2})?\)?", row[c + 1]))
 
 
 def _lines_from(events: list[dict[str, Any]], warnings: list[str], notes: list[str], unsaved: list[int]) -> dict[str, Any]:
@@ -604,6 +853,9 @@ def _lines_from(events: list[dict[str, Any]], warnings: list[str], notes: list[s
             warnings.append(f"{said}: {e['off']}. Check the line's figures.")
         if line is None:
             continue
+        cut = [f"the {name} is longer than {size} characters" for name, held, size in (("item number", e["item"], 12), ("description", e["desc"], 200)) if len(held) > size]
+        if cut:
+            warnings.append(f"{said[:80]}: {' and '.join(cut)}, so the end was cut off.")
         if len(lines) >= sov.MAX_LINES:
             warnings.append(f"Stopped at {sov.MAX_LINES} lines.")
             e["dropped"] = True
@@ -761,6 +1013,10 @@ def _totals(events: list[dict[str, Any]], without: list[dict[str, Any]] = ()) ->
             if e["error"]:
                 said.append((e, "looks like a total and couldn't be read, so nothing was checked against it."))
                 unread = True
+            elif e["kind"] == "total?" and e["figures"]:
+                said.append((e, "has figures and no description, and wasn't read."))
+            elif e["kind"] == "total" and e["figures"]:
+                said.append((e, "looks like a total, but it has no figure under the scheduled value, so nothing was checked against it."))
             continue
         total, words = e["amount"], e["desc"]
         whole = total == running and amounts > 0
@@ -834,7 +1090,7 @@ def _same_as_others(events: list[dict[str, Any]], notes: list[str]) -> None:
 
 
 def _billed(events: list[dict[str, Any]], made: dict[str, Any], cols: dict[str, list[int]], check: dict[str, Any],
-            grand: dict[str, Any] | None, problem: str) -> dict[str, Any] | None:
+            grand: dict[str, Any] | None, names: list[str], problem: str, stored: bool, unknown: list[int]) -> dict[str, Any] | None:
     """What the sheet shows as billed, for the Earlier pay apps card: {to_date_cents, previous_cents,
     previous_problem, stored_cents, retainage_cents, retainage_note}, with each line's own figures on it
     (billed: {to_date_cents, previous_cents}); {problem} when it can't be carried to the cent; None when
@@ -851,6 +1107,8 @@ def _billed(events: list[dict[str, Any]], made: dict[str, Any], cols: dict[str, 
         any_billed = any(bill.get(f) for f in BILLING)
         if e["bill_error"]:
             problem = f"{e['said']}: {e['bill_error']}."
+        elif e.get("off"):
+            problem = f"{e['said']}: {e['off']}."
         elif not e.get("line") and any_billed:
             problem = (f"{e['said']} is a change order with work billed on it. Change orders come in after the schedule, so enter the earlier pay apps by hand once they are on the job."
                        if e["kind"] == "co" else f"{e['said']} has work billed on it and wasn't loaded as a line.")
@@ -860,6 +1118,15 @@ def _billed(events: list[dict[str, Any]], made: dict[str, Any], cols: dict[str, 
             problem = f"{e['said']} is billed {_dollars(bill['to_date'])} to date, more than its scheduled value."
         elif e.get("line") and bill.get("to_date") is None and any_billed and ("to_date" in cols or "this" in cols):
             problem = f"{e['said']} has no total to date."
+        elif e.get("line") and bill.get("to_date") and not e["agree"]:
+            problem = (f"{e['said']}: nothing else on the sheet bears out its {_dollars(bill['to_date'])} billed, like a total to date, a balance to finish or a percent complete.")
+    if not problem and "to_date" not in cols and "this" not in cols:
+        problem = "The sheet has no total to date or this period to check what was billed before against."
+    nonzero = [abs(e["bill"].get(f) or 0) for e in loaded for f in BILLING if e["bill"].get(f)]
+    if not problem and nonzero and max(nonzero) <= 10_000 and max((e["amount"] or 0) for e in loaded) > 10_000 and not any(e["agree"] & {"balance", "pct"} for e in loaded if e["bill"].get("to_date")):
+        problem = "The billed columns look like percents, not dollars."
+    if not problem and any(e["kind"] == "total?" and e["amount"] is None and e["figures"] for e in events):
+        problem = "A row with no description has figures billed."
     if not problem and check["status"] == "differs":
         problem = "The rows don't add up to the sheet's total."
     if not problem and any(e["kind"] == "stop" for e in events):
@@ -881,9 +1148,16 @@ def _billed(events: list[dict[str, Any]], made: dict[str, Any], cols: dict[str, 
     out: dict[str, Any] = {"to_date_cents": sums["to_date"] or None, "previous_cents": None, "previous_problem": "", "stored_cents": sums["stored"],
                            **_retainage(loaded, grand, cols, sums)}
     if "previous" in cols and sums["previous"] and sums["previous"] != sums["to_date"]:
-        if sums["stored"]:
-            # G703 column D leaves stored materials out, and F doesn't say when they were billed.
-            out["previous_problem"] = "The sheet has materials stored, and doesn't say how much of them was billed before this period."
+        if stored:
+            # G703 column D leaves stored materials out: what was stored and billed last time is in F still, or in
+            # E once it is installed, and the sheet doesn't say which. Carried short, it would be billed twice.
+            out["previous_problem"] = ("What was billed before this period leaves out materials stored on the last pay app, so they could be billed twice. "
+                                       "To start from the last pay app, open it and enter each line's total completed and stored to date under Earlier pay apps.")
+        elif unknown:   # it could be the stored materials
+            out["previous_problem"] = (f"Column{'s' if len(unknown) > 1 else ''} {_letter_list(unknown[:4], names)} {'weren’t' if len(unknown) > 1 else 'wasn’t'} read, so what was billed before this period can't be told for sure. "
+                                       "To start from the last pay app, open it and enter its totals to date under Earlier pay apps.")
+        elif any(e["bill"].get("previous") and not ("parts" in e["agree"] or e["bill"]["added"] and e["agree"]) for e in loaded):
+            out["previous_problem"] = "Nothing else on the sheet bears out what was billed before this period."
         else:
             out["previous_cents"] = sums["previous"]
     if not out["to_date_cents"] and not out["previous_cents"]:
@@ -904,6 +1178,8 @@ def _retainage(loaded: list[dict[str, Any]], grand: dict[str, Any] | None, cols:
         return none("The sheet's retainage column has something that isn't a figure.")
     held = [e["bill"]["retainage"] for e in loaded if e["bill"].get("retainage") is not None]
     bottom = grand["bill"].get("retainage") if grand else None
+    if held and bottom is None and any(e["bill"].get("to_date") and e["bill"].get("retainage") is None for e in loaded):
+        return none("The sheet's retainage is blank on some of the lines billed.")
     if not held:
         if bottom is None:
             return none("The sheet's retainage column is empty.")
@@ -913,7 +1189,13 @@ def _retainage(loaded: list[dict[str, Any]], grand: dict[str, Any] | None, cols:
         return none(f"The sheet's retainage total is {_dollars(bottom)}, but its lines add up to {_dollars(total)}.")
     if total < 0 or total > (sums["to_date"] or 0) or any((e["bill"].get("retainage") or 0) > (e["bill"].get("to_date") or 0) for e in loaded):
         return none("The sheet's retainage is more than what is billed.")
-    if total and max(held) <= 100 and sums["to_date"] > 10_000:
+    # 10 on every line, or next to nothing of what is billed: percents typed as numbers ("Retainage (if variable rate)").
+    done = sums["to_date"] or 0
+    same = len(set(held)) == 1 and held[0] % 100 == 0 and held[0] <= 2_000
+    billed = [e["bill"].get("to_date") or 0 for e in loaded if e["bill"].get("retainage")]
+    # The same 10 on lines billed differently, or a 10 that isn't a plain percent of its line, isn't dollars.
+    odd = same and total and (len(set(billed)) > 1 or total * 20 < done or total * 200 % done > 200)
+    if total and max(held) <= 10_000 and (total * 100 < done or odd):
         return none("The sheet's retainage column looks like a percent.")
     return {"retainage_cents": total, "retainage_note": ""}
 
@@ -925,7 +1207,7 @@ def _records(text: str, delimiter: str) -> tuple[list[tuple[int, str, list[str]]
     whether there were more than are read. A quoted cell may run over lines; a quote left open is read
     as that line alone, so it can't swallow the rows after it."""
     lines = [line + "\n" for line in text.replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n").split("\n")]
-    how = {"\t": "tab", ",": "comma", ";": "tab"}[delimiter]
+    how = {"\t": "tab", ",": "comma", ";": "semi"}[delimiter]
     out: list[tuple[int, str, list[str]]] = []
     at = 0
     while at < len(lines):
@@ -942,7 +1224,7 @@ def _records(text: str, delimiter: str) -> tuple[list[tuple[int, str, list[str]]
                 row, used = None, 1
         if row is None:
             row, used = lines[at].rstrip("\n").split(delimiter), 1
-        cells = [" ".join(c.split())[:200] for c in row[:MAX_COLS]]
+        cells = [" ".join(c.split())[:MAX_CELL] for c in row[:MAX_COLS]]
         if any(cells):
             if len(out) >= MAX_ROWS:
                 return out, True
@@ -1013,6 +1295,8 @@ def _doubt(rows: list[tuple[int, str, list[str]]]) -> str:
         if not got or not any(re.search(r"[A-Za-z]", c) for c in row):
             continue
         places.add(got[0][0])
+        if _THREE.fullmatch(_plain(got[-1][1])) and got[-1][1].rstrip(") ").endswith("0"):
+            return f"{got[-1][1][:20]} on row {n} could be {got[-1][1].split('.')[0].strip('$ (-')} or {got[-1][1].strip('$ ()-').replace('.', ',')}"
         if len(got) == 1:
             continue
         if any(x.endswith("%") for _, x in got) and not MARKUP.match(next((c for c in row if re.search(r"[A-Za-z]", c)), "")):
@@ -1105,7 +1389,10 @@ def read_file(name: str, data: bytes, sheet: int | None = None, columns: list[st
     if book is None or (not book["sheets"] and sheet is not None):
         return {"error": NOT_READ["bad"]}
     names = [n or f"Sheet {k + 1}" for k, n in enumerate(book["names"])]
-    grids = [(g, _grid_rows(g)) for g in book["sheets"]]
+    grids = []
+    for g in book["sheets"]:
+        rows, cut = _grid_rows(g)
+        grids.append(({**g, "more": g["more"] or cut}, rows))
     if sheet is None:
         fits = [(g, rows) for g, rows in grids if rows and _find_headings(rows, anywhere=True)]
         filled = [(g, rows) for g, rows in grids if rows]
@@ -1122,16 +1409,45 @@ def read_file(name: str, data: bytes, sheet: int | None = None, columns: list[st
         grid, rows = grids[0]
     if not rows:
         return {"error": f"The sheet “{names[grid['at']]}” is empty." if len(names) > 1 else NOT_READ["empty"], **({"sheets": names} if len(names) > 1 else {})}
-    return {**_file_answer(rows, grid["more"], grid["hidden"], columns), "sheets": names, "sheet": grid["at"]}
+    out = _file_answer(rows, grid["more"], grid["hidden"], columns)
+    _others(out, grid, grids, names)
+    return {**out, "sheets": names, "sheet": grid["at"]}
 
 
-def _grid_rows(grid: dict[str, Any]) -> list[tuple[int, str, list[str]]]:
+def _others(out: dict[str, Any], grid: dict[str, Any], grids: list[tuple[dict[str, Any], list[Any]]], names: list[str]) -> None:
+    """The workbook's other sheets: named, and one whose rows go on in the same columns (a second page
+    with no headings of its own) takes the agreement with the total away."""
+    if out.get("ask") or out.get("error"):
+        return
+    at = {x["field"]: x["n"] for x in out["columns"]}
+    figures = [at[f] for f in FIGURES if f in at]
+    goes_on = []
+    for g, rows in grids:
+        # A G702 summary is part of the same pay app: its figures are the schedule's own totals.
+        summary = any(re.search(r"original contract sum|contract sum to date|certificate for payment", c, re.I) for _, _, r in rows for c in r)
+        if g["at"] != grid["at"] and not summary and any(
+                at["description"] < len(r) and re.search(r"[A-Za-z]{3}", r[at["description"]]) and any(c < len(r) and re.search(r"[1-9]", r[c]) for c in figures) for _, _, r in rows if "description" in at):
+            goes_on.append(names[g["at"]][:40])
+    if goes_on:
+        said = " and ".join(f"“{n}”" for n in goes_on[:3])
+        out["warnings"].insert(0, f"The sheet{'s' if len(goes_on) > 1 else ''} {said} also {'have' if len(goes_on) > 1 else 'has'} rows with figures, and {'weren’t' if len(goes_on) > 1 else 'wasn’t'} read. If the schedule goes on there, add those lines.")
+        out["check"].update(status="none", message=f"Rows on {said} weren't read, so the total can't be relied on.")
+        if out.get("billed"):
+            out["billed"] = {"problem": f"Rows on {said} weren't read."}
+            for line in out["lines"]:
+                line.pop("billed", None)
+    elif len(names) > 1:
+        out["notes"].append(f"Only the sheet “{names[grid['at']][:40]}” was read.")
+
+
+def _grid_rows(grid: dict[str, Any]) -> tuple[list[tuple[int, str, list[str]]], bool]:
+    """The sheet's rows that aren't blank, and whether there were more of them than are read."""
     out = []
     for n, cells in grid["rows"]:
-        row = [UNSAVED if (n, c) in grid["unsaved"] else " ".join(x.split())[:200] for c, x in enumerate(cells[:MAX_COLS])]
+        row = [UNSAVED if (n, c) in grid["unsaved"] else " ".join(x.split())[:MAX_CELL] for c, x in enumerate(cells[:MAX_COLS])]
         if any(row):
             out.append((n, "cell", row))
-    return out[:MAX_ROWS]
+    return out[:MAX_ROWS], len(out) > MAX_ROWS
 
 
 def _file_answer(rows: list[tuple[int, str, list[str]]], more: bool, hidden: set[int], columns: list[str] | None) -> dict[str, Any]:
@@ -1163,4 +1479,6 @@ def columns_from(raw: str) -> list[str] | None:
         raise SovError("Pick the column with each line's description.")
     if not {*FIGURES} & set(used):
         raise SovError("Pick the column with the scheduled value, or the quantity and unit price.")
+    if "rate" in used and "amount" not in used and "quantity" not in used:
+        raise SovError("A unit price needs its quantity. Pick the quantity column too, or pick Scheduled value if it is the whole line's price.")
     return chosen

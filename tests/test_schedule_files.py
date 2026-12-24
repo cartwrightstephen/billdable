@@ -124,7 +124,9 @@ class G703Tests(unittest.TestCase):
         # The person says which is which.
         out = sov_sheet.read_text("1\tMobilization\t30,000\t9,000", sov_sheet.columns_from("item,description,amount,previous"))
         self.assertEqual(got(out), [("1", "Mobilization", "1", "LS", "30000.00")])
-        self.assertEqual(out["billed"]["previous_cents"], 900_000)
+        self.assertIn("no total to date", out["billed"]["problem"])   # nothing to check it with
+        out = sov_sheet.read_text("1\tMobilization\t30,000\t9,000\t6,000\t15,000", sov_sheet.columns_from("item,description,amount,previous,this,to_date"))
+        self.assertEqual((out["billed"]["previous_cents"], out["billed"]["to_date_cents"]), (900_000, 1_500_000))
 
     def test_a_whole_g703_file(self):
         out = sov_sheet.read_file("g703.xlsx", xlsx(g703(ROWS), merges=("D6:E6", "A6:A7", "B6:B7")))
@@ -134,7 +136,7 @@ class G703Tests(unittest.TestCase):
         self.assertIn("agrees with the sheet's total of $100,000.00", out["check"]["message"])
         self.assertEqual({k: out["billed"][k] for k in ("to_date_cents", "stored_cents", "retainage_cents", "previous_cents")},
                          {"to_date_cents": 3_000_000, "stored_cents": 300_000, "retainage_cents": 300_000, "previous_cents": None})
-        self.assertIn("materials stored", out["billed"]["previous_problem"])
+        self.assertIn("leaves out materials stored", out["billed"]["previous_problem"])
         self.assertEqual([l["billed"]["to_date_cents"] for l in out["lines"]], [1_500_000, 1_500_000, 0])
 
     def test_headings_over_three_rows_a_letter_in_the_cell_and_a_dollar_column(self):
@@ -144,7 +146,7 @@ class G703Tests(unittest.TestCase):
         out = sov_sheet.read_text("A Item No.\tB Description of Work\tScheduled Value C\n1\tDemo\t1500")
         self.assertEqual(got(out), [("1", "Demo", "1", "LS", "1500.00")])
         # The $ in a cell of its own, under a heading merged over both.
-        out = sov_sheet.read_text("Item\tDescription of Work\tScheduled Value\t\tThis Period\t\n1\tDemo\t$\t1,500.00\t$\t200.00")
+        out = sov_sheet.read_text("Item\tDescription of Work\tScheduled Value\t\tThis Period\t\tBalance to Finish\n1\tDemo\t$\t1,500.00\t$\t200.00\t1,300.00")
         self.assertEqual(got(out), [("1", "Demo", "1", "LS", "1500.00")])
         self.assertEqual(out["billed"]["to_date_cents"], 20_000)
 
@@ -399,6 +401,188 @@ HEADINGS = {
 }
 
 
+class ReviewDec24Tests(unittest.TestCase):
+    """The review of Dec 24: each of these gave a wrong figure with nothing said, or lost one."""
+
+    HEADS = ["Item No.", "Description of Work", "Scheduled Value", "From Previous Application", "This Period", "Materials Presently Stored", "Total Completed and Stored to Date", "%", "Balance to Finish", "Retainage"]
+
+    def read(self, *rows, **kw):
+        return sov_sheet.read_file("a.xlsx", xlsx(list(rows)), **kw)
+
+    def rates(self, out):
+        return [(l["description"], l["quantity"], l["rate"]) for l in out["lines"]]
+
+    def test_a_quantity_heading_nobody_listed(self):
+        for name in ("Plan Quantity", "Approx. Qty", "Est. Quantity", "Contract Quantity (LF)"):
+            out = self.read(["Item", "Description", name, "Unit", "Unit Price"], [1, "Curb", 1200, "LF", 32.5], [2, "Walk", 800, "SY", 61])
+            self.assertEqual(self.rates(out), [("Curb", "1200", "32.50"), ("Walk", "800", "61.00")], name)
+        for name in ("Takeoff", "No. Req'd", "Amt of Work"):   # not known: asked, and never the price of one as the line's
+            out = self.read(["Item", "Description", name, "Unit", "Unit Price"], [1, "Curb", 1200, "LF", 32.5], [2, "Walk", 800, "SY", 61])
+            self.assertEqual((out["lines"], bool(out["ask"])), ([], True), name)
+        self.assertTrue(self.read(["Description", "Unit Price"], ["Curb", 32.5]).get("ask"))
+        with self.assertRaises(sov.SovError):
+            sov_sheet.columns_from("description,rate")
+
+    def test_an_unread_column_beside_a_bare_price_is_asked_about(self):
+        out = self.read(["Description", "Cost", "Sell Price"], ["Mob", 20000, 30000], ["Rough", 40000, 60000])
+        self.assertIn("Sell Price", out["ask"])
+        out = self.read(["Description", "Qty", "Bid Price", "Price"], ["Doors", 10, 500, 5000], ["Windows", 4, 200, 800])
+        self.assertTrue(out["ask"])
+        self.assertEqual(self.rates(self.read(["Description", "Price"], ["Doors", 5000])), [("Doors", "1", "5000.00")])
+
+    def test_a_bare_price_beside_a_quantity(self):
+        for word in ("Price", "Cost"):
+            rows = [["Qty", "Description", word], [10, "Doors", 5000], [4, "Windows", 2000]]
+            out = self.read(*rows, ["", "TOTAL", 7000])      # the lines' own prices
+            self.assertEqual((self.rates(out), out["total_cents"], out["check"]["status"]), ([("Doors", "10", "500.00"), ("Windows", "4", "500.00")], 700_000, "match"))
+            self.assertIn("each whole line's price", " ".join(out["warnings"]))
+            out = self.read(*rows, ["", "TOTAL", 58000])     # the price of one
+            self.assertEqual((out["total_cents"], out["check"]["status"]), (5_800_000, "match"))
+            out = self.read(*rows, ["", "TOTAL", 9000])      # neither
+            self.assertEqual((out["lines"], bool(out["ask"])), ([], True))
+            out = self.read(*rows)                           # nothing to tell it by
+            self.assertIn("If it is the whole line's price", " ".join(out["warnings"]))
+        out = self.read(["Qty", "Description", "Unit Price"], [10, "Doors", 5000], ["", "TOTAL", 51000])
+        self.assertIn("nothing was checked against it", " ".join(out["warnings"]))
+        self.assertNotIn("no total", out["check"]["message"])
+
+    def test_a_billed_column_that_was_not_understood(self):
+        top = ["Item", "Description", "Contract Amount", "Prev. Billed", "This Period", "Total Billed", "Balance"]
+        out = self.read(top, [1, "Mob", 30000, 9000, 6000, 15000, 15000], [2, "Rough", 60000, 12000, 0, 12000, 48000], ["", "Total", 90000, 21000, 6000, 27000, 63000])
+        self.assertEqual((out["billed"]["to_date_cents"], out["billed"]["previous_cents"]), (2_700_000, 2_100_000))
+        # Not known, so $6,000 was all it had: nothing bears that out.
+        for name in ("Applied For", "Oct", "Draws 1-3"):
+            out = self.read(["Item", "Description", "Contract Amount", name, "This Period"], [1, "Mob", 30000, 9000, 6000], [2, "Rough", 60000, 12000, 0])
+            self.assertTrue(out["billed"]["problem"], name)
+            out = self.read(["Item", "Description", "Contract Amount", name, "This Period", "Balance"], [1, "Mob", 30000, 9000, 6000, 15000], [2, "Rough", 60000, 12000, 0, 48000])
+            self.assertIn("balance to finish", out["billed"]["problem"], name)
+        out = self.read(["Description", "Contract Amount", "Change Orders", "Current Contract", "Total Billed"], ["Mob", 30000, 0, 30000, 3000], ["Rough", 60000, 0, 60000, 0])
+        self.assertNotEqual(out.get("billed", {}).get("to_date_cents"), 9_000_000)
+
+    def test_billed_columns_that_are_percents(self):
+        for part in (1, 100):
+            rows = [[1, "Mob", 30000, .3 * part, .2 * part, .5 * part], [2, "Rough", 60000, 0, .1 * part, .1 * part]]
+            out = self.read(["Item", "Description", "Scheduled Value", "Completed Previous", "This Period", "Completed to Date"], *rows, ["", "Total", 90000])
+            self.assertIn("percent", out["billed"]["problem"])
+            out = self.read(["Item", "Description", "Scheduled Value", "This Period", "Completed to Date", "% Complete"], *[[*r[:3], r[4], r[5], f"{r[5] * 100 / part:.0f}%"] for r in rows])
+            self.assertTrue(out["billed"]["problem"])
+
+    def test_a_retainage_percent_typed_as_a_number(self):
+        for pct in (5, 10):
+            rows = [billed_row(1, "Mob", 30000, 9000, 6000)[:9] + [pct], billed_row(2, "Rough", 60000, 12000)[:9] + [pct]]
+            out = self.read(self.HEADS, *rows)
+            self.assertEqual((out["billed"]["to_date_cents"], out["billed"]["retainage_cents"]), (2_700_000, None))
+            self.assertIn("percent", out["billed"]["retainage_note"])
+        out = self.read(self.HEADS, billed_row(1, "Permit", 1000, 0, 500), billed_row(2, "Fee", 900, 0, 300))   # $50 and $30: real ones
+        self.assertEqual(out["billed"]["retainage_cents"], 8_000)
+
+    def test_dots_between_thousands(self):
+        text = "Item;Description;Scheduled Value\n1;Mobilization;30.000\n2;Rough-in;60.000\n;Total;90.000\n"
+        for data, name in ((text.encode(), "a.csv"), (text.replace(";", ",").encode(), "a.csv"),
+                           (xlsx([["Item", "Description", "Scheduled Value"], ["1", "Mobilization", "30.000"], ["2", "Rough-in", "60.000"]]), "a.xlsx"),
+                           (text.replace("30.000", "30.125").replace("60.000", "60.375").encode(), "a.csv")):
+            out = sov_sheet.read_file(name, data)
+            self.assertEqual(out["lines"], [])
+            self.assertIn("could be 30 or 30,", " ".join(out["warnings"]))
+        self.assertEqual(sov_sheet.read_text(text.replace(";", "\t"))["lines"], [])
+        out = sov_sheet.read_text("Mobilization\t30.000")
+        self.assertEqual(out["lines"], [], out)
+        # A unit price of 1.375 is one, beside figures that say so; so is a worked-out 512.125 in Excel.
+        out = self.read(["Description", "Qty", "Unit", "Unit Price", "Amount"], ["Wire", 1000, "LF", 1.375, 1375], ["Pipe", 100, "LF", 2.5, 250])
+        self.assertEqual(out["total_cents"], 162_500)
+        out = self.read(["Description", "Scheduled Value"], ["Wire", 512.125], ["Pipe", 2500.5])
+        self.assertEqual(out["total_cents"], 51_213 + 250_050)
+
+    def test_change_orders_stay_change_orders(self):
+        top = self.HEADS[:3]
+        base = [[1, "Mob", 30000], [2, "Rough-in", 60000]]
+        for middle in ([["", "CHANGE ORDERS"], ["", "Approved"], [3, "Receptacles", 5000], ["", "Pending"], [4, "Panel", 8000]],
+                       [["", "Subtotal", 90000], ["", "CHANGE ORDERS"], [3, "Receptacles", 5000], ["", "Page total", 95000], top, [4, "Panel", 8000]],
+                       [["", "Approved Changes"], [3, "Receptacles", 5000], [4, "Panel", 8000], ["", "Total Change Orders", 13000]]):
+            out = self.read(top, *base, *middle, ["", "GRAND TOTAL", 103000])
+            self.assertEqual([l["description"] for l in out["lines"]], ["Mob", "Rough-in"], middle)
+            self.assertIn("2 change order rows, $13,000.00", " ".join(out["warnings"]))
+            self.assertEqual(out["check"]["status"], "match")
+        out = self.read(top, *base, ["", "CHANGE ORDERS"], ["", "Electrical"], [3, "Receptacles", 5000])
+        self.assertIn("(Electrical): the rows under it come after the change orders", " ".join(out["warnings"]))
+        out = self.read(top, base[0], ["", "CHANGE ORDERS"], [3, "Receptacles", 5000], ["", "Total Change Orders", 5000], base[1])
+        self.assertEqual([l["description"] for l in out["lines"]], ["Mob", "Rough-in"])
+        self.assertIn("after the change orders", " ".join(out["warnings"]))
+
+    def test_a_schedule_that_goes_on_to_a_second_sheet(self):
+        page = [self.HEADS, billed_row(1, "Mob", 30000, 9000), ["", "Total", 30000, 9000, 0, 0, 9000, "", 21000, 900]]
+        out = sov_sheet.read_file("a.xlsx", xlsx(("Page 1", page), ("Page 2", [billed_row(2, "Trim", 10000), billed_row(3, "Fixtures", 20000)])))
+        self.assertIn("“Page 2” also has rows with figures", out["warnings"][0])
+        self.assertNotEqual(out["check"]["status"], "match")
+        self.assertIn("“Page 2”", out["billed"]["problem"])
+        for name, rows in (("G702", [["", "ORIGINAL CONTRACT SUM", 30000], ["", "CONTRACT SUM TO DATE", 30000]]), ("Notes", [["", "See the plans"]])):
+            out = sov_sheet.read_file("a.xlsx", xlsx((name, rows), ("G703", page)))
+            self.assertEqual((out["check"]["status"], out["billed"]["to_date_cents"]), ("match", 900_000), name)
+
+    def test_paid_and_cost_are_not_billed(self):
+        for name in ("Paid to Date", "Cost to Date", "Received to Date", "Payments to Date", "Hours to Date"):
+            out = self.read(["Description", "Contract Amount", name, "Balance"], ["Mob", 30000, 13500, 16500], ["Rough", 60000, 0, 60000])
+            self.assertNotIn("to_date_cents", out.get("billed") or {}, name)
+            self.assertIn(name, " ".join(out["warnings"]))
+
+    def test_a_comma_that_split_a_billed_figure(self):
+        head = "Description,Scheduled Value,Previous Application,This Period,Total to Date\n"
+        out = sov_sheet.read_file("a.csv", (head.replace(",Total to Date", "") + "Mob,30000,9,000\nRough,60000,12,000\n").encode())
+        self.assertIn("split in two by a comma", out["billed"]["problem"])
+        out = sov_sheet.read_file("a.csv", (head + "Mob,30000,0,500,500\nRough,60000,9,500,9500\n").encode())
+        self.assertTrue(out["billed"]["problem"])
+        out = sov_sheet.read_file("a.csv", (head + "Mob,30000,0,500,500\nRough,60000,100,500,600\n").encode())
+        self.assertEqual((out["billed"]["to_date_cents"], out["billed"]["previous_cents"]), (110_000, 10_000))
+
+    def test_rows_past_the_most_that_are_read(self):
+        rows = [["Item", "Description", "Scheduled Value"]] + [["", f"Note {i}"] for i in range(1990)] + [[1, "Demo", 10]] * 9 + [[99, "Last", 5000], ["", "Total", 5090]]
+        out = self.read(*rows)
+        self.assertGreater(len(rows), sov_sheet.MAX_ROWS)
+        self.assertIn("Only the first 2,000 rows were read", " ".join(out["warnings"]))
+
+    def test_a_cell_inside_a_cell(self):
+        bad = f'<worksheet {NS}><sheetData><row r="1"><c r="A1"><v>1<c r="B1">x</c>2</v></c></row></sheetData></worksheet>'
+        self.assertIsInstance(sov_sheet.read_file("a.xlsx", xlsx(bad)), dict)
+        self.assertIsInstance(qbo_csv.read_xlsx(xlsx(bad)), dict)
+
+    def test_no_file_holds_the_server(self):
+        empty = f'<worksheet {NS}><sheetData><row>{"<c/>" * 599_000}</row></sheetData></worksheet>'
+        wide = [["Item", "Description of Work", "Quantity", "Unit Price", "Scheduled Value"] + [f"Alt {i}" for i in range(55)]] + [[i, f"Line {i}", 2, 5, 10, *range(i, i + 55)] for i in range(1990)]
+        for name, data in (("a.xlsx", xlsx(empty)), ("a.xlsx", xlsx(*[(f"S{i}", empty) for i in range(12)])), ("a.csv", "\n".join(",".join(map(str, r)) for r in wide).encode())):
+            before = time.process_time()
+            sov_sheet.read_file(name, data)
+            self.assertLess(time.process_time() - before, 3)   # about 1 second; 28 for the twelve sheets before
+        # A sheet that would take too long is left out, and the person picks one.
+        out = sov_sheet.read_file("a.xlsx", xlsx(("Costs", empty), ("G703", g703(ROWS))))
+        self.assertTrue(out["pick_sheet"])
+        self.assertEqual(len(sov_sheet.read_file("a.xlsx", xlsx(("Costs", empty), ("G703", g703(ROWS))), sheet=1)["lines"]), 3)
+
+    def test_materials_stored_last_month_and_installed_this_month(self):
+        # Last month: $9,000 done, $4,000 stored, $13,000 billed. Now they are in E, F is 0, and D says $9,000.
+        for stored in (0, 500):
+            out = self.read(self.HEADS, billed_row(1, "Mob", 30000, 9000, 4000, stored), billed_row(2, "Rough", 60000, 12000))
+            self.assertIsNone(out["billed"]["previous_cents"])
+            self.assertIn("billed twice", out["billed"]["previous_problem"])
+            self.assertIn("total completed and stored to date", out["billed"]["previous_problem"])
+            self.assertEqual(out["billed"]["to_date_cents"], 2_500_000 + stored * 100)
+        # The same when the column's heading isn't one Duracash knows.
+        out = self.read(["Description", "Scheduled Value", "Previous", "This Period", "Yard", "Total to Date"], ["Mob", 30000, 9000, 4000, 0, 13000])
+        self.assertIsNone(out["billed"]["previous_cents"])
+        self.assertIn("Yard", out["billed"]["previous_problem"])
+
+    def test_what_was_cut_or_left_out_is_said(self):
+        out = self.read(["Item", "Description", "Scheduled Value", "This Period", "Balance"], ["01-5000-100-200", "Mob " + "x" * 210, 20000, 0, 20000], ["", "", "", 12000, ""])
+        said = " ".join(out["warnings"])
+        self.assertIn("the item number is longer than 12 characters and the description is longer than 200", said)
+        self.assertIn("Row 3 has figures and no description", said)
+        out = self.read(self.HEADS[:3], [1, "Mob", 30000], ["", "From page 1", 30000], [2, "Rough", 60000])
+        self.assertEqual([l["description"] for l in out["lines"]], ["Mob", "Rough"])
+
+
+# SEEDS=5000 SEED_FROM=20000 runs that many sheets from there on: a long run goes in chunks.
+SEEDS = range(int(os.environ.get("SEED_FROM", 0)), int(os.environ.get("SEED_FROM", 0)) + int(os.environ.get("SEEDS", 600)))
+
+
 class NeverSilentlyWrongTests(unittest.TestCase):
     """Generated G703s: whatever the layout, each line read is the sheet's own value, and anything that
     isn't loaded or doesn't add up is said."""
@@ -482,7 +666,7 @@ class NeverSilentlyWrongTests(unittest.TestCase):
 
     def test_a_few_hundred_layouts(self):
         read = asked = carried = 0
-        for seed in range(int(os.environ.get("SEEDS", 600))):
+        for seed in SEEDS:
             rng = random.Random(seed)
             grid, truth, extra, _ = self.sheet(rng)
             how = rng.choice(["tab", "xlsx", "csv"])
@@ -528,9 +712,179 @@ class NeverSilentlyWrongTests(unittest.TestCase):
                     self.assertEqual(billed["previous_cents"], sum(f["previous"] for f in names.values()), where)
                 if billed["retainage_cents"] is not None:
                     self.assertEqual(billed["retainage_cents"], sum(f["retainage"] for f in names.values()), where)
-        self.assertGreater(read, 400)
-        self.assertGreater(asked, 10)
-        self.assertGreater(carried, 150)
+        self.assertGreater(read, len(SEEDS) * .66)
+        self.assertGreater(asked, len(SEEDS) * .015)
+        self.assertGreater(carried, len(SEEDS) * .15)
+
+
+    QUANTITY = ["Qty", "Quantity", "Plan Quantity", "Approx. Qty", "Est. Quantity", "Bid Qty", "Takeoff", "Contract Qty", "No. Req'd", "Count"]
+    RATE = ["Unit Price", "Unit Cost", "Price", "Cost", "Rate", "$/Unit", "Bid Price", "Price per Unit"]
+    VALUE = ["Scheduled Value", "Amount", "Total", "Extension", "Price", "Cost", "Line Total", "Bid", "Contract Amount", "Current Contract", "Sell Price"]
+    BILLED = {"previous": ["Previous Application", "Prev. Billed", "Billed to Last", "Prior Billings", "Earned Previously", "Last Month", "Previously Paid"],
+              "this": ["This Period", "Current Period", "Billed This Month", "Work This Period", "Current Amount Due"],
+              "stored": ["Materials Presently Stored", "Stored", "On Site"],
+              "to_date": ["Total Completed and Stored to Date", "Total Billed", "Billed to Date", "Earned", "Total to Date"],
+              "balance": ["Balance to Finish", "Remaining", "To Go"], "retainage": ["Retainage", "Retention Held", "Holdback"]}
+    OTHER = ["Paid to Date", "Cost to Date", "Change Orders", "Original Budget", "Labor", "Material", "Cost", "Hours", "Received to Date", "Last Year"]
+
+    def hard_sheet(self, rng):
+        """(sheets, lines {name: figures}, change orders, what each figure is off by) of a schedule with the
+        layouts a reader is most tempted to guess at: headings nobody listed, percents typed as numbers, a dot
+        for thousands, change orders over pages and under subheadings, a second sheet, stored materials that
+        were installed since."""
+        priced = rng.random() < 0.45                      # quantity and price, or a value and what is billed
+        cols = ["item", "description", "quantity", "unit", "rate", "amount"] if priced else ["item", "description", "amount", "previous", "this", "stored", "to_date", "pct", "balance", "retainage"]
+        if priced:
+            cols = [c for c in cols if c == "description" or rng.random() < {"rate": 0.95, "quantity": 0.95, "amount": 0.4}.get(c, 0.7)]
+            cols += [] if {"rate", "amount"} & set(cols) else ["rate"]
+        else:
+            cols = [c for c in cols if c in ("description", "amount") or rng.random() < 0.75]
+        for name in rng.sample(self.OTHER, rng.choice([0, 0, 1, 2])):
+            cols.insert(rng.randrange(1, len(cols) + 1), "other:" + name)
+        heads = {"item": "Item", "description": rng.choice(["Description of Work", "Description"]), "unit": "Unit", "pct": rng.choice(["%", "% Complete"]),
+                 "quantity": rng.choice(self.QUANTITY), "rate": rng.choice(self.RATE), "amount": rng.choice(self.VALUE if priced else [*self.VALUE[:1] * 6, *self.VALUE]),
+                 **{c: rng.choice(self.BILLED[c][:1] * 4 + self.BILLED[c]) for c in self.BILLED}, **{c: c[6:] for c in cols if c.startswith("other:")}}
+        whole_price = priced and "amount" not in cols and heads["rate"] in ("Price", "Cost", "Bid Price") and ("quantity" not in cols or rng.random() < 0.6)   # the price is the whole line's
+        percents = rng.choice(["", "", "", "part", "whole"]) if not priced else ""
+        flat_retainage = rng.random() < 0.15
+        dots = rng.random() < 0.15
+        lines, orders = {}, {}
+
+        def figures():
+            q = rng.choice([1, 4, 10, 120, 1200])
+            value = q * rng.randint(2, 9000) * rng.choice([25, 100, 1000])
+            done, was = rng.choice([0, value // 4, value // 3]), rng.choice([0, 0, value // 10])
+            moved = rng.choice([0, was, was // 2])
+            new, kept = rng.choice([0, value // 5]), was - moved + rng.choice([0, 0, value // 20])
+            f = {"quantity": q, "rate": value if whole_price else value // q, "amount": value, "previous": done, "this": new + moved, "stored": kept}
+            f.update(to_date=done + new + moved + kept, last=done + was)
+            return {**f, "balance": value - f["to_date"], "retainage": f["to_date"] // 10}
+
+        def text(cents):
+            if dots:   # 1.250 or 1.250,50
+                return (f"{cents // 100:,}" if cents % 100 == 0 else f"{cents / 100:,.2f}").translate(str.maketrans(",.", ".,"))
+            return f"{cents / 100:.2f}" if rng.random() < 0.5 else f"{cents / 100:,.2f}"
+
+        def cells(item, desc, f, total=False):
+            row = []
+            for c in cols:
+                if c in ("item", "description"):
+                    row.append(item if c == "item" else desc)
+                elif not f or c == "unit":
+                    row.append("" if not f or total else rng.choice(["EA", "SF"]))
+                elif c == "quantity":
+                    row.append("" if total else str(f[c]))
+                elif c == "rate":
+                    row.append(("" if rng.random() < 0.5 or "amount" in cols else text(f["amount"])) if total else text(f[c]))
+                elif c == "pct":
+                    row.append(f"{100 * f['to_date'] / f['amount']:.0f}%" if f["amount"] else "")
+                elif c.startswith("other:"):
+                    row.append("" if total or rng.random() < 0.2 else text(rng.randint(100, 5_000_000)))
+                elif percents and c in ("previous", "this", "stored", "to_date"):
+                    row.append("" if total else f"{f[c] / f['amount'] * (1 if percents == 'part' else 100):.4g}")
+                elif c == "retainage" and flat_retainage:
+                    row.append("" if total else rng.choice(["10", "10.00"]))
+                else:
+                    row.append(text(f[c]))
+            return row
+
+        add = lambda held: {k: sum(f[k] for f in held.values()) for k in figures()}
+        n = [0]
+
+        def some(into, count):
+            out = []
+            for _ in range(count):
+                n[0] += 1
+                name = rng.choice(["Rough-in", "Panels", "Doors", "Mobilization", "Curb", "Trim"]) + f" {n[0]}x"
+                into[name] = figures()
+                out.append(cells(str(n[0]), name, into[name]))
+            return out
+
+        top = [heads[c] for c in cols]
+        rows = [top, *some(lines, rng.randint(1, 6))]
+        if rng.random() < 0.3:
+            rows += [cells("", "PAGE TOTAL", add(lines), True), top, *some(lines, rng.randint(1, 4))]
+        if rng.random() < 0.35:
+            if rng.random() < 0.5:
+                rows.append(cells("", "Subtotal", add(lines), True))
+            rows.append(cells("", rng.choice(["CHANGE ORDERS", "Approved Change Orders", "Change Order Work:", "Approved Changes", "Contract Modifications", "Extras"]), {}))
+            for part in rng.choice([[""], ["Approved", "Pending"], ["Approved"], ["Electrical", "Plumbing"]]):
+                if part:
+                    rows.append(cells("", part, {}))
+                rows += some(orders, rng.randint(1, 2))
+                if rng.random() < 0.3:
+                    rows += [cells("", "PAGE TOTAL", add({**lines, **orders}), True), top]
+            if rng.random() < 0.3:
+                rows.append(cells("", rng.choice(["Total Change Orders", "Subtotal"]), add(orders), True))
+        first_only = 0
+        sheets = [rows]
+        if rng.random() < 0.15:
+            first_only = len(lines)
+            sheets.append(some(lines, rng.randint(1, 4)))
+        if rng.random() < 0.6:
+            sheets[-1].append(cells("", rng.choice(["GRAND TOTAL", "Total", "TOTALS"]), add({**lines, **orders}), True))
+        return sheets, lines, orders, first_only
+
+    def test_the_layouts_a_reader_would_guess_at(self):
+        read, asked, matched, carried, before = 0, 0, 0, 0, 0
+        for seed in SEEDS:
+            rng = random.Random(f"hard {seed}")
+            sheets, lines, orders, first_only = self.hard_sheet(rng)
+            how = rng.choice(["tab", "xlsx", "xlsx", "csv", "semi"]) if len(sheets) == 1 else "xlsx"
+            if how == "tab":
+                out = sov_sheet.read_text(tabs(sheets[0]))
+            elif how == "xlsx":
+                numbers = lambda c: float(c.replace(",", "")) if re.fullmatch(r"\d{1,3}(,\d{3})*\.\d\d|\d+(\.\d\d?)?|0\.\d+", c) else c
+                out = sov_sheet.read_file("a.xlsx", xlsx(*((f"Page {k}", [[numbers(c) for c in r] for r in rows]) for k, rows in enumerate(sheets, 1))))
+            else:
+                import csv
+                body = io.StringIO()
+                csv.writer(body, delimiter=";" if how == "semi" else ",").writerows(sheets[0])
+                out = sov_sheet.read_file("a.csv", body.getvalue().encode())
+            where = f"seed {seed} {how}\n" + "\n----\n".join("\n".join(" | ".join(r) for r in rows) for rows in sheets) + "\n" + json.dumps(out, ensure_ascii=False)[:3000]
+            self.assertNotIn("error", out, where)
+            if out.get("ask") or out.get("pick_sheet"):
+                self.assertEqual(out["lines"], [], where)
+                asked += 1
+                continue
+            read += 1
+            said = " ".join(out["warnings"])
+            worth = {l["description"]: sov.extend(sov.to_milli(l["quantity"]), sov.to_cents(l["rate"])) for l in out["lines"] if l["rate"]}
+            right = True
+            for name, cents in worth.items():
+                if name in orders:
+                    self.assertIn("after the change orders", said, where)
+                    right = False
+                    continue
+                self.assertIn(name, lines, where)
+                if cents != lines[name]["amount"]:   # only a price that is said to be a guess
+                    self.assertTrue("If it is the whole line's price" in said or re.search(rf"\({name}\): quantity × rate is \S+, but the row says", said), where)
+                    right = False
+            for name in set(lines) - set(worth):
+                right = False
+                self.assertTrue(name in said or "load them on their own" in said or "The rows above them have figures too" in said or "also has rows" in said or "also have rows" in said, where)
+            if out["check"]["status"] == "match":
+                matched += 1
+                self.assertTrue(right, where)
+            billed = out.get("billed")
+            if billed and not billed.get("problem"):
+                carried += 1
+                self.assertTrue(right, where)
+                if billed["to_date_cents"] is not None:
+                    self.assertEqual(billed["to_date_cents"], sum(f["to_date"] for f in lines.values()), where)
+                if billed["previous_cents"]:   # what the last pay app billed, its stored materials with it
+                    before += 1
+                    if any("stored" in c.lower() or "on site" in c.lower() for r in sheets[0] for c in r):
+                        self.assertEqual(billed["previous_cents"], sum(f["last"] for f in lines.values()), where)
+                    else:
+                        self.assertEqual(billed["previous_cents"], sum(f["previous"] for f in lines.values()), where)
+                if billed["retainage_cents"] is not None:
+                    self.assertEqual(billed["retainage_cents"], sum(f["retainage"] for f in lines.values()), where)
+        each = len(SEEDS)
+        for what, count, least in (("read", read, .35), ("asked", asked, .1), ("matched", matched, .1), ("carried", carried, .02)):
+            self.assertGreater(count, each * least, (what, read, asked, matched, carried, before))
+        if os.environ.get("SEEDS"):
+            print(f"{each} sheets from {SEEDS[0]}: {read} read, {asked} asked, {matched} agree, {carried} carried, {before} with what was billed before")
 
 
 class CarryToEarlierPayAppsTests(unittest.TestCase):
@@ -609,7 +963,7 @@ class ThroughTheServer(HttpBase):
         self.assertEqual(self.send("a.xlsx", plain, query="?columns=description,amount")[1]["total_cents"], 1_200_000)
         status, out = self.send("a.xlsx", plain, query="?columns=description,")
         self.assertEqual((status, bool(out["error"])), (409, True))
-        status, out = self.post("/api/sov/parse", {"text": "Demo\t5000\t400", "columns": "description,amount,previous"})
+        status, out = self.post("/api/sov/parse", {"text": "Demo\t5000\t400\t100\t500", "columns": "description,amount,previous,this,to_date"})
         self.assertEqual((status, out["total_cents"], out["billed"]["previous_cents"]), (200, 500_000, 40_000))
         self.assertEqual(self.post("/api/sov/parse", {"text": "Demo\t5000", "columns": "amount,amount"})[0], 409)
 

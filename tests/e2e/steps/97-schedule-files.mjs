@@ -97,6 +97,21 @@ export default async function ({ browser, BASE, step, errors }) {
     await p.unroute("**/api/sov/parse");
   });
 
+  await step("Schedule file: the same file chosen again asks before it replaces its lines, and a bare price is said (Dec 24 review)", async () => {
+    await newJob("Barn wiring");
+    const doors = (total) => file("doors.csv", `Qty,Description,Price\n10,Doors,5000\n4,Windows,2000\n,TOTAL,${total}\n`);
+    await choose(doors(7000));
+    await p.locator("#sov-read-said", { hasText: "Read 2 lines, $7,000.00" }).waitFor();
+    await p.locator(".sov-warn", { hasText: "each whole line's price" }).waitFor();
+    await choose(doors(58000));
+    const ask = p.locator("dialog.confirm-dialog", { hasText: "doors.csv was already read, and gave 2 lines" });
+    await ask.waitFor();
+    for (const b of await ask.locator("button").all()) assert.ok((await b.boundingBox()).height >= 40, "a button big enough to tap");
+    await ask.getByRole("button", { name: "Replace the lines" }).click();
+    await p.locator("#sov-read-said", { hasText: "Read 2 lines, $58,000.00" }).waitFor();
+    assert.equal(await p.locator(".sov-desc").count(), 2);
+  });
+
   await step("Schedule file: a PDF says what to do instead, and nothing is read", async () => {
     await newJob("Depot wiring");
     await choose({ name: "g703.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4 not a sheet") });

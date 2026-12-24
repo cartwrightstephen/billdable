@@ -9,13 +9,14 @@ import { termText } from "../terms.js";
 import { state, formOpen, onSessionEnd, currentView, currentJobId } from "../state.js";
 import { perms, post, toast, render, nav } from "../app-core.js";
 import { qtyImportForJob } from "./data.js";
-import { takeRead, sheetHtml, columnsParam, offerFrom, offerHtml, carryFrom, MAX_SHEET_FILE } from "../sovfile.js";
+import { takeRead, sheetHtml, columnsParam, offerFrom, offerHtml, carryFrom, carryBlocked, readBefore, MAX_SHEET_FILE } from "../sovfile.js";
 import { carryEarlier } from "./job-payapp-core.js";
 
 
 export let sovDraft = null; // schedule-of-values editor: { jobId, lines: [{id,item,description,quantity,unit,rate}], op_pct, warnings } (raw text, not escaped)
 // Signed out: a schedule being typed is that company's.
 let sovCorrecting = null; // the line whose field total is being corrected: { jobId, lineId }
+let sovReadingName = "";  // and what is being read
 let sovReading = null;    // the draft a paste or a file is being read for: a second read waits for the first
 let sovOffer = null;      // what the sheet just saved shows as billed, to carry to Earlier pay apps (sovfile.js)
 onSessionEnd(() => { sovDraft = null; sovCorrecting = null; sovReading = null; sovOffer = null; });
@@ -191,7 +192,7 @@ export function sovCardHtml(j, open = true) {
     <summary><h2>Schedule of values</h2><span class="sub">${sovSummary(v)}</span></summary>${body}</details>`;
   // The card is on every job (Nov 3 Decision 2): what it can't do, it says.
   const fixedNote = sovFixedNote(j, mayTake("void-draft", perms()));
-  const offer = sovOffer && sovOffer.jobId === j.id ? offerHtml(sovOffer, mayTake("earlier-payapps", perms())) : "";
+  const offer = sovOffer && sovOffer.jobId === j.id ? offerHtml(sovOffer, mayTake("earlier-payapps", perms()), carryBlocked(j)) : "";
   if (!v.present) {
     if (!v.editable) return fold(fixedNote);
     return fold(`
@@ -233,18 +234,34 @@ async function sovReadPaste() {
   return sovRead({ text });
 }
 
-export function sovReadFile(file) {
+export async function sovReadFile(file) {
   if (!sovDraft) return;
   if (file.size > MAX_SHEET_FILE) { toast("That file is larger than 5 MB. Save only the schedule's sheet and choose that file."); return; }
-  return sovRead({ file, name: file.name });
+  const draft = sovDraft;
+  if (sovReading === draft) return sovRead({ file, name: file.name });
+  // The same file again is most often one put right in Excel: its lines twice would double the schedule.
+  const had = readBefore(draft, file.name);
+  const source = { file, name: file.name };
+  if (had.ids.length) {
+    const lines = had.lines === 1 ? "1 line" : `${had.lines} lines`;
+    const answer = await askConfirm(`${file.name} was already read, and gave ${lines} below. Replace ${had.lines === 1 ? "it" : "them"}, with any change you made there, or add this file's lines as well?`, "Replace the lines", false, "Add them as well");
+    if (!answer || sovDraft !== draft) return;
+    if (answer !== "alt") source.replaces = had.ids;
+  }
+  return sovRead(source);
 }
 
 // Read pasted rows or a file into the editor; nothing is saved. One read at a time: a second tap while
 // one is on its way would add its lines twice. An answer that comes after the editor closed is dropped.
 async function sovRead(source, { sheet = "", columns = "" } = {}) {
   const draft = sovDraft;
-  if (!draft || sovReading === draft) return;
+  if (!draft) return;
+  if (sovReading === draft) {
+    if (source.file) toast(`Still reading ${sovReadingName}. Choose the file again when it is done.`);
+    return;
+  }
   sovReading = draft;
+  sovReadingName = source.name || "the pasted rows";
   const said = document.getElementById("sov-reading");
   if (said) said.textContent = "Reading…";
   const r = source.file
@@ -280,11 +297,12 @@ async function sovSave(jobId, updateContract) {
   const lost = sovLostLines((j.sov_view || {}).lines, lines.map(l => l.id).filter(Boolean));
   if (lost.length && !(await askConfirm(`These lines are being replaced, and what is recorded on them is discarded: ${lost.map(l => `${unesc(l.description)} ${unesc(lineQty(l, l.done_milli))} (${money(l.to_date_cents)})`).join("; ")}.`, "Replace the lines", true))) return;
   const draftBefore = (j.sov_view || {}).open_draft;
-  const r = await post(`/api/jobs/${jobId}/sov`, { lines, op_pct: sovDraft.op_pct, update_contract: !!updateContract });
+  const draft = sovDraft;   // Cancel, or another job's schedule, may come before the answer
+  const r = await post(`/api/jobs/${jobId}/sov`, { lines, op_pct: draft.op_pct, update_contract: !!updateContract });
   if (r && r.ok) {
     const saved = state.jobs.find(x => x.id === jobId);
-    sovOffer = saved ? offerFrom(sovDraft, sent, saved) : null;
-    sovDraft = null;
+    sovOffer = saved ? offerFrom(draft, sent, saved) : null;
+    if (sovDraft === draft) sovDraft = null;
     render();
     if (sovOffer) focusAfterDraw(() => document.getElementById("sov-offer"));
     if (draftBefore && saved && !(saved.sov_view || {}).open_draft) toast(`${draftBefore.number} comes back when you enter quantities on the new lines.`);
@@ -410,7 +428,14 @@ export const actions = {
     return sovRead(s.source, { sheet: s.data.sheet ?? "", columns: columnsParam(s.data.columns, s.choice) });
   },
   "sov-offer-close": () => { sovOffer = null; render(); },
-  "sov-carry": (el) => { const carry = carryFrom(sovOffer, el.dataset.which); sovOffer = null; carryEarlier(carry); },
+  "sov-carry": (el) => {
+    const j = sovOffer && state.jobs.find(x => x.id === sovOffer.jobId);
+    const blocked = !j ? "" : carryBlocked(j);
+    if (blocked) { toast(blocked); render(); return; }   // the offer stays for when it can be
+    const carry = carryFrom(sovOffer, el.dataset.which);
+    sovOffer = null;
+    carryEarlier(carry);
+  },
   "sov-cancel": () => { sovDraft = null; render(); },
   "sov-save": (el, id) => sovSave(id, false),
   "sov-save-contract": (el, id) => sovSave(id, true),
