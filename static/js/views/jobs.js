@@ -4,7 +4,7 @@ import { esc, unesc, escDeep, money, centsFrom, percentFrom, dollarsText, fmtDat
 import { nextStep, statusPill, CLIENT_TYPES, clientTypeLabel, openJobs, startDateLimits, newJobRetainage } from "../jobs.js";
 import { pathFor } from "../routes.js";
 import { moreButton } from "../dom.js";
-import { field, moneyField, formErrorLine, refuseForm, formValues, formDraft, formErrors, draftValue, tickBox } from "../forms.js";
+import { field, moneyField, formErrorLine, refuseForm, formValues, formDraft, formErrors, draftValue, tickBox, clearForm } from "../forms.js";
 import { checkFields, US_STATES } from "../validate.js";
 import { readJson, sendFile } from "../net.js";
 import { localDay } from "../tasks.js";
@@ -175,7 +175,8 @@ export function showSameCustomer(formKey, prefix, data) {
 // "You already have a job called Peachtree" (Round 1, item 20): an open job of the same name is
 // refused by the server with same_job, and the form offers that job or keeping this one as new.
 let keptJobName = "";
-onSessionEnd(() => { keptJobName = ""; });
+let firstMade = "";   // the job a first try with no answer made, while its form is still open
+onSessionEnd(() => { keptJobName = ""; firstMade = ""; });
 export function showSameJob(data) {
   const box = document.querySelector('[data-same-job="newjob"]');
   const same = data && data.same_job;
@@ -187,10 +188,36 @@ export function showSameJob(data) {
   if (err) err.textContent = "";
   document.getElementById("nj-name")?.removeAttribute?.("aria-invalid");
   box.innerHTML = `<p class="same-job-q">You already have a job called ${esc(same.name)}.</p>`
-    + `<button type="button" class="btn small" data-action="open-job" data-id="${esc(same.id)}">Open ${esc(same.name)}</button>`
+    + `<button type="button" class="btn small" data-action="${same.id === firstMade ? "nj-first-open" : "open-job"}" data-id="${esc(same.id)}">Open ${esc(same.name)}</button>`
     + `<button type="button" class="btn small secondary" data-action="nj-same-job-keep">Keep as a new job</button>`;
   box.hidden = false;
   return true;
+}
+
+// The first try did save, without an answer, and the form was changed since (or read differently now
+// that its client is saved): the job is there without its contract, so the form offers to add it.
+function showFirstMade(data) {
+  const box = document.querySelector('[data-same-job="newjob"]');
+  const job = data && data.first_saved && data.job_id && state.jobs.find(j => unesc(j.id) === data.job_id);
+  if (!box || !job) return false;
+  firstMade = data.job_id;
+  const read = contractRead && contractRead.form === "newjob" && !contractRead.error;
+  box.innerHTML = `<p class="same-job-q">Your first try made the job ${job.name}.${read ? " The contract isn't in its job records yet." : ""}</p>`
+    + `<button type="button" class="btn small" data-action="nj-first-open" data-id="${job.id}">${read ? "Add the contract and open" : "Open"} ${job.name}</button>`;
+  box.hidden = false;
+  return true;
+}
+
+// To the job New job made, with the contract it was filled from in its records.
+async function openMade(id, read, earlier) {
+  const made = state.jobs.find(j => unesc(j.id) === unesc(id || ""));
+  if (!made) {
+    if (read && !read.error) toast("The job is saved, but the contract wasn't added to its records. On the job page, use Add a file.");
+    return;
+  }
+  await fileContract(made.id, read);
+  nav("job", made.id);
+  if (earlier) { formOpen.earlier = true; render(); document.getElementById("earlier-card")?.scrollIntoView?.({ block: "start" }); }
 }
 
 export function hideSameCustomer(formKey) {
@@ -595,7 +622,6 @@ export const actions = {
       errors.contract_cents = `The schedule of values from the contract adds up to ${money(read.sov.total_cents)}. Change the amount, tick Use the schedule total as the contract amount, or untick the schedule.`;
     }
     if (refuseForm("newjob", errors)) return;
-    const before = new Set(state.jobs.map(j => j.id));
     const earlier = !!v.has_earlier;   // started mid-project (Nov 27)
     const r = await post("/api/jobs", {
       sov_lines: sovRead ? sovRead.lines : newJobSovLines(v),
@@ -609,22 +635,27 @@ export const actions = {
       new_customer: !known && keptNames.newjob === customer,
       new_job: !!keptJobName && keptJobName === v.name,
     }, { formKey: "newjob", close: "newjob" });
-    if (r && !r.ok && !showSameJob(r.data)) showSameCustomer("newjob", "nj", r.data);
+    if (r && !r.ok && !showFirstMade(r.data) && !showSameJob(r.data)) showSameCustomer("newjob", "nj", r.data);
     const sovError = r && !r.ok && r.data && r.data.fields && r.data.fields.sov;
     const sovLine = document.getElementById("nj-sov-err");
     if (sovLine) { sovLine.textContent = sovError || ""; sovLine.hidden = !sovError; if (sovError) sovLine.scrollIntoView?.({ block: "center" }); }
     if (!r || !r.ok) return;
     delete keptNames.newjob;
-    keptJobName = "";
+    keptJobName = firstMade = "";
     njSovRows = 3;
     toast(!sovRead ? "Job saved" : byTotal ? "Job saved with the schedule of values from the contract and its total as the contract amount"
       : "Job saved with the schedule of values from the contract");
-    const made = state.jobs.find(j => !before.has(j.id));
-    if (made) {
-      await fileContract(made.id, read);
-      nav("job", made.id);
-      if (earlier) { formOpen.earlier = true; render(); document.getElementById("earlier-card")?.scrollIntoView?.({ block: "start" }); }
-    }
+    await openMade(r.data.job_id, read, earlier);   // a save sent again names the job the first try made
+  },
+  "nj-first-open": async (el, id) => {
+    const read = contractRead && contractRead.form === "newjob" ? contractRead : null;
+    const earlier = !!formValues("newjob").has_earlier;
+    formOpen.newjob = false;
+    clearForm("newjob");
+    delete keptNames.newjob;
+    keptJobName = firstMade = "";
+    njSovRows = 3;
+    await openMade(id, read, earlier);
   },
   // ...or keep it as a new job of the same name, on purpose.
   "nj-same-job-keep": () => {

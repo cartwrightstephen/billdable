@@ -1237,7 +1237,9 @@ class Handler(BaseHTTPRequestHandler):
             if not mine:
                 self._json(409, {"error": once.STILL_SAVING})
             elif sent["sum"] != summed:
-                self._json(409, {"error": once.FIRST_SAVED, "first_saved": True})
+                # The job the first try made, so the page can go on with it (its contract file).
+                made = (sent.get("reply") or {}).get("job_id") if route.handler == "_m_create_job" else None
+                self._json(409, {"error": once.FIRST_SAVED, "first_saved": True, **({"job_id": made} if made else {})})
             else:
                 self._json(200, self._said_again(route, m, user, state, sent))
 
@@ -3905,7 +3907,7 @@ class Handler(BaseHTTPRequestHandler):
             if picked:
                 raise
             assignee_id, assignee_name = "", ""
-        domain.create_job(
+        job = domain.create_job(
             state, _text(body, "name"), _text(body, "customer"), _number(body, "contract_cents", "the contract amount", 0),
             address=_text(body, "address"), approver=_text(body, "approver"), ap_email=_text(body, "ap_email"),
             phone=_text(body, "phone"), role=_text(body, "role"),
@@ -3932,6 +3934,7 @@ class Handler(BaseHTTPRequestHandler):
             # Every new job has a schedule of values: one lump-sum line until the person sets one.
             auto_schedule=True, schedule_lines=body.get("sov_lines"), schedule_op=body.get("sov_op_pct"),
         )
+        ctx.reply["job_id"] = job["id"]   # kept with the save's one-time id: a repeat is told which job it made
         _zip_warning(ctx)
 
     def _m_job_action(self, state: dict, m, ctx: "Ctx") -> None:
