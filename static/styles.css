@@ -1047,6 +1047,14 @@ fieldset.co-items legend, fieldset.co-backup legend { color: var(--muted); font-
 .compliance-job > summary, .compliance-add > summary { cursor: pointer; }
 .notice.compliance-legal { margin: 0 0 12px; }
 .notice.compliance-warning { margin: 10px 0; }
+/* Georgia prompt pay (views/promptpay.js) */
+.prompt-pay-job > summary { cursor: pointer; min-height: 44px; }
+.prompt-pay-job > summary h2 { display: inline; margin: 0 8px 0 0; }
+.prompt-pay details > summary { cursor: pointer; }
+.prompt-pay .btn { margin: 8px 0; }
+.prompt-pay-job h3 { margin: 8px 0 0; }
+.notice.prompt-pay-legal { margin: 12px 0; }
+.prompt-pay-accept:empty { display: none; }
 /* The client's own forms (views/gcforms.js) */
 .client-forms .cf-form { display: block; }
 .cf-name { font-family: ui-monospace, Menlo, monospace; font-size: 13px; overflow-wrap: anywhere; }

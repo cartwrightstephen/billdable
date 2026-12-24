@@ -19,6 +19,7 @@ import { shortPayCardHtml, owedText, emailFailed, sendsTo } from "./job.js";
 import { beforeYouSendHtml, supportingDocsHtml, missingDocsHtml, softChecksHtml, softWaiting } from "./paperwork.js";
 import { sendConfirmText } from "../payapp-text.js";
 import { complianceSendWarningHtml } from "./compliance.js";   // the soft gate: an expired COI the client needs (compliance stream)
+import { promptPayPayAppHtml } from "./promptpay.js";
 import { importedNoteHtml, storedBackupHtml, payappRetainageHtml } from "./job-payapp-core.js";
 
 export { sendConfirmText, deleteDraftText } from "../payapp-text.js";
@@ -338,6 +339,7 @@ export const views = {
         ${inv.status === "partial" && inv.remaining_cents > 0 && !formOpen[`shortpay-${inv.id}`] && may("accept-short-pay") ? `<p class="sub short-pay-row">Paid short, and the rest won't come? <button class="btn small secondary" ${shortPayAttrs(j, inv)}>${shortPayLabel(inv)}</button></p>` : ""}
         ${inv.status === "partial" ? shortPayCardHtml(j, inv) : ""}
       </div>` : ""}
+      ${promptPayPayAppHtml(j, inv)}
       ${emailsHtml(inv)}
       ${numbersHtml(j, inv)}
       ${revisionsHtml(inv)}

@@ -36,6 +36,7 @@ export const ACTION_WORDS = {
   job_paperwork: "Supporting documents changed",
   approve_send: "Pay app sent", draft_invoice: "Pay app drafted", record_progress: "Progress recorded",
   draft_replaced: "Draft replaced", draft_kept: "Draft kept as it was", draft_skipped: "Draft replaced", void_draft: "Draft deleted", void_sent: "Pay app pulled back",
+  prompt_pay_terms: "Prompt pay answers changed", prompt_pay_dates: "Prompt pay dates changed",
   match_payment: "Payment recorded", short_pay: "Short pay accepted", retainage_paid: "Held-back money received",
   chase_retainage: "Asked for held-back money", follow_up: "Follow-up sent", contact_noted: "Conversation logged",
   send_waiver: "Waiver sent", job_done: "Work finished", final_override: "Override: final pay app with one unpaid", undo_done: "Back to in progress", close_job: "Job finished",
