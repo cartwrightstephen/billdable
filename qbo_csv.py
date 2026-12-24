@@ -124,20 +124,22 @@ class _Enough(Exception):
     """The rows wanted have been read: the rest is left."""
 
 
-def _read_part(z: zipfile.ZipFile, name: str, reader: Any) -> None:
+def _read_part(z: zipfile.ZipFile, name: str, reader: Any, room: list[int] | None = None) -> None:
     """Hand one part to reader.start, .end and .chars as the parser goes by: no tree is built, so
     what's held at any moment is what the reader keeps, however big the part inflates. Past the
-    size, element or depth limits it raises ValueError, as does a part that isn't XML."""
+    size, element or depth limits it raises ValueError, as does a part that isn't XML. room: the
+    elements left for this part and the ones after it, for a workbook read whole."""
     info = z.getinfo(name)
     if info.file_size > MAX_XLSX_XML:
         raise ValueError("too large")
     elements, depth = 0, 0
+    most = MAX_XLSX_ELEMENTS if room is None else min(MAX_XLSX_ELEMENTS, room[0])
 
     def start(tag: str, attrs: dict[str, str]) -> None:
         nonlocal elements, depth
         elements += 1
         depth += 1
-        if elements > MAX_XLSX_ELEMENTS or depth > MAX_XLSX_DEPTH:
+        if elements > most or depth > MAX_XLSX_DEPTH:
             raise ValueError("too large")
         reader.start(tag, attrs)
 
@@ -162,6 +164,9 @@ def _read_part(z: zipfile.ZipFile, name: str, reader: Any) -> None:
         raise ValueError("not XML") from exc
     except _Enough:
         pass
+    finally:
+        if room is not None:
+            room[0] -= elements
 
 
 class _SharedStrings:
@@ -321,6 +326,7 @@ class _SheetRows:
             self.row_hidden = attrs.get("hidden") in ("1", "true")
         elif tag == _XL + "c" and self.cells is not None:
             self.cell, self.value, self.inline, self.size = attrs, None, [], 0
+            self.in_value = self.in_text = 0   # a cell inside another's value is not Excel's, and must not add to it
         elif self.cell is not None:
             if tag == _XL + "v" and self.value is None:
                 self.value = []
@@ -445,6 +451,7 @@ class _SheetGrid(_SheetRows):
 
 MAX_SHEETS_READ = 12             # the most sheets of a workbook looked through for a schedule
 MAX_WORKBOOK_XML = 24 * 1024 * 1024   # and the most they may inflate to, together
+MAX_WORKBOOK_ELEMENTS = 250_000  # and the elements in them, together: about a second of the server's time. 2,000 rows of a dozen cells have 75,000
 
 
 def read_grids(data: bytes, sheet: int | None = None) -> dict[str, Any] | None:
@@ -463,11 +470,11 @@ def read_grids(data: bytes, sheet: int | None = None) -> dict[str, Any] | None:
                 if not part:
                     return None
                 shown = [("", part)]
-            shared, styles = _SharedStrings(), _NumberStyles()
+            shared, styles, left = _SharedStrings(), _NumberStyles(), [MAX_WORKBOOK_ELEMENTS]
             if "xl/sharedStrings.xml" in names:
-                _read_part(z, "xl/sharedStrings.xml", shared)
+                _read_part(z, "xl/sharedStrings.xml", shared, left)
             if "xl/styles.xml" in names:
-                _read_part(z, "xl/styles.xml", styles)
+                _read_part(z, "xl/styles.xml", styles, left)
             out: dict[str, Any] = {"names": [name for name, _ in shown], "sheets": []}
             wanted = range(len(shown))[:MAX_SHEETS_READ] if sheet is None else [sheet] if 0 <= sheet < len(shown) else []
             room = MAX_WORKBOOK_XML
@@ -478,7 +485,7 @@ def read_grids(data: bytes, sheet: int | None = None) -> dict[str, Any] | None:
                     break
                 grid = _SheetGrid(shared.strings, styles.found(), 6, False, day_zero)
                 try:
-                    _read_part(z, part, grid)
+                    _read_part(z, part, grid, left)
                 except ValueError:
                     continue
                 out["sheets"].append({"at": at, "rows": grid.grid, "unsaved": grid.unsaved, "hidden": grid.hidden_rows, "more": grid.more})
