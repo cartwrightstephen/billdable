@@ -29,6 +29,7 @@ export const FIELD_RULES = {
   name: ["Enter a name with at least one letter or number, up to 120.", 120],
   street: ["Enter the street address, up to 120 characters, like 120 Peachtree St NE.", 120],
   city: ["Enter the city.", 60],
+  hours: ["Enter hours like 7.5.", 8],   // never read as another number: "7,5" is not 75, nor "7:30" 730
 };
 
 // A US phone as (xxx) xxx-xxxx (with " x123" for an extension), or null.
@@ -48,6 +49,7 @@ function passes(rule, v) {
   if (v.length > FIELD_RULES[rule][1]) return false;
   if (rule === "zip") return ZIP_RE.test(v);
   if (rule === "state") return normalizeState(v) !== null;
+  if (rule === "hours") return /^([0-9]+\.?[0-9]*|\.[0-9]+)$/.test(v);
   if (rule === "email") return EMAIL_RE.test(v);
   if (rule === "licence" || rule === "contract_number") return NUMBER_RE.test(v);
   return HAS_WORD_RE.test(v);   // name, street, city

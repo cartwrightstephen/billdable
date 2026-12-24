@@ -42,16 +42,16 @@ def compute(state: dict[str, Any], today: date | None = None, since: date | None
     sent_to_paid, by_payer = [], {}
     sent_count = sent_cents = paid_count = paid_cents = 0
     for job in state.get("jobs", []):
-        done = _day(job.get("completed_at"))
+        done = _day(job.get("completed_on") or job.get("completed_at"))   # days of the person's own, as sent_day is
         live = [i for i in job.get("invoices", []) if i.get("status") in LIVE and i.get("sent_at")]
         if done:
-            after = sorted(d for d in (_day(i["sent_at"]) for i in live) if d and d >= done)
+            after = sorted(d for d in (_day(domain.sent_day(i)) for i in live) if d and d >= done)
             if after and in_range(after[0]):
                 done_to_sent.append((after[0] - done).days)
             elif not after and domain.job_money(job)["unbilled_completed_cents"] > 0 and not job.get("closed"):
                 waiting.append({"job": job["name"], "job_id": job["id"], "days": (today - done).days})
         for inv in live:
-            sent = _day(inv["sent_at"])
+            sent = _day(domain.sent_day(inv))
             if not in_range(sent):
                 continue
             sent_count += 1
@@ -114,9 +114,11 @@ def month_summary(state: dict[str, Any], year: int, month: int) -> tuple[str, st
             if d and first <= d < nxt:
                 paid.append(p)
                 inv = next((i for i in job.get("invoices", []) if i["id"] == p.get("invoice_id")), None)
-                sd = _day(inv.get("sent_at")) if inv else None
+                sd = _day(domain.sent_day(inv)) if inv else None
                 if sd and not p.get("undated"):
                     days.append((d - sd).days)
+    released = [r for job in state.get("jobs", []) for r in job.get("retainage_payments") or []
+                if not r.get("imported") and first <= (_day(r.get("at")) or date.min) < nxt]
     refunded = sum(int(s.get("returned_cents", s.get("cents") or 0)) for job in state.get("jobs", []) for s in job.get("overbilling_settled") or []
                    if first <= (_day(s.get("at")) or date.min) < nxt)
     follow = sum(1 for e in state.get("email_log", []) if e.get("kind") == "follow_up" and first <= (_day(e.get("at")) or date.min) < nxt)
@@ -128,6 +130,7 @@ def month_summary(state: dict[str, Any], year: int, month: int) -> tuple[str, st
         f"Pay apps sent: {len(sent)}, for {domain.money(sum(i['amount_cents'] for i in sent))}.",
         f"Payments received: {len(paid)}, for {domain.money(sum(p['amount_cents'] for p in paid))}"
         + (f"; on average {round(sum(days) / len(days), 1)} days from sending to payment." if days else "."),
+        *([f"Retainage received: {domain.money(sum(int(r['amount_cents']) for r in released))}."] if released else []),
         *([f"Refunded or credited: {domain.money(refunded)}."] if refunded else []),
         f"Follow-ups sent: {follow}.",
     ]

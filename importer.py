@@ -740,10 +740,11 @@ def add_item(
     return item
 
 
-def file_and_mark_done(state: dict[str, Any], item_id: str, actor: str, hidden: bool = False, today: Any = "") -> dict[str, Any]:
+def file_and_mark_done(state: dict[str, Any], item_id: str, actor: str, kind: str = "", hidden: bool = False, today: Any = "") -> dict[str, Any]:
     """File a "job's done" message to its job, mark the job done and draft the final pay app.
-    Sending still needs a person to approve it. One filed as payroll before, then undone, is filed
-    as payroll again, not as the kind it was guessed to be. hidden is file_item's.
+    Sending still needs a person to approve it. kind: the one picked on its card, as file_item takes
+    it; without one, one filed as payroll before, then undone, is filed as payroll again, not as the
+    kind it was guessed to be. hidden is file_item's.
     today: the page's own date (domain.mark_done)."""
     item = _item(state, item_id)
     job_id = item.get("says_done_job_id")
@@ -753,11 +754,8 @@ def file_and_mark_done(state: dict[str, Any], item_id: str, actor: str, hidden: 
     # the unpaid check below files it and opens a form that has nothing left to draft.
     if domain._open_job(state, job_id).get("work_status") == "complete":
         raise domain.GateError("Job is already marked done.")
-    filed = {"filed_kind": item.get("filed_kind"), "filed_ticket_type": item.get("filed_ticket_type")}
-    kind = item["kind"] if item["kind"] != "daily" else "note"
-    if profiles.sensitive_item(filed):
-        kind = "ticket:time_sheet" if filed["filed_kind"] == "ticket" else filed["filed_kind"]
-    file_item(state, item_id, job_id, kind, actor, hidden=hidden)
+    kind = kind if kind.partition(":")[0] in KINDS else _kind_again(item)
+    file_item(state, item_id, job_id, kind if kind != "daily" else "note", actor, hidden=hidden)
     # An earlier pay app unpaid needs a reason first (Stephen, 10 Nov, decision 6), and the reason
     # box is on the job's Final pay app form: the message is filed and the page opens that form,
     # rather than refusing here and leaving the message where it was.
@@ -787,6 +785,15 @@ def _ticket_type(item: dict[str, Any]) -> str:
     return "time_sheet" if re.search(r"\btime ?sheet\b", said, re.I) else "delivery"
 
 
+def _kind_again(item: dict[str, Any]) -> str:
+    """The kind an item goes as when nobody says: a sensitive one it was filed as before an Undo, so
+    its text never opens because a pick was lost, else the guess."""
+    filed = {"filed_kind": item.get("filed_kind"), "filed_ticket_type": item.get("filed_ticket_type")}
+    if profiles.sensitive_item(filed):
+        return "ticket:time_sheet" if filed["filed_kind"] == "ticket" else filed["filed_kind"]
+    return item["kind"]
+
+
 def file_item(state: dict[str, Any], item_id: str, job_id: str, kind: str, actor: str, hidden: bool = False) -> dict[str, Any]:
     """Put an inbox item on a job's record. Daily notes become daily records with their own date.
     kind may be "ticket:delivery" or "ticket:time_sheet": kind ticket with that ticket_type.
@@ -798,8 +805,9 @@ def file_item(state: dict[str, Any], item_id: str, job_id: str, kind: str, actor
     job = domain._open_job(state, job_id) if job_id else None
     if not job:
         raise domain.GateError("Pick a job to file this to.")
-    kind, _, ticket_type = (kind or "").partition(":")
-    kind = kind if kind in KINDS else item["kind"]
+    if (kind or "").partition(":")[0] not in KINDS:
+        kind = _kind_again(item)
+    kind, _, ticket_type = kind.partition(":")
     if kind == "ticket":
         ticket_type = ticket_type if ticket_type in TICKET_WORDS else _ticket_type(item)
     files = [f for f in state.get("files", []) if f["id"] in item["file_ids"]]

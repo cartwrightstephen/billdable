@@ -35,6 +35,7 @@ _ZIP_RE = re.compile(r"^[0-9]{5}(?:-[0-9]{4})?$")
 _NUMBER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ./#_&()-]*$")
 # A name, street or city has a letter (any alphabet) or a digit: "Café Ñandú", "北京路 12" pass.
 _HAS_WORD_RE = re.compile(r"[^\W_]")
+_HOURS_RE = re.compile(r"^([0-9]+\.?[0-9]*|\.[0-9]+)$")
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")   # the same as domain.EMAIL_RE
 
 # rule -> (the message when it fails, the longest it may be)
@@ -48,6 +49,7 @@ FIELD_RULES: dict[str, tuple[str, int]] = {
     "name": ("Enter a name with at least one letter or number, up to 120.", 120),
     "street": ("Enter the street address, up to 120 characters, like 120 Peachtree St NE.", 120),
     "city": ("Enter the city.", 60),
+    "hours": ("Enter hours like 7.5.", 8),   # never read as another number: "7,5" is not 75, nor "7:30" 730
 }
 
 
@@ -78,6 +80,8 @@ def _passes(rule: str, value: str) -> bool:
         return bool(_ZIP_RE.match(value))
     if rule == "state":
         return normalize_state(value) is not None
+    if rule == "hours":
+        return bool(_HOURS_RE.match(value))
     if rule == "email":
         return bool(_EMAIL_RE.match(value))
     if rule in ("licence", "contract_number"):

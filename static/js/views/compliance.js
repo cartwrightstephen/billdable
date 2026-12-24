@@ -8,30 +8,36 @@
 // client needs a certificate of insurance and the one on file has expired. It never blocks.
 import { unesc, escDeep, fmtDate } from "../format.js";
 import { askConfirm } from "../dom.js";
-import { field, formErrorLine, formValues, clearForm } from "../forms.js";
-import { readJson, sendFile } from "../net.js";
+import { field, formErrorLine, formValues, clearForm, tickBox, keptFileInput, chosenFile } from "../forms.js";
+import { readJson, sendFile, setNetBanner, ALREADY } from "../net.js";
 import { state, me, currentView, onSessionEnd } from "../state.js";
-import { post, render, toast, can, moreDetails, dayHeader } from "../app-core.js";
+import { post, render, toast, can, moreDetails, dayHeader, TRY_AGAIN } from "../app-core.js";
 
 let data = null;        // GET /api/compliance, escaped (escDeep)
 let loadedFor = null;   // the state it was asked for: a change answers with a new state, so it is asked again
 let asking = false;
+let failedAt = 0;       // when it last couldn't be loaded, 0 once it was: the page offers Try again
 
-onSessionEnd(() => { data = null; loadedFor = null; });
+onSessionEnd(() => { data = null; loadedFor = null; failedAt = 0; });
+const RETRY_MS = 2000;   // a redraw this soon after a failure doesn't ask again; coming back to the page does
 
 export async function loadCompliance(force = false) {
-  if (asking || !me || (!force && loadedFor === state)) return;
+  if (asking || !me || (!force && (loadedFor === state || Date.now() - failedAt < RETRY_MS))) return;
   asking = true;
+  let ok = false;
   const asked = state;
   try {
     const res = await fetch("/api/compliance", { headers: dayHeader() });
     if (res.ok) {
       data = escDeep(await readJson(res));
       loadedFor = asked;
+      ok = true;
+      failedAt = 0;
       if (currentView === "compliance" || currentView === "payapp-detail") render();
     }
-  } catch (_) { /* the page keeps its loading line; the banner covers outages */ }
+  } catch (_) { setNetBanner(true); }
   finally { asking = false; }
+  if (!ok) { failedAt = Date.now(); if (currentView === "compliance") render(); }
 }
 
 // A change's answer carries the page's data (server.py ctx.reply["compliance"]).
@@ -81,7 +87,7 @@ function docRow(d, edit) {
     <td>${d.effective_on ? fmtDate(d.effective_on) : "—"}</td>
     <td>${d.expires_on ? fmtDate(d.expires_on) : "—"}</td>
     <td>${pill(DOC_PILL, d.status, d.status === "expiring" ? days : "")}</td>
-    <td>${fileLink}${edit ? `<div class="compliance-upload"><input type="file" id="cdoc-file-${d.id}" aria-label="File for ${d.type_label}" accept=".pdf,.png,.jpg,.jpeg,.heic,.doc,.docx">
+    <td>${fileLink}${edit ? `<div class="compliance-upload" data-form-key="cfile-${d.id}">${keptFileInput({ name: "file", id: `cdoc-file-${d.id}`, attrs: `aria-label="File for ${d.type_label}" accept=".pdf,.png,.jpg,.jpeg,.heic,.doc,.docx"` })}
       <button class="btn small secondary" data-action="compliance-upload" data-id="${d.id}">${d.file_id ? "Replace file" : "Upload file"}</button>
       <button class="btn small secondary" data-action="compliance-delete-doc" data-id="${d.id}">Delete</button></div>` : ""}</td>
   </tr>`;
@@ -101,8 +107,8 @@ function addDocForm() {
       ${field({ form: f, name: "expires_on", id: "cdoc-expires", label: "Expires", type: "date" })}
       ${field({ form: f, name: "payer_id", id: "cdoc-payer", label: "For a client", options: payerOptions("Every client (the company's own)") })}
       ${field({ form: f, name: "job_id", id: "cdoc-job", label: "For a job", options: jobOptions("Every job") })}
-      <div class="field"><label class="terms-check"><input type="checkbox" id="cdoc-ai" data-field="additional_insured" value="1"> Names the client as additional insured (a COI)</label></div>
-      <div class="field"><label for="cdoc-file">File</label><input type="file" id="cdoc-file" accept=".pdf,.png,.jpg,.jpeg,.heic,.doc,.docx"><span class="sub field-help">A W-9 or certified payroll opens only for people who can see payroll and sensitive documents.</span></div>
+      <div class="field"><label class="terms-check">${tickBox({ form: f, name: "additional_insured", id: "cdoc-ai", label: "Names the client as additional insured (a COI)" })}</label></div>
+      <div class="field"><label for="cdoc-file">File</label>${keptFileInput({ name: "file", id: "cdoc-file", attrs: 'accept=".pdf,.png,.jpg,.jpeg,.heic,.doc,.docx"' })}<span class="sub field-help">A W-9 or certified payroll opens only for people who can see payroll and sensitive documents.</span></div>
     </div>
     <button class="btn" data-action="compliance-add-doc">Save document</button></div></details>`;
 }
@@ -137,7 +143,7 @@ function reqsCard(edit) {
         ${field({ form: f, name: "type", id: "creq-type", label: "Needs", options: types, required: true })}
         ${field({ form: f, name: "job_id", id: "creq-job", label: "Only for a job", options: jobOptions("Every job for this client") })}
         ${field({ form: f, name: "note", id: "creq-note", label: "Note", placeholder: "Limits, wording on the certificate…" })}
-        <div class="field"><label class="terms-check"><input type="checkbox" id="creq-ai" data-field="additional_insured" value="1"> Must name them as additional insured</label></div>
+        <div class="field"><label class="terms-check">${tickBox({ form: f, name: "additional_insured", id: "creq-ai", label: "Must name them as additional insured" })}</label></div>
       </div><button class="btn" data-action="compliance-add-req">Save</button></div></details>` : ""}
   </div>`;
 }
@@ -218,7 +224,7 @@ export const views = {
   compliance() {
     if (loadedFor !== state) loadCompliance();
     const head = `<div class="job-head"><div><h1>Compliance</h1></div></div>`;
-    if (!data) return `${head}<div class="card"><p class="sub">Loading…</p></div>`;
+    if (!data) return `${head}<div class="card">${failedAt ? TRY_AGAIN('data-action="compliance-retry"') : `<p class="sub">Loading…</p>`}</div>`;
     const edit = can("company");
     return `${head}${docsCard(edit)}${reqsCard(edit)}${edit ? settingsCard() : ""}${liensSection(can("manage_jobs"))}`;
   },
@@ -246,16 +252,17 @@ async function saveLiens(el, change) {
 }
 
 export const actions = {
+  "compliance-retry": () => { failedAt = 0; loadCompliance(true); render(); },
   "compliance-add-doc": async () => {
     const f = "cdoc-new";
     const body = formValues(f);
-    body.additional_insured = !!document.getElementById("cdoc-ai")?.checked;
-    const input = document.getElementById("cdoc-file");
+    body.additional_insured = !!body.additional_insured;
+    const file = chosenFile(f, "file");   // read before the save, which forgets the form
     const r = await post("/api/compliance/docs", body, { formKey: f, quiet: true });
     if (!r || !r.ok) return;
     took(r.data);
-    if (input && input.files && input.files[0]) {
-      const up = await sendFile(`/api/compliance/docs/${encodeURIComponent(r.data.doc_id)}/file`, input.files[0], input.files[0].name);
+    if (file) {
+      const up = await sendFile(`/api/compliance/docs/${encodeURIComponent(r.data.doc_id)}/file`, file, file.name);
       if (!up.ok) { toast(`Saved, but the file didn't upload: ${up.data.error || "try again"}`); await loadCompliance(true); return; }
       took(up.data);
     }
@@ -265,12 +272,14 @@ export const actions = {
     render();
   },
   "compliance-upload": async (el) => {
-    const input = document.getElementById(`cdoc-file-${el.dataset.id}`);
-    if (!input || !input.files || !input.files[0]) { toast("Choose the file first."); input?.focus(); return; }
-    const r = await sendFile(`/api/compliance/docs/${encodeURIComponent(unesc(el.dataset.id))}/file`, input.files[0], input.files[0].name);
+    const form = `cfile-${el.dataset.id}`;
+    const file = chosenFile(form, "file");
+    if (!file) { toast("Choose the file first."); document.getElementById(`cdoc-file-${el.dataset.id}`)?.focus(); return; }
+    const r = await sendFile(`/api/compliance/docs/${encodeURIComponent(unesc(el.dataset.id))}/file`, file, file.name);
     if (!r.ok) { toast(r.data.error || "The file didn't upload."); return; }
+    clearForm(form);
     took(r.data);
-    toast("Uploaded");
+    toast(r.data.repeated ? ALREADY : "Uploaded");
     render();
   },
   "compliance-delete-doc": async (el) => {
@@ -281,7 +290,7 @@ export const actions = {
   "compliance-add-req": async () => {
     const f = "creq-new";
     const body = formValues(f);
-    body.additional_insured = !!document.getElementById("creq-ai")?.checked;
+    body.additional_insured = !!body.additional_insured;
     const r = await post("/api/compliance/requirements", body, { formKey: f });
     if (r && r.ok) { took(r.data); moreDetails["creq-add"] = false; render(); }
   },

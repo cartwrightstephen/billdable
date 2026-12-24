@@ -1,6 +1,29 @@
 // The Inbox card and the paste box (R5-05, R5-06, R5-07): which jobs to offer an item, the line
 // that names them, and what a paste looks like. Pure functions over escDeep'd state, so node can
-// test them (tests/js/inbox.test.mjs).
+// test them (tests/js/inbox.test.mjs). And the job and kind picked for an item, shared by its card
+// and its row on the Dashboard.
+import { FILE_KINDS, fileKindPick } from "./jobs.js";
+import { onSessionEnd } from "./state.js";
+
+// Kept while the item waits: any save redraws the cards.
+export const inboxPicks = {};   // item id -> {job, kind}
+onSessionEnd(() => { for (const id of Object.keys(inboxPicks)) delete inboxPicks[id]; });
+// Filed or dismissed, by anyone: what was picked for it is over, also if it comes back with Undo.
+export function forgetFiledPicks(inbox) {
+  for (const id of Object.keys(inboxPicks)) if (!(inbox || []).some(i => i.id === id && i.status === "new")) delete inboxPicks[id];
+}
+
+// The kind an item's card and Dashboard row show, which is the one it is filed as: the one picked for
+// it, else what it was filed as before an Undo (its text may be closed for that, with nothing left to
+// guess by), else the guess.
+export function inboxKindPick(i) {
+  const words = `${i.subject || ""} ${i.text || ""}`;
+  const mine = (inboxPicks[i.id] || {}).kind;
+  if (mine) return mine;
+  const ticket = i.filed_kind === "ticket" && (i.filed_ticket_type || (i.hidden ? "time_sheet" : ""));
+  const filed = ticket ? `ticket:${ticket}` : i.filed_kind;
+  return FILE_KINDS.some(([k]) => k === filed) ? filed : fileKindPick(i.filed_kind || i.kind, words);
+}
 
 // Jobs for the card's select: the item's candidates first, in the server's order, then the rest.
 export function jobsInOrder(openJobs, candidates = []) {

@@ -206,18 +206,23 @@ def _app_url(site) -> str | None:
     return getter() if callable(getter) else None
 
 
-def retry_email(site, company_id: str, user: dict, email_id: str, rid: str = "") -> tuple:
-    """Queue a failed, unsent or stuck email again and deliver it. Returns (status, reply)."""
+def unsent(entry: dict) -> bool:
+    """Whether an email is there to send again: failed, never sent, or stuck on its way."""
     stale = (datetime.now(timezone.utc) - timedelta(minutes=STUCK_MINUTES)).isoformat(timespec="seconds")
+    status = str(entry.get("status") or "")
+    return status.startswith(("failed", "not sent")) or (status in {"sending", "queued"} and (entry.get("sending_at") or entry.get("at") or "") < stale)
+
+
+def retry_email(site, company_id: str, user: dict, email_id: str, rid: str = "", saving=lambda state: None) -> tuple:
+    """Queue a failed, unsent or stuck email again and deliver it. Returns (status, reply).
+    saving(state) is told just before the state is saved (the server keeps the save's one-time id)."""
     with site.lock(company_id):
         state = site.load(company_id)
         entry = next((e for e in state.get("email_log", []) if e["id"] == email_id), None)
         if not entry:
             return 404, {"error": "Not found"}
-        status = entry.get("status", "")
-        stuck = status in {"sending", "queued"} and (entry.get("sending_at") or entry.get("at") or "") < stale
-        if not (status.startswith("failed") or status.startswith("not sent") or stuck):
-            return 409, {"error": f"This email is {status}; only a failed or unsent email can be sent again."}
+        if not unsent(entry):
+            return 409, {"error": f"This email is {entry.get('status', '')}; only a failed or unsent email can be sent again."}
         job = next((j for j in state.get("jobs", []) if j["id"] == entry.get("job_id")), None)
         moot = domain.email_moot(job, entry) if job else ""
         if moot:
@@ -227,6 +232,7 @@ def retry_email(site, company_id: str, user: dict, email_id: str, rid: str = "")
             return 409, {"error": f"{unapproved} Unapproved pay apps aren't sent."}
         entry["status"] = "queued"
         entry["retried"] = entry.get("retried", 0) + 1
+        saving(state)
         site.save(company_id, state)
         payload = _snapshot(state, user)
     # Delivery happens after the lock is released.
@@ -239,10 +245,12 @@ SEND_FIELDS = {"id", "at", "status", "audit_seq", "sending_at", "delivered_at", 
                "day"}   # day: the sender's own day of the first send (a Georgia waiver's clock), not this one's
 
 
-def resend_to(site, company_id: str, user: dict, email_id: str, address: str, actor: str, rid: str = "") -> tuple:
+def resend_to(site, company_id: str, user: dict, email_id: str, address: str, actor: str, rid: str = "",
+              saving=lambda state, **reply: None) -> tuple:
     """Send an email again to one of its addresses only (Siteline comparison, item 5): a new
     Outbox row, the same subject, text and attachments (the pay app PDF made fresh, as on any
-    send), to that address alone. Returns (status, reply)."""
+    send), to that address alone. Returns (status, reply). saving is told the new row's id too, so the
+    same request sent again can send that row if it failed."""
     address = str(address or "").strip()
     with site.lock(company_id):
         state = site.load(company_id)
@@ -270,6 +278,7 @@ def resend_to(site, company_id: str, user: dict, email_id: str, address: str, ac
         state["email_log"].append(again)
         entry.setdefault("resent_to", []).append({"email": match, "at": again["at"], "by": actor, "id": again["id"]})
         domain.audit(state, entry.get("job_id", ""), "email_resent", f"{actor} sent \"{entry.get('subject', '')}\" again to {match}.", actor)
+        saving(state, resent_id=again["id"])
         site.save(company_id, state)
         payload = _snapshot(state, user)
     return 200, deliver_queued(site, company_id, user, {again["id"]}, rid) or payload

@@ -224,6 +224,7 @@ export function sovCardHtml(j, open = true) {
     ${sovPeriodHtml(j, true)}`);
 }
 
+// Pasting reads the rows, so a tap on Read pasted rows while it does adds nothing more (sovRead).
 async function sovReadPaste() {
   const box = document.getElementById("sov-paste");
   if (!box || !sovDraft) return;
@@ -256,9 +257,14 @@ async function sovRead(source, { sheet = "", columns = "" } = {}) {
     toast(r.data.error || "Couldn't read the rows.");   // the choice of columns stays, to be put right
     return;
   }
+  // Pasted while this was being read: it stays in the box to be read next.
+  const now = document.getElementById("sov-paste")?.value || "";
+  const more = source.text && now.startsWith(source.text) ? now.slice(source.text.length) : now;
   takeRead(draft, r.data, source);
   if (!draft.lines.length) draft.lines = [blankSovLine()];
   render();
+  const next = document.getElementById("sov-paste");
+  if (more.trim() && next) next.value = more;
   focusAfterDraw(() => document.getElementById("sov-read-said"));
 }
 

@@ -2,15 +2,15 @@
 // text, and the forwarding addresses for email, texts and the calendar. The Inbox page shows
 // what is waiting and everything received (C1); the file and paste boxes are on Import (data.js).
 import { esc, unesc, escDeep, money, fmtDate } from "../format.js";
-import { RECORD_KINDS, FILE_KINDS, fileKindPick, SOURCE_LABELS, defaultJobId, jobFilterOptions, jobFilterShown, finalPayAppConfirm } from "../jobs.js";
-import { readJson, setNetBanner, inBatches } from "../net.js";
+import { RECORD_KINDS, FILE_KINDS, SOURCE_LABELS, defaultJobId, jobFilterOptions, jobFilterShown, finalPayAppConfirm } from "../jobs.js";
+import { readJson, setNetBanner, inBatches, postJson, sendFile, UNSURE } from "../net.js";
 import { askConfirm } from "../dom.js";
 import { webcalUrl } from "../calendar.js";
-import { jobsInOrder, choiceJobs, choiceLine, pasteGuess } from "../inbox.js";
+import { jobsInOrder, choiceJobs, choiceLine, pasteGuess, inboxPicks, inboxKindPick } from "../inbox.js";
 import { termText } from "../terms.js";
 import { draftValue, clearForm } from "../forms.js";
 import { state, me, currentView, currentJobId, clearSession, onSessionEnd, formOpen } from "../state.js";
-import { load, toast, renderLanding, render, clearJobDetails, post, setState, DEMO_COMPANY_ID, emptyState, nav, listPage, can, may, fileLink, HIDDEN_TEXT_WORDS } from "../app-core.js";
+import { load, toast, renderLanding, render, clearJobDetails, post, setState, DEMO_COMPANY_ID, emptyState, nav, listPage, listWaiting, can, may, fileLink, HIDDEN_TEXT_WORDS } from "../app-core.js";
 import { moreButton } from "../dom.js";
 import { printSheet } from "./communications.js";
 import { stageRecordFiles, rememberDailyJob } from "./daily.js";
@@ -46,7 +46,7 @@ const UPLOADS_AT_ONCE = 3;
 async function uploadFiles(fileList, jobId = "", fileNow = false, kind = "", extra = {}) {
   const files = [...(fileList || [])];
   if (!files.length) return;
-  let ok = 0, signedOut = false, said = "";
+  let ok = 0, signedOut = false, unsure = false, said = "";
   const failed = [];
   const one = async (f) => {
     if (signedOut) return;
@@ -54,27 +54,18 @@ async function uploadFiles(fileList, jobId = "", fileNow = false, kind = "", ext
     const name = f.name && f.name !== "image.png" ? f.name : `Screenshot ${new Date().toISOString().slice(0, 16).replace("T", " ").replace(":", ".")}.png`;
     const also = fileNow ? `${extra.sovLine ? `&sov_line=${encodeURIComponent(extra.sovLine)}` : ""}${extra.history ? `&history=${encodeURIComponent(extra.history)}` : ""}${extra.attach ? `&attach=${encodeURIComponent(extra.attach)}` : ""}${extra.co ? `&co=${encodeURIComponent(extra.co)}` : ""}${extra.waiverKind ? `&waiver_kind=${encodeURIComponent(extra.waiverKind)}` : ""}${extra.waiverFor ? `&waiver_for=${encodeURIComponent(extra.waiverFor)}` : ""}` : "";
     const query = jobId ? `?job=${encodeURIComponent(jobId)}${fileNow ? "&file=1" : ""}${fileNow && kind ? `&kind=${encodeURIComponent(kind)}` : ""}${also}` : "";
-    try {
-      const res = await fetch(`/api/import/file${query}`, {
-        method: "POST",
-        headers: { "Content-Type": f.type || "application/octet-stream", "X-Filename": encodeURIComponent(name) },
-        body: f,
-      });
-      const data = await readJson(res);
-      if (res.status === 401) { signedOut = true; return; }
-      if (res.ok) { ok++; setNetBanner(false); if (data.message) said = data.message; }
-      else failed.push(data.error || `${name}: upload failed`);
-    } catch (_) {
-      setNetBanner(true);
-      failed.push(`${name}: can't reach Duracash`);
-    }
+    const r = await sendFile(`/api/import/file${query}`, f, name);
+    if (r.status === 401) { signedOut = true; return; }
+    if (r.ok) { ok++; if (r.data.message) said = r.data.message; }
+    else if (r.unsure) { unsure = true; failed.push(`${name}: couldn't confirm that it was added. Check your connection, then add it again. It won't be added twice.`); }
+    else failed.push(r.data.error || `${name}: upload failed`);
   };
   // Two or three at a time, saying how far it has got (R6-04).
   if (files.length > 1) toast(`Uploading 1 of ${files.length}…`);
   await inBatches(files, UPLOADS_AT_ONCE, one, (done, total) => { if (done < total) toast(`Uploading ${done + 1} of ${total}…`); });
   if (signedOut) { clearSession(); renderLanding(); return; }
   // The answers can arrive out of order, so the page reads the company once at the end.
-  if (ok) { clearJobDetails(); await load(); }
+  if (ok || unsure) { clearJobDetails(); await load(); }
   // A signed copy from someone who can't approve change orders is kept with it; the answer says so.
   const where = !fileNow ? "in the Inbox" : extra.attach ? "added to the job records and attached" : extra.co && !said ? "added to the job records; the change order is signed" : "added to the job records";
   toast([ok ? `${ok} file${ok === 1 ? "" : "s"} ${where}.` : "", said, failed.join("; ")].filter(Boolean).join(" "), ok && !fileNow ? toInbox() : null);
@@ -87,14 +78,15 @@ function toInbox() {
 }
 
 async function postImport(path, body) {
-  let res;
-  try {
-    res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  } catch (_) { setNetBanner(true); toast("Not saved: can't reach Duracash."); return false; }
-  const data = await readJson(res);
-  if (!res.ok) { toast(data.error || "Import failed."); return false; }
+  const { ok, status, data } = await postJson(path, body, { form: "paste" });
+  if (!ok) {
+    toast(status === 0 ? UNSURE : data.error || "Import failed.");
+    if (status === 0 || data.first_saved) await load();
+    return false;
+  }
+  setNetBanner(false);
   setState(data);
-  toast(body.job_id ? "Added to the job records." : "Added to the Inbox.", toInbox());
+  toast(data.repeated ? "This was already added. It wasn't added twice." : body.job_id ? "Added to the job records." : "Added to the Inbox.", toInbox());
   render();
   return true;
 }
@@ -155,10 +147,16 @@ export function newAddressButton(kind) {
   return can("company") ? `<button class="btn small secondary" data-action="rotate-token" data-kind="${kind}">Make a new address</button>` : "";
 }
 
-// Import's "Which job?": what the box on screen shows (a redraw keeps a pick), else Not sure.
+// Import's "Which job?" as last picked, while that job is open; else Not sure.
+let uploadJob = "";
 function uploadJobPick() {
-  const onScreen = document.getElementById("upload-job");
-  return onScreen ? onScreen.value : "";
+  return state.jobs.some(j => j.id === uploadJob && !j.closed) ? uploadJob : "";
+}
+
+// The kind an item is filed as: its select's, on its card or its Dashboard row, else the one its card names.
+function cardKind(id) {
+  const item = ((state && state.inbox) || []).find(i => i.id === id);
+  return document.querySelector(`#inb-kind-${id}`)?.value || (item ? inboxKindPick(item) : (inboxPicks[id] || {}).kind || "");
 }
 
 function uploadJobOptions() {
@@ -246,7 +244,7 @@ document.addEventListener("change", (e) => {
 });
 
 // Signed out: the private email, text and calendar addresses, and a job picked in a filter, are that company's.
-onSessionEnd(() => { importSettings = null; inboxOpen.clear(); receivedFilter = { ...NO_FILTER }; });
+onSessionEnd(() => { importSettings = null; inboxOpen.clear(); uploadJob = ""; receivedFilter = { ...NO_FILTER }; });
 
 // A row's status in words: Waiting, Filed to <job> as <kind>, Filed automatically to <job>, or Dismissed.
 export function receivedStatus(r) {
@@ -296,7 +294,7 @@ function receivedHtml() {
           <td>${receivedStatus(r)}${r.why ? `<div class="sub">${r.why}</div>` : ""}
             <div class="row-actions">${r.status === "new" ? "" : `<button class="btn small secondary" data-action="inbox-undo" data-item="${r.id}">Undo</button>`}<button class="linkish" data-action="print-received" data-item="${r.id}">Print</button></div></td></tr>`).join("")}
       </table></div>${moreButton("inbox", page)}`
-      : !page ? `<p class="sub">Loading…</p>` : emptyState(filtered ? "Nothing matches these filters" : "Nothing received yet", "", filtered ? "" : `<button class="btn" data-action="nav" data-view="import">Import</button>`)}
+      : !page ? listWaiting("inbox") : emptyState(filtered ? "Nothing matches these filters" : "Nothing received yet", "", filtered ? "" : `<button class="btn" data-action="nav" data-view="import">Import</button>`)}
     </div>`;
 }
 
@@ -310,12 +308,13 @@ function inboxItemCard(i) {
   const files = (i.file_ids || []).map(fid => (state.files || []).find(x => x.id === fid)).filter(Boolean);
   const title = i.subject || (files[0] && files[0].name) || (i.text || "").split("\n")[0].slice(0, 80) || "Untitled";
   const preview = (i.text || "").slice(0, 600);
-  const picked = fileKindPick(i.kind, `${i.subject || ""} ${i.text || ""}`);
+  const mine = inboxPicks[i.id] || {};
+  const picked = inboxKindPick(i);
   const kinds = FILE_KINDS.map(([k, v]) => `<option value="${k}" ${picked === k ? "selected" : ""}>${termText(v)}</option>`).join("");
   const suggested = i.suggested_job_id && openJobs.find(j => j.id === i.suggested_job_id);
   const choices = suggested ? [] : choiceJobs(i, openJobs);
   // Nothing suggested and only one open job: that one (R2-07).
-  const pick = i.suggested_job_id || defaultJobId(openJobs);
+  const pick = mine.job ?? (i.suggested_job_id || defaultJobId(openJobs));
   const jobs = `<option value="">Pick a job…</option>` + jobsInOrder(openJobs, i.candidates || []).map(j => `<option value="${j.id}" ${pick === j.id ? "selected" : ""}>${j.name} (${j.code})</option>`).join("");
   const selects = !suggested || inboxOpen.has(i.id);
   const kindName = termText((FILE_KINDS.find(([k]) => k === picked) || [])[1] || i.kind);
@@ -480,7 +479,7 @@ export const actions = {
       input.dataset.kind = el.dataset.kind || "";   // e.g. "waiver" from the waiver page
       input.dataset.attach = el.dataset.attach || "";   // a supporting document to attach it to
       input.dataset.co = el.dataset.co || "";   // a change order it is the signed copy of
-      input.dataset.waiverKind = el.dataset.waiverKind || "";   // the type of a signed lien waiver (M14)
+      input.dataset.waiverKind = (el.dataset.waiverPick && document.getElementById(`waiver-kind-${el.dataset.waiverPick}`)?.value) || el.dataset.waiverKind || "";   // the type of a signed lien waiver (M14): the one picked beside it, else the suggested one
       input.dataset.waiverFor = el.dataset.waiverFor || "";   // the paid pay app or release it is for (B1)
       input.dataset.sovLine = el.dataset.sovLine || "";   // the schedule line whose stored materials it backs up (Nov 27)
       input.dataset.history = el.dataset.history || "";   // the earlier pay app it is the old copy of (Nov 27)
@@ -506,7 +505,7 @@ export const actions = {
   "inbox-file": async (el) => {
     const itemId = el.dataset.item;
     const jobId = document.querySelector(`#inb-job-${itemId}`)?.value || "";
-    const kind = document.querySelector(`#inb-kind-${itemId}`)?.value || "";
+    const kind = cardKind(itemId);
     if (!jobId) { toast("Pick a job for this item."); return; }
     await post(`/api/inbox/${itemId}/file`, { job_id: jobId, kind });
   },
@@ -516,8 +515,8 @@ export const actions = {
     // would show the suggested job and kind again.
     const picks = (state.inbox || []).filter(i => i.status === "new" && i.suggested_job_id && (!i.by_text || can("company"))).map(i => {
       const select = document.querySelector(`#inb-job-${i.id}`);
-      const jobId = select ? select.value : i.suggested_job_id;   // a row set back to "Pick a job" is skipped
-      return { id: i.id, jobId, kind: document.querySelector(`#inb-kind-${i.id}`)?.value || i.kind };
+      const jobId = select ? select.value : (inboxPicks[i.id] || {}).job ?? i.suggested_job_id;   // a row set back to "Pick a job" is skipped
+      return { id: i.id, jobId, kind: cardKind(i.id) };
     }).filter(p => p.jobId);
     let filed = 0;
     for (const p of picks) {
@@ -546,8 +545,8 @@ export const actions = {
       : { text: `Record ${unesc(j ? j.name : "the job")} as finished? ${termText("This bills the rest of the contract on a final pay app.")}`, button: termText("Final pay app") };
     const answer = await askConfirm(words.text, words.button, false, "Just file the message");
     if (!answer) return;
-    if (answer === "alt") { if (it) await post(`/api/inbox/${it.id}/file`, { job_id: it.says_done_job_id, kind: it.kind }); return; }
-    const r = await post(`/api/inbox/${el.dataset.item}/mark-done`);
+    if (answer === "alt") { if (it) await post(`/api/inbox/${it.id}/file`, { job_id: it.says_done_job_id, kind: cardKind(it.id) }); return; }
+    const r = await post(`/api/inbox/${el.dataset.item}/mark-done`, { kind: cardKind(el.dataset.item) });
     const item = r && r.ok && (state.inbox || []).find(x => x.id === el.dataset.item);
     if (!item) return;
     nav("job", item.filed_job_id);
@@ -572,13 +571,15 @@ export const actions = {
     importSettings = null;
     render();
   },
-  // The kind select counts: the card's when it is open, else Today's row's (it starts at the guessed kind).
-  "inbox-file-suggested": (el) => post(`/api/inbox/${el.dataset.item}/file`, { job_id: el.dataset.job, kind: document.querySelector(`#inb-kind-${el.dataset.item}`)?.value || "" }),
+  "inbox-file-suggested": (el) => post(`/api/inbox/${el.dataset.item}/file`, { job_id: el.dataset.job, kind: cardKind(el.dataset.item) }),
 };
 
 // Which job? says where the paste box's text goes, in place: a redraw would lose nothing, but needn't happen.
 document.addEventListener("change", (e) => {
+  const card = e.target && /^inb-(job|kind)-(.+)$/.exec(e.target.id || "");
+  if (card) (inboxPicks[card[2]] ||= {})[card[1]] = e.target.value;
   if (e.target && e.target.id === "upload-job") {
+    uploadJob = e.target.value;
     const add = document.getElementById("paste-add");
     if (add) add.textContent = e.target.value ? "Add to job" : "Add to Inbox";
   }

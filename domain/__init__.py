@@ -597,9 +597,11 @@ def _next_number(job: dict[str, Any], replaces: dict[str, Any] | None = None) ->
     revisions on, and to no other (Dec 23 hunt: replaced by nothing, since nothing was left to bill,
     its number went to an unrelated draft)."""
     mine = replaces["number"] if replaces and replaces.get("revisions") and replaces.get("replaced") else None
+    # Its own number is its own however the client first saw it (Dec 24 review: one sent as a draft for
+    # review first came back from Revise as PA-02).
     taken = {inv["number"] for inv in job["invoices"]
-             if inv["status"] != "void" or ((inv.get("pencil_sent_at") or inv.get("sent_at") or (inv.get("revisions") and not (inv.get("replaced") and inv["number"] == mine)))
-                                                 and not inv.get("imported"))}
+             if inv["status"] != "void" or ((inv.get("pencil_sent_at") or inv.get("sent_at") or inv.get("revisions"))
+                                                 and not (inv.get("replaced") and inv["number"] == mine) and not inv.get("imported"))}
     n = len([inv for inv in job["invoices"] if inv["status"] != "void"]) + 1
     # Earlier pay apps entered from before Duracash: the next one follows the last of them.
     for inv in imported_invoices(job):
@@ -658,6 +660,11 @@ def mark_done(state: dict[str, Any], job_id: str, actor: str = "owner", notes: s
         # The final pay app bills everything left: amounts changed on the draft start over.
         if replaced.pop("sov_overrides", None):
             audit(state, job_id, "payapp_amount_changed", f"The amounts changed by hand on {replaced['number']} went back to the suggested ones: the final pay app bills all the work left.", "duracash")
+    else:
+        # One set aside with nothing to bill gives the final pay app its number and paperwork, not its amounts.
+        waiting = next((inv for inv in job["invoices"] if inv["id"] == job.get("sov_replaced_draft")), None)
+        if waiting and waiting.pop("sov_overrides", None):
+            audit(state, job_id, "payapp_amount_changed", f"The amounts changed by hand on {waiting['number']} are not used: the final pay app bills all the work left.", "duracash")
     job["work_status"] = "complete"
     if not job.get("completed_at"):
         job["completed_at"] = utcnow()
@@ -1000,6 +1007,14 @@ def _redraft(state: dict[str, Any], job: dict[str, Any], open_draft: dict[str, A
     open_draft["replaced"] = True
     audit(state, job["id"], "draft_replaced", f"{open_draft['number']} ({money(open_draft['amount_cents'])}) replaced {why}.", "duracash")
     return draft_invoice(state, job["id"], actor="duracash", replaces=open_draft, period_end=period_end or open_draft.get("period_to") or "", notes=notes)
+
+
+def _redraft_bills(state: dict[str, Any], job: dict[str, Any], draft: dict[str, Any]) -> bool:
+    """Whether drafting `draft` again would leave a pay app, tried on a copy of the company."""
+    trial = deepcopy(state)
+    there = _job(trial, job["id"])
+    _redraft(trial, there, next(inv for inv in there["invoices"] if inv["id"] == draft["id"]), "")
+    return any(inv["status"] in DRAFT_STATUSES for inv in there["invoices"])
 
 
 def _typed_amounts_undone(job: dict[str, Any], draft: dict[str, Any]) -> bool:
@@ -2368,6 +2383,13 @@ def waiver_on_file(state: dict[str, Any], job: dict[str, Any], kind: str, invoic
     return found
 
 
+def waivers_on_file(state: dict[str, Any], job: dict[str, Any], invoice_id: str = "", release_id: str = "", legacy: bool = False) -> dict[str, Any]:
+    """For Closeout, the signed waiver on file that would go for each type that has one (waiver_on_file):
+    {kind: {record_id, label, which}}; which: it isn't said which payment it is for."""
+    found = {kind: waiver_on_file(state, job, kind, invoice_id, release_id, legacy=legacy) for kind in WAIVER_KINDS}
+    return {kind: {"record_id": f["record"]["id"], "label": f["record"]["label"], "which": f["ambiguous"]} for kind, f in found.items() if f}
+
+
 def _waiver_on_file(state: dict[str, Any], job: dict[str, Any], kind: str, tied: Any) -> dict[str, Any] | None:
     sent = _sent_file_ids(state, job)
     # A form a waiver was already settled with (sent, or marked not needed) isn't the next one.
@@ -2705,7 +2727,8 @@ def waiver_stages(state: dict[str, Any], job: dict[str, Any], invoice: dict[str,
         kind = suggested_waiver_kind(job, invoice)
         found = waiver_on_file(state, job, kind, invoice["id"])
         # The exact record that would go out (B1), or which pay app it is for when that is unclear.
-        uncond = {"kind": kind, "status": "Needed"}
+        by_kind = waivers_on_file(state, job, invoice["id"])
+        uncond = {"kind": kind, "status": "Needed", **({"by_kind": by_kind} if by_kind else {})}
         if found:
             uncond.update(status="Which pay app?" if found["ambiguous"] else "Attached", record_label=found["record"]["label"],
                           record_id=found["record"]["id"])
@@ -2866,8 +2889,9 @@ CLIENT_PAGE_IN_TEXT = re.compile(r"/p/[a-z0-9-]+\.[A-Za-z0-9_-]{20,64}")
 def without_link_secrets(state: dict[str, Any]) -> dict[str, Any]:
     """The whole company, as the export writes it: the emails' copies of the links are cut too.
     (The Outbox in the app keeps each email as it went out.) A photo of a page waiting for its job
-    record is its sender's alone, so it isn't the company's to export yet (day_pages.py)."""
-    out = deepcopy({k: v for k, v in state.items() if k != "day_pages"})
+    record is its sender's alone, so it isn't the company's to export yet (day_pages.py). Nor are the
+    one-time ids of recent saves (once.py)."""
+    out = deepcopy({k: v for k, v in state.items() if k not in {"day_pages", "recent_requests"}})
     for job in out.get("jobs", []):
         hide_link_secrets(job)
     for email in out.get("email_log", []):
@@ -3065,7 +3089,7 @@ def _paperwork_view(state: dict[str, Any], job: dict[str, Any], out: dict[str, A
         found = waiver_on_file(state, job, suggested_waiver_kind(job), legacy=True)
         out["legacy_waiver"] = {"on_file": bool(found and not found["ambiguous"]), "which": bool(found and found["ambiguous"]),
                                 "record_label": found["record"]["label"] if found else "",
-                                "record_id": found["record"]["id"] if found else ""}
+                                "record_id": found["record"]["id"] if found else "", "by_kind": waivers_on_file(state, job, legacy=True)}
     for release in out.get("retainage_waivers", []):
         if release.get("waiver_due") and not release.get("waiver_sent"):
             release["kind"] = release_due_kind(job, release)
@@ -3074,6 +3098,7 @@ def _paperwork_view(state: dict[str, Any], job: dict[str, Any], out: dict[str, A
             release["waiver_record_label"] = found["record"]["label"] if found else ""
             release["waiver_record_id"] = found["record"]["id"] if found else ""
             release["waiver_which"] = bool(found and found["ambiguous"])
+            release["by_kind"] = waivers_on_file(state, job, release_id=release["id"])
     out.setdefault("retainage_waivers", [])
     out.setdefault("retainage_payments", [])
     out["waiver_state"] = job_state(job)
@@ -3254,7 +3279,8 @@ def light_snapshot(state: dict[str, Any], now: datetime | None = None, perms: li
     since = ((now or datetime.now(timezone.utc)) - timedelta(days=RECENT_CLOSED_DAYS)).isoformat()
     # day_pages: a photo waiting for its job record is only its sender's (day_pages.py).
     # gc_forms: the client card asks for its own (gcforms.py); so does Import for what came from field apps (field_import.py).
-    heavy = {"jobs", "audit", "email_log", "inbox", "gc_forms", "field_imports", "field_import_maps", "day_pages"}
+    heavy = {"jobs", "audit", "email_log", "inbox", "gc_forms", "field_imports", "field_import_maps", "day_pages",
+             "recent_requests"}   # each person's own, never sent (once.py)
     out = {k: deepcopy(v) for k, v in state.items() if k not in heavy}
     # The open draft each job record is billed on, named before the record is deleted or its quantity lowered.
     from domain.daily import _added_rows
@@ -4670,14 +4696,21 @@ def approve_change_order(state: dict[str, Any], job_id: str, co_id: str, actor: 
         if follows and _typed_amounts_undone(job, draft):
             follows = False
             audit(state, job_id, "draft_kept", f"CO {co['number']}'s credit is more than the amounts typed on {draft['number']} bill, so {draft['number']} stays as it is and the credit comes off the next pay app.", "duracash")
+        elif follows and draft.get("revisions") and not _redraft_bills(state, job, draft):
+            # The client holds the version sent, and has signed the credit too: neither can go quietly (Dec 24 review).
+            follows = False
+            audit(state, job_id, "draft_kept", f"CO {co['number']}'s credit would leave nothing to bill on {draft['number']}, which went to the client and is back as a draft to revise, "
+                                               f"so {draft['number']} stays as it is and the credit comes off the next pay app.", "duracash")
         if not follows:
             sheet_takes_line(job, draft, line_id)
         else:
             _redraft(state, job, draft, f"to follow CO {co['number']}")
             if not done and not any(inv["status"] in DRAFT_STATUSES for inv in job["invoices"]):
                 job["sov_replaced_draft"] = draft["id"]
+                # Amounts typed for this period would be billed again on a later one (Dec 24 review).
+                typed = " The amounts changed by hand on it are not kept." if draft.pop("sov_overrides", None) else ""
                 audit(state, job_id, "draft_replaced", f"CO {co['number']}'s credit leaves nothing to bill on {draft['number']}, so it comes back when there is more "
-                                                       "to bill, with its number and supporting documents.", "duracash")
+                                                       f"to bill, with its number and supporting documents.{typed}", "duracash")
     _refresh_draft_gate(job, state)
     return job
 

@@ -113,7 +113,7 @@ def compute(state: dict[str, Any], today: date | None = None) -> dict[str, Any]:
         c["owed_cents"] += owed
         c["retainage_cents"] += m["retainage_open_cents"]
         retainage += m["retainage_open_cents"]
-        done = _day(job.get("completed_at"))
+        done = _day(job.get("completed_on") or job.get("completed_at"))
         if done and done > year_ago:
             completed_12 += 1
         if not job.get("closed"):
