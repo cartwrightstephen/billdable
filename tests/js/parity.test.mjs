@@ -53,15 +53,18 @@ test("the Calendar's follow-up is the date Today raises it", () => {
   assert.equal(followUpEvent(job({ invoices: [{ ...sent, status: "paid" }] })), null);
 });
 
-test("Billed this month leaves out pay apps pulled back, and goes by the UTC month like the helper", () => {
+test("Billed this month leaves out pay apps pulled back, and goes by the sender's day and this person's month, like the helper", () => {
   const jobs = [job({ invoices: [
     { status: "void", sent_at: "2026-10-05T14:00:00+00:00", amount_cents: 1000000 },
-    { status: "sent", sent_at: "2026-10-07T14:00:00+00:00", amount_cents: 950000 },
+    { status: "sent", sent_at: "2026-10-07T14:00:00+00:00", sent_on: "2026-10-07", amount_cents: 950000 },
     { status: "draft", amount_cents: 1 },
-    { status: "paid", sent_at: "2026-09-30T23:30:00+00:00", amount_cents: 5 },
+    // 8:30 pm on Sept 30 in New York: October in UTC.
+    { status: "paid", sent_at: "2026-10-01T00:30:00+00:00", sent_on: "2026-09-30", amount_cents: 5 },
+    // From before the sender's day was kept: the day of its UTC time, as financials.compute counts it.
+    { status: "paid", sent_at: "2026-10-01T00:30:00+00:00", amount_cents: 70 },
   ] })];
-  assert.equal(billedThisMonth(jobs, new Date("2026-10-20T12:00:00Z")), 950000);
-  assert.equal(billedThisMonth(jobs, new Date("2026-09-30T23:45:00Z")), 5);
+  assert.equal(billedThisMonth(jobs, new Date("2026-10-20T12:00:00Z")), 950070);
+  assert.equal(billedThisMonth(jobs, new Date("2026-10-01T00:45:00Z")), 5, "still September in New York");
 });
 
 test("an older job's closeout items come from the server, so Ask for retainage waits for them", () => {

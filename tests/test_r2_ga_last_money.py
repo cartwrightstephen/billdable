@@ -212,7 +212,7 @@ def pay_app_with_waiver(ga=True, waiver=True):
         rec = signed_waiver(state, job["id"], "conditional_progress", "Conditional waiver")
         domain.change_payapp_attachments(state, job["id"], inv["id"], "add_record", rec["id"])
         domain.answer_waiver_question(state, job["id"], rec["id"], "conditional", "Owner")
-    approve_help.approve_and_send(state, job["id"], "Owner")
+    approve_help.approve_and_send(state, job["id"], "Owner", today=datetime.now(timezone.utc).date().isoformat())   # as the page says it
     return state, job, inv
 
 
