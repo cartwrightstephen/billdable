@@ -31,7 +31,7 @@ test("a read says what was read and whether it agrees; reading the same file aga
   assert.match(html, /Read 2 lines, \$1,500\.00/);
   assert.match(html, /agrees with the sheet/);
   assert.match(html, /g703 &lt;b&gt;\.xlsx/);
-  assert.match(html, /\$500\.00 already billed/);
+  assert.match(html, /g703 &lt;b&gt;\.xlsx: \$500\.00 already billed/);
   takeRead(d, read({ lines: [line("Paint", "9.00")], billed: null }), file);
   assert.deepEqual(d.lines.map(l => l.description), ["Paint"]);
   takeRead(d, read(), { text: "x" });
@@ -101,10 +101,152 @@ test("two reads tapped together add their lines once, and an answer after Cancel
   await sovView.sovReadFile({ name: "big.xlsx", size: 6 * 1024 * 1024 });
   assert.equal(dom.requests.length, 1, "a file over 5 MB isn't sent");
   gate = new Promise((r) => { release = r; });
-  const late = sovView.sovReadFile(file);
+  const late = sovView.sovReadFile({ ...file, name: "later.xlsx" });
   sovView.actions["sov-cancel"](stubEl({ dataset: { id: "j1" } }));
   release();
   await late;
   assert.doesNotMatch(sovView.sovCardHtml(j), /Read 2 lines/);
   globalThis.fetch = plain;
+});
+
+// ---------- the review of Dec 24 ----------
+
+const plainRead = (over = {}) => read({ lines: [{ ...line("Demo", "1000.00"), billed: undefined }, { ...line("Tile", "500.00"), billed: undefined }], billed: null, ...over });
+
+test("overhead and profit a read filled in goes when the same file is read another way; one typed stays", () => {
+  const d = draft();
+  const src = { file: {}, name: "a.xlsx" };
+  takeRead(d, plainRead({ op_pct: "10" }), src);
+  assert.equal(d.op_pct, "10");
+  takeRead(d, plainRead({ op_pct: "" }), src);
+  assert.equal(d.op_pct, "");
+  takeRead(d, plainRead({ op_pct: "10" }), src);
+  takeRead(d, plainRead({ op_pct: "15" }), src);
+  assert.equal(d.op_pct, "15");
+  takeRead(d, { error: "The sheet is empty.", sheets: ["A", "B"] }, src);
+  assert.equal(d.op_pct, "");
+  takeRead(d, plainRead({ op_pct: "10" }), src);
+  d.op_pct = "12";
+  takeRead(d, plainRead({ op_pct: "" }), src);
+  assert.equal(d.op_pct, "12");
+});
+
+test("the billed work of a sheet is still offered after something else is read", () => {
+  for (const [other, source] of [[{ error: "That is a PDF." }, { file: {}, name: "x.pdf" }], [{ lines: [], ask: "Which?", columns: [] }, { text: "x" }], [plainRead({ lines: [{ ...line("Paint", "150.00"), billed: undefined }] }), { file: {}, name: "extra.csv" }]]) {
+    const d = draft();
+    takeRead(d, read(), { file: {}, name: "g.xlsx" });
+    takeRead(d, other, source);
+    assert.match(sheetHtml(d), /g\.xlsx: \$500\.00 already billed/);
+    const saved = job();
+    if (d.lines.length === 3) saved.sov_view.lines.push({ id: "l3", description: "Paint", scheduled_cents: 15000 });
+    const offer = offerFrom(d, d.lines, saved);
+    assert.equal(offer.problem, undefined);
+    assert.deepEqual([offer.name, offer.to_date_cents, offer.lines[0].to_date_cents], ["g.xlsx", 50000, 50000]);
+  }
+  const d = draft();
+  takeRead(d, read(), { file: {}, name: "g.xlsx" });
+  takeRead(d, read(), { file: {}, name: "h.xlsx" });
+  assert.match(offerFrom(d, d.lines, job()).problem, /Two sheets/);
+  d.lines = d.lines.filter(l => l.from !== 1);   // the first sheet's lines taken off: one is left
+  assert.equal(offerFrom(d, d.lines, job()).name, "h.xlsx");
+});
+
+// The editor on a job, with every answer to a read given by next().
+function editor(j = job({ sov_view: { ...job().sov_view, auto: false, lines: [], totals: {} } })) {
+  page.setMe({ name: "Pat", company_id: "co-p", role: "owner" });
+  const st = (x) => ({ company: { name: "Pine" }, jobs: [x], payers: [], inbox: [], email_log: [], email_log_total: 0 });
+  core.setState(st(j));
+  sovView.actions["sov-start"](stubEl(), "j1");
+  const e = { j, st, next: async () => ({ status: 200, body: read() }), save: null, tap: "Cancel", asked: [] };
+  dom.byId.toast = e.toast = stubEl();
+  dom.requests.length = 0;
+  dom.answers = [async (p) => (p.startsWith("/api/sov/file") ? e.next(p) : p.endsWith("/sov") && e.save ? e.save() : undefined)];
+  const fetchWas = globalThis.fetch, makeWas = document.createElement, body = document.body;
+  globalThis.fetch = (path, init) => fetchWas(path, { ...init, body: typeof init?.body === "string" ? init.body : undefined });
+  let made = [];
+  document.createElement = (tag) => {
+    if (tag === "textarea") return makeWas(tag);
+    const el = stubEl({ tag, on: {}, append() {}, remove() {}, close() {}, setAttribute() {}, addEventListener(kind, fn) { this.on[kind] = fn; } });
+    if (tag === "dialog") { made = []; el.showModal = () => { e.asked.push(made.find(x => x.id === "confirm-text").textContent); queueMicrotask(() => made.find(x => x.tag === "button" && x.textContent === e.tap).on.click()); }; }
+    made.push(el);
+    return el;
+  };
+  document.body ||= stubEl();
+  document.body.append ||= () => {};
+  e.end = () => { globalThis.fetch = fetchWas; document.createElement = makeWas; if (!body) delete document.body; sovView.actions["sov-cancel"](); sovView.actions["sov-offer-close"](); };
+  return e;
+}
+const chosen = (name) => ({ name, size: 100 });
+const names = () => sovView.sovDraft.lines.map(l => l.description);
+
+test("the same file chosen again replaces its lines, or adds them, as the person says", async () => {
+  const e = editor();
+  try {
+    await sovView.sovReadFile(chosen("g.xlsx"));
+    await sovView.sovReadFile(chosen("other.xlsx"));
+    assert.equal(e.asked.length, 0);
+    e.next = async () => ({ status: 200, body: read({ lines: [line("Fixed", "7.00")] }) });
+    await sovView.sovReadFile(chosen("g.xlsx"));
+    assert.match(e.asked[0], /g\.xlsx was already read, and gave 2 lines/);
+    assert.deepEqual(names(), ["Demo", "Tile", "Demo", "Tile"], "Cancel reads nothing");
+    e.tap = "Replace the lines";
+    await sovView.sovReadFile(chosen("g.xlsx"));
+    assert.deepEqual(names(), ["Demo", "Tile", "Fixed"]);
+    e.tap = "Add them as well";
+    await sovView.sovReadFile(chosen("g.xlsx"));
+    assert.deepEqual(names(), ["Demo", "Tile", "Fixed", "Fixed"]);
+    e.tap = "Replace the lines";
+    e.next = async () => ({ status: 409, body: { error: "That file has no rows." } });
+    await sovView.sovReadFile(chosen("g.xlsx"));
+    assert.equal(names().length, 4, "a file that can't be read replaces nothing");
+  } finally { e.end(); }
+});
+
+test("a file chosen while another is read is said, not dropped", async () => {
+  const e = editor();
+  try {
+    let go;
+    e.next = async () => { await new Promise(r => { go = r; }); return { status: 200, body: read() }; };
+    const first = sovView.sovReadFile(chosen("wrong.xlsx"));
+    await sovView.sovReadFile(chosen("right.xlsx"));
+    assert.match(e.toast.textContent, /Still reading wrong\.xlsx\. Choose the file again when it is done\./);
+    while (!go) await new Promise(r => setTimeout(r, 1));
+    go();
+    await first;
+    assert.equal(dom.requests.length, 1);
+  } finally { e.end(); }
+});
+
+test("Cancel while the schedule is being saved leaves the offer, and nothing breaks", async () => {
+  const e = editor();
+  try {
+    await sovView.sovReadFile(chosen("g.xlsx"));
+    let go;
+    e.save = async () => { await new Promise(r => { go = r; }); return { status: 200, body: e.st(job()) }; };
+    const saving = sovView.actions["sov-save"](stubEl(), "j1");
+    while (!go) await new Promise(r => setTimeout(r, 1));
+    sovView.actions["sov-cancel"]();
+    go();
+    await saving;
+    assert.match(sovView.sovCardHtml(job({ sov_view: { ...job().sov_view, totals: {} } })), /id="sov-offer"/);
+  } finally { e.end(); }
+});
+
+test("a pay app drafted after the schedule was saved: the offer says why it can't be carried, and waits", async () => {
+  const e = editor();
+  try {
+    await sovView.sovReadFile(chosen("g.xlsx"));
+    e.save = async () => ({ status: 200, body: e.st(job()) });
+    await sovView.actions["sov-save"](stubEl(), "j1");
+    const view = { ...job().sov_view, totals: {} };
+    assert.match(sovView.sovCardHtml(job({ sov_view: view })), /data-action="sov-carry"/);
+    const drafted = job({ sov_view: view, earlier_payapps: { count: 0, can_enter: false } });
+    core.setState(e.st(drafted));
+    assert.doesNotMatch(sovView.sovCardHtml(drafted), /data-action="sov-carry"/);
+    assert.match(sovView.sovCardHtml(drafted), /Delete the draft first/);
+    sovView.actions["sov-carry"](stubEl({ dataset: { which: "to_date" } }));   // a button drawn before
+    assert.match(e.toast.textContent, /Delete the draft first/);
+    core.setState(e.st(job({ sov_view: view })));
+    assert.match(sovView.sovCardHtml(job({ sov_view: view })), /data-action="sov-carry"/);
+  } finally { e.end(); }
 });
