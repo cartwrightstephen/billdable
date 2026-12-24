@@ -1,0 +1,176 @@
+// Browser steps for the Georgia rules (Dec 24 red flags): a public job under a general contractor shows
+// the bond checklist, a waiver signed on paper gets its 90 days, a record after the work is done is asked
+// about, a public client's retainage is asked, and a DBE certification needs checking. Run by tests/e2e/smoke.mjs.
+import assert from "node:assert/strict";
+
+async function api(p, path, body) {
+  return p.evaluate(async ([path, body]) => {
+    const res = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    return { status: res.status, data: await res.json().catch(() => null) };
+  }, [path, body]);
+}
+const ok = (r) => { assert.equal(r.status, 200, JSON.stringify(r.data)); return r.data; };
+const day = (back = 0) => { const d = new Date(Date.now() - back * 86400000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+
+export default async function ({ BASE, step, signedInPage, signFirst, confirmDialog }) {
+  async function job(p, name, more = {}) {
+    const st = ok(await api(p, "/api/jobs", { name, address: "12 Magnolia St, Atlanta, GA 30303", customer: `${name} GC`, approver: "Lee Park", ap_email: "ap@georgia99.example",
+      phone: "(404) 555-0190", contract_cents: 4_000_000, retainage_pct: 10, client_type: "gc", new_customer: true, approver_confirmed: true, ...more }));
+    return st.jobs.find((j) => j.name === name);
+  }
+  const read = async (p, id) => ok(await api(p, `/api/jobs/${id}`)).job;
+  const openCard = async (p, id) => {
+    await p.goto(`${BASE}/jobs/compliance`);
+    const card = p.locator(`[data-more="lien-${id}"]`);
+    await card.waitFor();
+    if (await card.getAttribute("open") === null) await card.locator("> summary").click();
+    return card;
+  };
+
+  await step("Georgia: who owns the property is asked, and a public owner shows the bond checklist in place of lien dates", async () => {
+    const p = await signedInPage({ width: 390, height: 844 });
+    const j = await job(p, `Oak school ${Date.now()}`);
+    ok(await api(p, `/api/compliance/liens/${j.id}`, { last_furnished_on: day(60), waiver_signed_on: day(70) }));
+    let card = await openCard(p, j.id);
+    await card.locator(".lien-owner-ask", { hasText: "Who owns the property?" }).waitFor();
+    await card.locator("tr", { hasText: "File the claim of lien" }).waitFor();
+    await card.locator('[data-field="owner"]').selectOption("public");
+    await card.locator('[data-action="compliance-lien-save"]').click();
+    await card.locator(".lien-bond", { hasText: "payment bond" }).waitFor();
+    assert.equal(await card.locator("tr", { hasText: "File the claim of lien" }).count(), 0);
+    await card.locator("tr", { hasText: "Affidavit of nonpayment" }).waitFor();
+    await card.locator('.lien-bond [data-key="copy"]').check();
+    await p.waitForFunction(async (id) => (await (await fetch("/api/compliance")).json()).jobs.find((x) => x.job_id === id).bond[0].done, j.id);
+    card = await openCard(p, j.id);
+    assert.equal(await card.locator('.lien-bond [data-key="copy"]').isChecked(), true);
+    assert.equal((await read(p, j.id)).prompt_pay.owner, "public", "prompt pay has the same answer");
+    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "no sideways scroll on a phone");
+    // 10% on a state or local job is said on the job page, and not changed.
+    await p.goto(`${BASE}/jobs/${j.id}`);
+    await p.locator(".retainage-public", { hasText: "13-10-80" }).first().waitFor();
+    assert.equal((await read(p, j.id)).retainage_pct, 10);
+    await p.context().close();
+  });
+
+  await step("Georgia: a waiver signed on paper is asked about, dated, and kept through a pull back", async () => {
+    const p = await signedInPage({ width: 1024, height: 800 });
+    const j = await job(p, `Paper waiver ${Date.now()}`);
+    const line = (await read(p, j.id)).sov.lines[0].id;
+    ok(await api(p, `/api/jobs/${j.id}/sov-progress`, { done: { [line]: "0.25" } }));
+    const items = (await read(p, j.id)).invoices.at(-1).packet;
+    const waiver = items.find((i) => i.waiver_kind);
+    for (const item of items) if (item !== waiver) await api(p, `/api/jobs/${j.id}/resolve/${item.id}`, { reason: "On file" });
+    const inv = (await read(p, j.id)).invoices.at(-1).id;
+    // "I have this" on the waiver asks too.
+    await p.goto(`${BASE}/money/pay-app/${j.id}/${inv}`);
+    if (waiver && !waiver.present) {
+      await p.locator(`[data-form="resolve-${waiver.id}"]`).first().click();
+      const form = p.locator(`[data-form-key="resolve-${waiver.id}"]`).first();
+      await form.locator('[data-field="reason"]').fill("Signed on paper");
+      assert.equal(await form.locator('[data-field="waiver_dated_on"]').isVisible(), false);
+      await form.locator('[data-field="waiver_answer"]').selectOption("yes");
+      await form.locator('[data-field="waiver_dated_on"]').fill(day(3));
+      await form.locator('[data-action="resolve"]').click();
+      await p.waitForFunction(async ([id]) => ((await (await fetch(`/api/jobs/${id}`)).json()).job.invoices.at(-1).waiver_signed || {}).said?.length === 1, [j.id]);
+    }
+    await signFirst(p, j.id);
+    await p.goto(`${BASE}/money/pay-app/${j.id}/${inv}`);
+    await p.locator(".send-ways [data-action='toggle-form']").click();
+    const out = p.locator(`[data-form-key="outside-${inv}"]`);
+    await out.locator('[data-field="how"]').selectOption("paper");
+    assert.equal(await out.locator('[data-field="waiver_answer"]').inputValue(), "yes", "as said on the waiver itself");
+    await out.locator('[data-action="submit-another-way"]').click();
+    await confirmDialog(p).locator(".confirm-actions .btn:not(.secondary)").click();
+    const card = p.locator("#waiver-said-card");
+    await card.getByText("waiver signed, dated").waitFor();
+    const liens = await openCard(p, j.id);
+    assert.match(await liens.innerText(), /dated .* takes effect .* unless you file an affidavit of nonpayment/);
+    // Pulled back: the clock goes on until the waiver is back.
+    await p.goto(`${BASE}/money/pay-app/${j.id}/${inv}`);
+    await p.locator(`[data-form="voidsent-${inv}"]`).click();
+    await p.locator(".pull-back", { hasText: "doesn't undo the waiver" }).waitFor();
+    ok(await api(p, `/api/jobs/${j.id}/void-sent/${inv}`, { reason: "Wrong quantity" }));
+    await p.goto(`${BASE}/money/pay-app/${j.id}/${inv}`);
+    await card.getByText("its 90 days go on").waitFor();
+    await card.locator('[data-what="returned"]').click();
+    await card.getByText("The client gave the waiver back").waitFor();
+    await p.context().close();
+  });
+
+  await step("Georgia: a record after the job was marked done keeps the earlier lien date and asks what it was", async () => {
+    const p = await signedInPage({ width: 390, height: 844 });
+    const j = await job(p, `Later visit ${Date.now()}`, { retainage_pct: 0 });
+    const line = (await read(p, j.id)).sov.lines[0].id;
+    ok(await api(p, `/api/jobs/${j.id}/daily-record`, { notes: "Hung the last grille", date: day(3), today: day() }));
+    ok(await api(p, `/api/jobs/${j.id}/sov-progress`, { done: { [line]: "1" } }));
+    ok(await api(p, `/api/jobs/${j.id}/done`, { notes: "", today: day(1) }));
+    ok(await api(p, `/api/jobs/${j.id}/daily-record`, { notes: "Reset a loose grille", date: day(), today: day() }));
+    const card = await openCard(p, j.id);
+    const later = card.locator(".lien-later", { hasText: "Reset a loose grille" });
+    await later.waitFor();
+    const last = async () => (ok(await api(p, "/api/compliance")).jobs.find((x) => x.job_id === j.id)).inputs.last_furnished_on;
+    assert.equal(await last(), day(3));
+    await later.locator('[data-as="contract"]').click();
+    await later.getByText("Before the later visit, the lien was to be filed by").waitFor();
+    assert.equal(await last(), day());
+    await later.locator('[data-as=""]').click();
+    await later.locator('[data-as="repair"]').click();
+    await later.getByText("A repair or warranty visit, said by").waitFor();
+    assert.equal(await last(), day(3));
+    await p.context().close();
+  });
+
+  await step("Georgia: New job asks a public client's retainage, and an imported contract's days after the client is paid", async () => {
+    const p = await signedInPage({ width: 1280, height: 900 });
+    const name = `School gym ${Date.now()}`;
+    await p.goto(`${BASE}/jobs`);
+    await p.click('[data-action="toggle-form"][data-form="newjob"]');
+    if (!(await p.locator("#contract-text-newjob").isVisible())) {
+      await p.locator('[data-more="nj-import"] > summary').click();
+      await p.locator(".contract-paste > summary").click();
+    }
+    await p.fill("#contract-text-newjob", "Owner: Decatur City Schools. The Contract Sum is $9,000.00 for the tile work. Subcontractor shall be paid within 7 days after Contractor receives payment from Owner.");
+    await p.click('[data-action="contract-paste"][data-for="newjob"]');
+    const offer = p.locator("#nj-after-paid");
+    await offer.waitFor();
+    assert.equal(await offer.isChecked(), false);
+    assert.equal(await p.inputValue("#nj-terms"), "");
+    await offer.check();
+    await p.fill("#nj-name", name);
+    if (await p.locator("#nj-customer").isVisible() === false) await p.click('[data-action="nj-client-mode"][data-mode="new"]');
+    await p.fill("#nj-customer", `${name} client`);
+    await p.selectOption("#nj-client-type", "public");
+    assert.equal(await p.inputValue("#nj-retainage"), "");
+    await p.locator("#nj-public-retainage", { hasText: "0 is a normal answer" }).waitFor();
+    await p.fill("#nj-approver", "Sam Reed"); await p.fill("#nj-email", "ap@school.example"); await p.fill("#nj-phone", "(404) 555-0101");
+    await p.fill("#nj-street", "5 Elm St"); await p.fill("#nj-city", "Decatur"); await p.selectOption("#nj-state", "GA"); await p.fill("#nj-zip", "30030");
+    await p.fill("#nj-amount", "9,000");
+    await p.click('[data-action="create-job"]');
+    await p.locator("#nj-retainage-err", { hasText: "0 is fine" }).waitFor();
+    await p.fill("#nj-retainage", "0");
+    await p.click('[data-action="create-job"]');
+    await p.locator(".job-head h1", { hasText: name }).waitFor();
+    const made = ok(await api(p, "/api/state")).jobs.find((x) => x.name === name);
+    const full = await read(p, made.id);
+    assert.equal(full.retainage_pct, 0);
+    assert.deepEqual([full.prompt_pay.contract_days, full.prompt_pay.contract_from], [7, "paid"]);
+    assert.equal(await p.locator(".retainage-public").count(), 0);
+    await p.context().close();
+  });
+
+  await step("Georgia: a DBE certification needs checking until the certifier confirms it", async () => {
+    const p = await signedInPage({ width: 1024, height: 800 });
+    const doc = ok(await api(p, "/api/compliance/docs", { type: "dbe", issuer: "Certifier 99", expires_on: "2027-06-30" })).doc_id;
+    await p.goto(`${BASE}/jobs/compliance`);
+    const row = p.locator("#compliance-docs tr", { hasText: "Certifier 99" });
+    await row.getByText("Needs checking").waitFor();
+    await row.locator('[data-action="compliance-doc-checked"]').click();
+    await row.locator(".field-error", { hasText: "Enter the day you checked" }).waitFor();
+    await row.locator('[data-field="checked_on"]').fill(day());
+    await row.locator('[data-action="compliance-doc-checked"]').click();
+    await row.getByText("Confirmed with the certifier").waitFor();
+    assert.match(await row.innerText(), /Current/);
+    ok(await api(p, `/api/compliance/docs/${doc}/delete`, {}));
+    await p.context().close();
+  });
+}

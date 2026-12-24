@@ -212,7 +212,7 @@ function bondHtml(j, edit) {
   return `<div class="lien-bond" id="${id}"><h3>Public job: the payment bond</h3>
     <p class="sub">${j.bond_note || ""}</p>
     ${!j.owner ? `<p class="sub">Say below which kind of public owner it is.</p>` : ""}
-    <ul class="plain-list">${(j.bond || []).map(b => `<li><label class="terms-check"><input type="checkbox" id="${id}-${b.key}" data-action="compliance-bond" data-job="${j.job_id}" data-key="${b.key}"${b.done ? " checked" : ""}${edit ? "" : " disabled"}> ${b.text}</label></li>`).join("")}</ul></div>`;
+    <ul class="plain-list">${(j.bond || []).map(b => `<li><label class="terms-check"><input type="checkbox" id="${id}-${b.key}" data-bond-step data-job="${j.job_id}" data-key="${b.key}"${b.done ? " checked" : ""}${edit ? "" : " disabled"}> ${b.text}</label></li>`).join("")}</ul></div>`;
 }
 
 // A record after the work was marked done (compliance.py _furnishing): the earlier date stays until
@@ -296,6 +296,15 @@ async function saveLiens(el, change) {
   if (r && r.ok) { took(r.data); render(); }
 }
 
+// A step ticked on the bond checklist. A change, not a data-action: that click is taken over, and the tick with it.
+if (typeof document !== "undefined" && document.addEventListener) document.addEventListener("change", (e) => {
+  const el = e.target;
+  if (!el || !el.dataset || el.dataset.bondStep === undefined) return;
+  const had = ((data.jobs || []).find(x => x.job_id === unesc(el.dataset.job))?.bond || []).filter(b => b.done).map(b => unesc(b.key));
+  const key = unesc(el.dataset.key), on = el.checked;
+  saveLiens(el, b => { b.bond = [...had.filter(k => k !== key), ...(on ? [key] : [])]; });
+});
+
 export const actions = {
   "compliance-retry": () => { failedAt = 0; loadCompliance(true); render(); },
   "compliance-add-doc": async () => {
@@ -356,11 +365,6 @@ export const actions = {
   },
   "compliance-lien-save": (el) => saveLiens(el),
   "compliance-later-work": (el) => saveLiens(el, b => { b.later_work = { [unesc(el.dataset.record)]: el.dataset.as }; }),
-  "compliance-bond": (el) => {
-    const job = unesc(el.dataset.job), key = unesc(el.dataset.key), on = el.checked;
-    const had = ((data.jobs || []).find(x => x.job_id === job)?.bond || []).filter(b => b.done).map(b => unesc(b.key));
-    return saveLiens(el, b => { b.bond = [...had.filter(k => k !== key), ...(on ? [key] : [])]; });
-  },
   "compliance-lien-done": (el) => {
     const key = unesc(el.dataset.key);
     const day = document.getElementById(`lien-done-${el.dataset.job}-${el.dataset.key}`)?.value || "";
