@@ -194,7 +194,7 @@ export function applyLocation() {
 
 // The day it is here (Nov 27): the To Do rows and the job dates the server answers with follow
 // this person's day, not UTC's, which a US evening is already past.
-function dayHeader() {
+export function dayHeader() {
   const d = new Date();
   return { "X-Duracash-Today": `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}` };
 }

@@ -739,9 +739,9 @@ def add_item(
     return item
 
 
-def file_and_mark_done(state: dict[str, Any], item_id: str, actor: str) -> dict[str, Any]:
+def file_and_mark_done(state: dict[str, Any], item_id: str, actor: str, today: Any = "") -> dict[str, Any]:
     """File a "job's done" message to its job, mark the job done and draft the final pay app.
-    Sending still needs a person to approve it."""
+    Sending still needs a person to approve it. today: the page's own date (domain.mark_done)."""
     item = _item(state, item_id)
     job_id = item.get("says_done_job_id")
     if not job_id:
@@ -759,7 +759,7 @@ def file_and_mark_done(state: dict[str, Any], item_id: str, actor: str) -> dict[
         return {"needs_reason": [inv["number"] for inv in unpaid], "job_id": job_id}
     note = (item.get("text") or "").strip().splitlines()[0][:300] if item.get("text") else ""
     return domain.mark_done(state, job_id, actor, notes=f"From {item.get('from') or 'a message'}: {note}".strip(),
-                            note_record=False)
+                            note_record=False, today=today)
 
 
 def _item(state: dict[str, Any], item_id: str) -> dict[str, Any]:

@@ -26,7 +26,7 @@ import re
 import threading
 import time
 import traceback
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -1549,6 +1549,12 @@ class Handler(BaseHTTPRequestHandler):
         value = str(self.headers.get("X-Duracash-Today") or "").strip()
         return value if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) else ""
 
+    def _viewer_today(self) -> date:
+        """Today where the person is (_page_day), else UTC's; ?today= for a download link, which
+        can't send the header."""
+        asked = self._page_day() or (parse_qs(urlparse(self.path).query).get("today") or [""])[0]
+        return date.fromisoformat(domain.local_today(asked))
+
     def _paging(self, default_limit: int = 50) -> tuple:
         q = parse_qs(urlparse(self.path).query)
         try:
@@ -2774,7 +2780,7 @@ class Handler(BaseHTTPRequestHandler):
             # whichever page it comes from. Without it the item can still be filed.
             if not may_take(ctx.user, "done", state):
                 raise OwnerOnly()
-            importer.file_and_mark_done(state, item_id, actor)
+            importer.file_and_mark_done(state, item_id, actor, today=_senders_day(self, ctx))
         else:
             raise UnknownAction()
 
@@ -3984,34 +3990,34 @@ class Handler(BaseHTTPRequestHandler):
     # ----- compliance documents and lien deadlines (Jobs, Compliance; compliance.py, liens.py) -----
 
     def _compliance_view(self, company_id: str) -> dict:
-        return compliance.view(company_state(company_id))
+        return compliance.view(company_state(company_id), self._viewer_today())
 
     def _g_compliance(self, m, user) -> None:
         self._json(200, self._compliance_view(user["company_id"]))
 
     def _m_compliance_doc_add(self, state: dict, m, ctx: "Ctx") -> None:
         doc = compliance.add_doc(state, ctx.body, ctx.actor)
-        ctx.reply.update({"doc_id": doc["id"], "compliance": compliance.view(state)})
+        ctx.reply.update({"doc_id": doc["id"], "compliance": compliance.view(state, self._viewer_today())})
 
     def _m_compliance_doc_update(self, state: dict, m, ctx: "Ctx") -> None:
         compliance.update_doc(state, m.group(1), ctx.body, ctx.actor)
-        ctx.reply["compliance"] = compliance.view(state)
+        ctx.reply["compliance"] = compliance.view(state, self._viewer_today())
 
     def _m_compliance_requirement_add(self, state: dict, m, ctx: "Ctx") -> None:
         compliance.add_requirement(state, ctx.body, ctx.actor)
-        ctx.reply["compliance"] = compliance.view(state)
+        ctx.reply["compliance"] = compliance.view(state, self._viewer_today())
 
     def _m_compliance_requirement_delete(self, state: dict, m, ctx: "Ctx") -> None:
         compliance.delete_requirement(state, m.group(1), ctx.actor)
-        ctx.reply["compliance"] = compliance.view(state)
+        ctx.reply["compliance"] = compliance.view(state, self._viewer_today())
 
     def _m_compliance_settings(self, state: dict, m, ctx: "Ctx") -> None:
         compliance.set_remind_days(state, ctx.body, ctx.actor)
-        ctx.reply["compliance"] = compliance.view(state)
+        ctx.reply["compliance"] = compliance.view(state, self._viewer_today())
 
     def _m_compliance_liens(self, state: dict, m, ctx: "Ctx") -> None:
         compliance.set_job_liens(state, m.group(1), ctx.body, ctx.actor)
-        ctx.reply["compliance"] = compliance.view(state)
+        ctx.reply["compliance"] = compliance.view(state, self._viewer_today())
 
     def _p_compliance_doc_delete(self, m, ctx: "Ctx") -> None:
         """Delete a document and its file: the file leaves the disk once the change is saved."""

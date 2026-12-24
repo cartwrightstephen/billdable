@@ -653,7 +653,8 @@ def mark_done(state: dict[str, Any], job_id: str, actor: str = "owner", notes: s
     if not job.get("completed_at"):
         job["completed_at"] = utcnow()
         # The person's own day (8:30 pm in Atlanta is tomorrow in UTC): the lien clock reads this one.
-        job["completed_on"] = local_today(today)
+        if own_day(today):
+            job["completed_on"] = own_day(today)
     job["done_at_invoice"] = len(job["invoices"])   # pay apps from here on are the final one(s)
     job["done_notes"] = notes or job.get("done_notes", "")
     # The notes are kept on the job record (and in History, through the audit line below), not
@@ -1686,7 +1687,7 @@ def approve_and_send(
     files = _packet_file_ids(state, job, invoice)
     body = _pay_app_email(state, job, invoice, payer, files, actor, payer_link(invoice, link_base, company_id))
     _record_email(state, job_id, "pay_app", to, subject, body, actor, attachments=files, cc=_copy_list(payer),
-                  payapp_invoice_id=invoice["id"], extra={"day": invoice["sent_on"]})
+                  payapp_invoice_id=invoice["id"], extra={"day": own_day(today)} if own_day(today) else None)
     audit(
         state,
         job_id,
@@ -2759,7 +2760,7 @@ def chase_retainage(state: dict[str, Any], job_id: str, actor: str = "duracash",
     )
     # What it asked for stays on the email: a Georgia waiver going with it waits for that sum (ga_waivers).
     _record_email(state, job_id, "retainage", to, subject, body, actor, attachments=files,
-                  payapp_invoice_id=newest["id"] if newest else None, extra={"retainage_asked_cents": amount, "day": local_today(today)})
+                  payapp_invoice_id=newest["id"] if newest else None, extra={"retainage_asked_cents": amount, **({"day": own_day(today)} if own_day(today) else {})})
     if override:
         job.setdefault("retainage_overrides", []).append({"by": actor, "at": utcnow(), "reason": override, "record_ids": [r["id"] for r in unconditional]})
         audit(state, job_id, "unconditional_override",

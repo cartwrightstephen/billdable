@@ -11,7 +11,7 @@ import { askConfirm } from "../dom.js";
 import { field, formErrorLine, formValues, clearForm } from "../forms.js";
 import { readJson, sendFile } from "../net.js";
 import { state, me, currentView, onSessionEnd } from "../state.js";
-import { post, render, toast, can, moreDetails } from "../app-core.js";
+import { post, render, toast, can, moreDetails, dayHeader } from "../app-core.js";
 
 let data = null;        // GET /api/compliance, escaped (escDeep)
 let loadedFor = null;   // the state it was asked for: a change answers with a new state, so it is asked again
@@ -24,7 +24,7 @@ export async function loadCompliance(force = false) {
   asking = true;
   const asked = state;
   try {
-    const res = await fetch("/api/compliance");
+    const res = await fetch("/api/compliance", { headers: dayHeader() });
     if (res.ok) {
       data = escDeep(await readJson(res));
       loadedFor = asked;
