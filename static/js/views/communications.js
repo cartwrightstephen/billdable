@@ -7,7 +7,7 @@ import { jobFilterOptions, jobFilterShown } from "../jobs.js";
 import { moreButton } from "../dom.js";
 import { termText } from "../terms.js";
 import { state, onSessionEnd, mailReady } from "../state.js";
-import { post, emptyState, listPage, fileLink } from "../app-core.js";
+import { post, emptyState, listPage, listWaiting, fileLink } from "../app-core.js";
 
 let outboxJobFilter = "all";
 
@@ -116,7 +116,7 @@ export const views = {
           <tr><th>Subject</th><th>When</th><th>Kind</th><th>To</th><th>Status</th></tr>
           ${emails.map(e => `<tr><td><a href="${pathFor("job", e.job_id)}" data-action="open-job" data-id="${e.job_id}">${e.subject}</a><details class="email-details"><summary>Show message</summary><div class="sub email-body">${e.body || ""}</div></details>${attachmentsHtml(e)}<div class="row-actions"><button class="linkish" data-action="print-email" data-email="${e.id}">Print</button></div></td><td>${fmtDateTime(e.at)}</td><td>${words(e.kind)}</td><td>${e.to}${(e.cc || []).length ? `<div class="sub">Copy: ${e.cc.join(", ")}</div>` : ""}</td><td>${emailStatusHtml(e)}${shownDelivery(e) ? deliveryHtml(e) : ""}</td></tr>`).join("")}
         </table>
-      </div>${moreButton("outbox", page)}` : !page ? `<p class="sub">Loading…</p>` : emptyState("No emails sent yet", "", `<button class="btn" data-action="nav" data-view="payapps">${termText("Pay apps")}</button>`)}
+      </div>${moreButton("outbox", page)}` : !page ? listWaiting("outbox") : emptyState("No emails sent yet", "", `<button class="btn" data-action="nav" data-view="payapps">${termText("Pay apps")}</button>`)}
     `;
   },
 };

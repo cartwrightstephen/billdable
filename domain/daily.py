@@ -18,6 +18,7 @@ are imported inside each function, so the two modules never import each other at
 
 from __future__ import annotations
 
+import re
 import secrets
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
@@ -571,6 +572,16 @@ def _sheet_words(rec: dict[str, Any]) -> str:
     return f"Hours: {sov.fmt_qty(rec['hours_milli'])}" if rec.get("hours_milli") else ""
 
 
+_NTH_FILE = re.compile(r" \(\d+ of \d+\)$")   # what _apply_entry puts on the label of each of a row's files
+
+
+def _same_sheet(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Whether two time sheets of a day are one sheet, saved once for each of its photos: the same crew
+    and hours, or with no crew rows the same words and hours. The page reads it the same way (daily.js sheetKey)."""
+    key = lambda r: [(p["name"], p["hours_milli"]) for p in r["crew"]] if r.get("crew") else (_NTH_FILE.sub("", str(r.get("label") or "")), r.get("hours_milli") or 0)
+    return key(a) == key(b)
+
+
 def _keeps_note(rec: dict[str, Any], entry: dict[str, Any], hidden: dict[str, Any] | None) -> bool:
     """An Edit never saves over a note the person editing isn't shown (profiles.hidden_records),
     except a time sheet's that only words its crew, when the crew is sent again."""
@@ -968,7 +979,15 @@ def update_job_record(state: dict[str, Any], job_id: str, daily_id: str, notes: 
     # deleted the first 50 people's hours). With none sent back, the one the form held was emptied, and goes.
     sheets = [r for r in linked.values() if r.get("ticket_type") == "time_sheet"]
     said = {e["record_id"] for e in entries} & {r["id"] for r in sheets}
-    spared = [r for r in sheets if r["id"] not in said][:None if said else -1] if len(sheets) > 1 else []
+    held = [r for r in sheets if r["id"] in said] or sheets[-1:]
+    # The other photos of the sheet the form held go with it: each has its own copy of the crew (_apply_entry).
+    copies: dict[str, list[dict[str, Any]]] = {}
+    for r in sheets:
+        one = next((h for h in held if r is not h and _same_sheet(r, h)), None) if r not in held else None
+        if one:
+            copies.setdefault(one["id"], []).append(r)
+    whole = held + [r for rows in copies.values() for r in rows]
+    spared = [r for r in sheets if not any(r is w for w in whole)]
     _crew_from_sheet(details, entries, [r.get("crew") or [] for r in spared])
     credit: dict[str, int] = {}
     for row in old_rows:
@@ -1037,18 +1056,25 @@ def update_job_record(state: dict[str, Any], job_id: str, daily_id: str, notes: 
     kept: set[str] = set()
     for entry in entries:
         if entry["record_id"]:
-            old = linked[entry["record_id"]]
-            kept.add(old["id"])
-            _change_kind(state, job, old, entry, actor, answerer)
-            head = f"{entry['word']}: {entry['title']}" if entry["word"] and entry["title"] else entry["title"]
-            if head and head[:200] != (hidden or {}).get(old["id"], {}).get("label"):
-                old["label"] = head[:200]
-            if (entry["note"] or entry["section"] != "photos") and not _keeps_note(old, entry, hidden):
-                old["note"] = entry["note"]
-            for k in ("crew", "hours_milli", "amount_cents"):
-                old.pop(k, None)
-            old.update(entry["extra"])
-            old["on_date"] = day
+            for old in [linked[entry["record_id"]], *copies.get(entry["record_id"], [])]:
+                if old["id"] != entry["record_id"] and not (entry["title"] or entry["note"] or old.get("file_ids")):
+                    continue   # its crew was all there was of it: it goes, as a row taken off
+                kept.add(old["id"])
+                _change_kind(state, job, old, entry, actor, answerer)
+                head = f"{entry['word']}: {entry['title']}" if entry["word"] and entry["title"] else entry["title"]
+                if not head and old.get("crew"):
+                    head = entry["word"]   # its "2 crew, 16 h" went with the crew
+                if entry["section"] == "time_sheets" and head:
+                    nth = _NTH_FILE.search(str(old.get("label") or ""))
+                    head = head[:190] + (nth.group() if nth else "")
+                if head and head[:200] != (hidden or {}).get(old["id"], {}).get("label"):
+                    old["label"] = head[:200]
+                if (entry["note"] or entry["section"] != "photos") and not _keeps_note(old, entry, hidden):
+                    old["note"] = entry["note"]
+                for k in ("crew", "hours_milli", "amount_cents"):
+                    old.pop(k, None)
+                old.update(entry["extra"])
+                old["on_date"] = day
             if entry["attachments"]:
                 _apply_entry(state, job, {**entry, "record_id": ""}, day, actor, daily_id)
         else:
@@ -1057,6 +1083,13 @@ def update_job_record(state: dict[str, Any], job_id: str, daily_id: str, notes: 
     off = [r for rid, r in linked.items() if rid not in kept]
     for r in off:
         r.pop("daily_record_id", None)
+        if r.get("crew") and any(r is w for w in whole):
+            # The time sheet was taken off the day: a photo of it stays on the job records, its crew doesn't.
+            if r.get("note") == _sheet_words(r):
+                r["note"] = ""
+            r["label"] = "Time sheet"
+            for k in ("crew", "hours_milli"):
+                r.pop(k, None)
     # A row whose text is somebody else's and hidden from this person stays on the job records on its own.
     gone = [r for r in off if (hidden or {}).get(r["id"], {}).get("own", True) and _drop_typed_record(state, job, r, actor)]
     rec["attachments"] = [rid for rid in keep_attached if rid in kept] + [r["id"] for r in job.get("records", [])

@@ -216,9 +216,16 @@ export function sovCardHtml(j, open = true) {
     ${sovPeriodHtml(j, true)}`);
 }
 
+let reading = false;   // pasting reads the rows, so a tap on Read pasted rows while it does adds nothing more
 async function sovReadPaste() {
+  if (reading) return;
+  reading = true;
+  try { await readPaste(); } finally { reading = false; }
+}
+async function readPaste() {
   const box = document.getElementById("sov-paste");
-  if (!box || !sovDraft) return;
+  const draft = sovDraft;
+  if (!box || !draft) return;
   const text = box.value;
   if (!text.trim()) { toast("Paste rows into the box first."); return; }
   let res;
@@ -227,12 +234,18 @@ async function sovReadPaste() {
   } catch (_) { setNetBanner(true); toast("Can't reach Duracash."); return; }
   const data = await readJson(res);
   if (!res.ok) { toast(data.error || "Couldn't read the rows."); return; }
+  if (sovDraft !== draft) return;   // cancelled meanwhile
+  // Pasted while the first was being read: it stays in the box to be read next.
+  const now = document.getElementById("sov-paste")?.value || "";
+  const more = now === text ? "" : now.startsWith(text) ? now.slice(text.length) : now;
   const kept = sovFilledLines();
   sovDraft.lines = kept.concat((data.lines || []).map(l => ({ id: "", item: l.item, description: l.description, quantity: l.quantity, unit: l.unit, rate: l.rate, needsPrice: !!l.needs_price })));
   if (!sovDraft.lines.length) sovDraft.lines = [blankSovLine()];
   if (data.op_pct && !String(sovDraft.op_pct || "").trim()) sovDraft.op_pct = data.op_pct;
   sovDraft.warnings = [`Read ${(data.lines || []).length} line${(data.lines || []).length === 1 ? "" : "s"}. Check them below, then save.`].concat(data.warnings || []);
   render();
+  const next = document.getElementById("sov-paste");
+  if (more.trim() && next) next.value = more;
 }
 
 async function sovSave(jobId, updateContract) {

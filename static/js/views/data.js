@@ -14,7 +14,7 @@ import { field, formValues, refuseForm, draftValue, clearForm } from "../forms.j
 import { postJson } from "../net.js";
 import { termText } from "../terms.js";
 import { state, me, formOpen, onSessionEnd } from "../state.js";
-import { toast, nav, emptyState, listPage, render, can, setState } from "../app-core.js";
+import { toast, nav, emptyState, listPage, listWaiting, render, can, setState } from "../app-core.js";
 import { dropzoneHtml, pasteBoxHtml, calendarFeedHtml } from "./inbox.js";
 import { paymentsImportHtml, qboCardHtml, qboStatus, loadQboStatus } from "./payments.js";
 import { qboCsvLink, QBO_READY } from "./money.js";
@@ -163,7 +163,7 @@ export const views = {
           <tr><th>Pay app</th><th>Job</th><th>Sent</th><th>Amount</th><th>Status</th><th>Download</th></tr>
           ${rows.map(sentPayAppRow).join("")}
         </table></div>${moreButton("sentpayapps", page)}`
-        : !page ? `<p class="sub">Loading…</p>` : emptyState("No pay apps sent yet", "", `<button class="btn" data-action="nav" data-view="payapps">${termText("Pay apps")}</button>`)}
+        : !page ? listWaiting("sentpayapps") : emptyState("No pay apps sent yet", "", `<button class="btn" data-action="nav" data-view="payapps">${termText("Pay apps")}</button>`)}
       </div>
       <div class="card" id="export-calendar">
         <h2>Calendar feed</h2>
@@ -222,7 +222,8 @@ export const actions = {
     qtySent = null;
     qtyPreview = null;
     clearForm("qtyimport");
-    toast(result.not_added.length ? `Added ${result.added.length}; ${result.not_added.length} not added.` : `Added ${result.added.length} to the schedule of values.`);
+    toast(r.data.repeated && !r.data.quantity_import ? "These quantities were already added. They weren't added twice."
+      : result.not_added.length ? `Added ${result.added.length}; ${result.not_added.length} not added.` : `Added ${result.added.length} to the schedule of values.`);
     render();
   },
   "qty-cancel": () => { qtySent = null; qtyPreview = null; render(); },

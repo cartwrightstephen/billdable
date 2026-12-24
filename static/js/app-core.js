@@ -5,9 +5,11 @@ import { mayTake } from "./jobs.js";
 import { pathFor, routeFromPath, refusalLink, refusalLinkData, refusalToastAction } from "./routes.js";
 import { resetTrail, stepTrail, previousPage } from "./trail.js";
 import { FIELD_HELP, NAV_HELP, helpFor } from "./help.js";
-import { readJson, setNetBanner } from "./net.js";
+import { readJson, setNetBanner, noAnswer, dayHeader, UNSURE, ALREADY } from "./net.js";
+import { forgetFiledPicks } from "./inbox.js";
+import { sendOf, askNumber, answers, numberOf } from "./sends.js";
 import { labelTables } from "./dom.js";
-import { refuseForm, clearForm, clearAllForms, askZipState } from "./forms.js";
+import { refuseForm, clearForm, clearAllForms, askZipState, keepFiles } from "./forms.js";
 import { setBillingStyle, termText } from "./terms.js";
 import { state, me, currentView, currentJobId, currentDetailId, formOpen, setData, clearSession, onSessionEnd, setLocation, closeForms, pendingPath, pendingSearch, setPending, setCameraAsk, setTeamData, setDrawerOpen, setQueueExpanded, idleMinutes, setSignedOutNote } from "./state.js";
 import { startIdleWatch, stopIdleWatch, idleWatching } from "./idle.js";
@@ -192,14 +194,10 @@ export function applyLocation() {
   history.replaceState(null, "", pathFor(currentView, currentJobId, currentDetailId));
 }
 
-// The day it is here (Nov 27): the To Do rows and the job dates the server answers with follow
-// this person's day, not UTC's, which a US evening is already past.
-export function dayHeader() {
-  const d = new Date();
-  return { "X-Duracash-Today": `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}` };
-}
+export { dayHeader };
 
 export async function load() {
+  const number = askNumber();
   let res;
   try {
     res = await fetch("/api/state", { headers: dayHeader() });
@@ -216,7 +214,9 @@ export async function load() {
     return;
   }
   setNetBanner(false);
-  setState(await readJson(res));
+  const data = answers(await readJson(res), number);
+  if (outOfDate(data)) return;   // a change saved since brought newer state
+  setState(data);
   // Signed in: the idle count starts (G2), and the person's own theme applies (G9).
   if (me && !idleWatching()) startIdleWatch(idleMinutes);
   // The sample company is one account for every visitor: its look stays in each browser.
@@ -239,13 +239,23 @@ function withPayer(j) {
 
 let stateVersion = 0;  // counts state replacements, so a job detail that was loading can tell it is stale
 
+// The number of the request whose answer the page shows (sends.js): an answer to one sent before it
+// may be older than what is on the page (item 9), so it is never put over it.
+let shownNumber = 0;
+function outOfDate(data) { return numberOf(data) < shownNumber; }
+
+// The company's state, from a change's answer. One that comes late, after a newer one, isn't used:
+// the state is asked for again, as the late change may or may not be in what is shown.
 export function setState(data) {
+  if (outOfDate(data)) { load(); return; }
+  shownNumber = numberOf(data);
   stateVersion++;
   setData(escDeep(data));
   setBillingStyle(state.company && state.company.billing_style);
+  forgetFiledPicks(state.inbox);
   state.jobs.forEach(withPayer);
   Object.values(jobDetails).forEach(placeJob);
-  Object.values(listPages).forEach(p => { p.stale = true; });
+  Object.values(listPages).forEach(p => { p.stale = true; p.failed = false; });
   jobDetailFailed = null;   // the server answered: a job that didn't load is asked for again
 }
 
@@ -254,6 +264,7 @@ export function setState(data) {
 onSessionEnd(() => {
   resetTrail(null);
   stateVersion++;
+  shownNumber = askNumber();   // an answer still on its way is the last session's
   jobDetails = {};
   jobDetailLoading = null;
   jobDetailFailed = null;
@@ -286,12 +297,14 @@ export async function loadJobDetail(id) {
   if (currentJobId === id) render();
 }
 
-// A paged list for a view; fetched on first use, refreshed in place after changes.
+// A paged list for a view; fetched on first use, refreshed in place after changes. One that didn't
+// load says so (listWaiting) and is asked for again by Try again, on the next visit (nav) or after
+// the next change, not on every redraw.
 export function listPage(kind, job = "all") {
   const p = listPages[kind];
   if (p && p.job === job) {
-    if (p.stale && !p.loading) loadListPage(kind, job, 0, Math.max(50, p.entries.length));
-    return p.entries.length || !p.loading ? p : null;
+    if (p.stale && !p.loading && !p.failed) loadListPage(kind, job, 0, Math.max(50, p.entries.length));
+    return p.entries.length || !(p.loading || p.failed) ? p : null;
   }
   listPages[kind] = { job, entries: [], total: 0, loading: true };
   loadListPage(kind, job, 0, 50);
@@ -301,44 +314,68 @@ export function listPage(kind, job = "all") {
 export async function loadListPage(kind, job, offset, limit) {
   const p = listPages[kind];
   p.loading = true;
+  p.failed = false;
+  const version = stateVersion;
+  const redraw = () => { if (listPages[kind] === p && currentView === (LIST_VIEWS[kind] || kind)) render(); };
   try {
     const filter = LIST_QUERY.has(kind) ? (job ? "&" + job : "") : job !== "all" ? "&job=" + encodeURIComponent(unesc(job)) : "";
     const res = await fetch(`${LIST_URLS[kind]}offset=${offset}&limit=${limit}${filter}`);
-    if (!res.ok) { p.loading = false; return; }
+    if (!res.ok) { p.loading = false; p.failed = true; redraw(); return; }
     const data = escDeep(await readJson(res));
     if (listPages[kind] !== p) return;
     const rows = (data.entries || data.jobs || []).map(r => (kind === "history" ? withPayer(r) : r));
-    Object.assign(p, { entries: offset ? p.entries.concat(rows) : rows, total: data.total, loading: false, stale: false });
-  } catch (_) { setNetBanner(true); p.loading = false; return; }
-  if (currentView === (LIST_VIEWS[kind] || kind)) render();
+    Object.assign(p, { entries: offset ? p.entries.concat(rows) : rows, total: data.total, loading: false,
+      stale: version !== stateVersion });   // a change saved while this loaded may not be in it
+  } catch (_) { setNetBanner(true); p.loading = false; p.failed = true; redraw(); return; }
+  redraw();
 }
+
+// What a list's page shows before there is anything to list: it is loading, or it couldn't.
+export const TRY_AGAIN = (attrs) => `<p class="notice load-failed" role="status">Couldn't load this. <button class="btn small secondary" ${attrs}>Try again</button></p>`;
+export function listWaiting(kind) {
+  return listPages[kind] && listPages[kind].failed ? TRY_AGAIN(`data-action="list-retry" data-kind="${kind}"`) : `<p class="sub">Loading…</p>`;
+}
+const failedListsAgain = () => Object.values(listPages).forEach(p => { p.failed = false; if (!p.entries.length) p.stale = true; });
 
 // opts.formKey: the form this came from: what was typed is forgotten once it saves, and the
 // server's field errors show under its inputs. opts.close: the formOpen key to close once saved.
 // A refusal (409) changes nothing, so the page is not redrawn: its reasons show in a card under
 // the button that was tapped (opts.anchor, else the one being handled), not in a toast.
 // opts.ownRefusal: the caller tells the refusal itself (the helper, in its own panel).
+// Each save goes with a one-time id (sends.js), the same one until it is known to have saved: when no
+// answer comes the page says so, and saving again doesn't record it twice.
 export async function post(path, body = {}, opts = {}) {
   const anchor = opts.anchor || actionEl;
   const emailsBefore = state ? state.email_log_total || 0 : 0;
   jobDetails = {};
+  // A question asked before the real save (check_only) saves nothing, so it takes no id.
+  const send = body.check_only ? { headers: {}, over() {}, done() {}, saved() {} }
+    : sendOf(path, opts.formKey ? { form: opts.formKey } : { what: anchor && anchor.dataset ? { ...anchor.dataset } : { ...body, password: undefined } });
+  const number = askNumber();
   let res;
   try {
     res = await fetch(path, {
       method: "POST",
-      headers: { "Content-Type": "application/json", ...dayHeader() },
+      headers: { "Content-Type": "application/json", ...dayHeader(), ...send.headers },
       body: JSON.stringify(body),
     });
   } catch (_) {
+    send.over();
     setNetBanner(true);
-    toast("Not saved: can't reach Duracash.");
+    unsure();
     return;
   }
+  const data = answers(await readJson(res), number);
+  send.over();
+  if (noAnswer(res, data)) { unsure(); return; }
   setNetBanner(false);
-  const data = await readJson(res);
   if (res.status === 401) {
     signedOut(data);
     return;
+  }
+  if (res.status === 409 && data.first_saved) {   // changed after a save with no answer, which did save
+    send.done();
+    await load();   // the first version shows before they decide about this one
   }
   if (res.status === 409) {
     const fields = data.fields && typeof data.fields === "object" ? data.fields : null;
@@ -349,17 +386,25 @@ export async function post(path, body = {}, opts = {}) {
   if (!res.ok) {
     toast((data.error || "Request failed") + (data.request_id ? ` Reference: ${data.request_id}.` : ""));
   } else {
-    if (!opts.quiet) toast("Saved");
+    send.saved();
+    if (data.repeated) toast(ALREADY);
+    else if (!opts.quiet) toast("Saved");
     if (opts.formKey) clearForm(opts.formKey);
     if (opts.close) formOpen[opts.close] = false;
   }
   // A change answers with the company's updated state (the same shape as /api/state): use it
   // rather than asking again. Anything else (an error) reloads, so the page shows what is true.
-  if (res.ok && data && Array.isArray(data.jobs)) { setState(data); render(); }
+  if (res.ok && data && Array.isArray(data.jobs) && !outOfDate(data)) { setState(data); render(); }
   else await load();
   const added = state ? (state.email_log_total || 0) - emailsBefore : 0;
   if (res.ok && added > 0) toast(emailOutcome(state.email_log.slice(-added)));
   return { ok: res.ok, status: res.status, data };
+}
+
+// No answer to a save: it may be in, so the page says that and reads what is true.
+function unsure() {
+  toast(UNSURE);
+  load();
 }
 
 // A refusal the caller held back (opts.ownRefusal) and now shows, as post() would have.
@@ -409,7 +454,8 @@ function showRefusal(anchor, data) {
 // opts.fresh: the trail starts again here (Back to a fixed parent, D1).
 export function nav(view, jobId = null, detailId = null, opts = {}) {
   if (view === "team") setTeamData(null);  // fresh team list each time the page opens
-  jobDetailFailed = null;   // a job that didn't load is asked for again
+  jobDetailFailed = null;   // a job or a list that didn't load is asked for again
+  failedListsAgain();
   const moved = view !== currentView || jobId !== currentJobId || detailId !== currentDetailId;
   setLocation(view, jobId, detailId);
   if (opts.fresh) resetTrail(view, jobId, detailId);
@@ -531,6 +577,7 @@ export function finishHtml(root) {
   labelTables(root);
   decorateHelp(root);
   a11yPass(root);
+  keepFiles(root);
   askZipStates(root);
 }
 

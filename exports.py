@@ -67,7 +67,7 @@ def jobs_rows(state: dict[str, Any]) -> list[list[str]]:
                      dollars(m["billed_cents"]), dollars(m["collected_cents"]), dollars(m["outstanding_cents"]),
                      dollars(m["retainage_held_cents"]), dollars(m["retainage_open_cents"]), _status(job),
                      text(domain.status_label(job, style)), _day(job_started_on(state, job)), _day(job.get("anticipated_end_on")),
-                     _day(job.get("completed_at")) if job.get("work_status") == "complete" else "", _day(job.get("closed_at"))])
+                     _day(job.get("completed_on") or job.get("completed_at")) if job.get("work_status") == "complete" else "", _day(job.get("closed_at"))])
     return rows
 
 

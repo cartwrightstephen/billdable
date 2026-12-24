@@ -9,10 +9,11 @@
 // (tests/js/today.test.mjs).
 
 import { termText } from "./terms.js";
-import { FILE_KINDS, RECORD_KINDS, fileKindPick, mayTake } from "./jobs.js";
+import { FILE_KINDS, RECORD_KINDS, mayTake } from "./jobs.js";
 import { pathFor } from "./routes.js";
 import { BALL_WORDS, localDay } from "./tasks.js";
-import { mailReady } from "./state.js";
+import { inboxKindPick } from "./inbox.js";
+import { mailReady, state as company } from "./state.js";
 import { maySendAgain, sentDay } from "./format.js";
 
 const WENT_OUT = ["sent", "approved", "partial", "paid"];
@@ -54,12 +55,13 @@ export function todayQueue(state) {
   return state.today_rows || [];
 }
 
-// An Inbox row files under the kind the Inbox guessed: the row shows it after its button
-// ("Add to this job as Lien waiver") in the Inbox's own kind select, so it can be changed first
+// An Inbox row files under the kind its card has (inbox.js inboxKindPick): the row shows it after its
+// button ("Add to this job as Lien waiver") in the Inbox's own kind select, so it can be changed first
 // and what is shown is what is filed. The select has the Inbox card's id, which the button reads.
 export function inboxKindSelect(r) {
-  const guessed = fileKindPick(r.item_kind, r.text);
-  const options = FILE_KINDS.map(([k, v]) => `<option value="${k}"${k === guessed ? " selected" : ""}>${termText(v)}</option>`).join("");
+  const item = ((company && company.inbox) || []).find(i => i.id === r.item_id);
+  const picked = inboxKindPick(item || { id: r.item_id, kind: r.item_kind, text: r.text });
+  const options = FILE_KINDS.map(([k, v]) => `<option value="${k}"${k === picked ? " selected" : ""}>${termText(v)}</option>`).join("");
   return `<label class="row-kind">as <select id="inb-kind-${r.item_id}" aria-label="File as">${options}</select></label>`;
 }
 

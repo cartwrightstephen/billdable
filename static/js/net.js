@@ -1,4 +1,12 @@
 // Talking to the server: JSON replies, the offline banner, and links that carry a token.
+import { sendOf, fileKey, askNumber, answers } from "./sends.js";
+
+// The answer never came: it may have saved all the same. Saving again is safe (sends.js).
+export const UNSURE = "Couldn't confirm that it saved. Check your connection, then save again. It won't be recorded twice.";
+// The same save under the same id: it was in already.
+export const ALREADY = "This was already saved. It wasn't recorded twice.";
+// No answer from Duracash itself: a gateway's error page while the server was busy or restarting.
+export const noAnswer = (res, data) => res.status >= 502 && !data.error;
 
 export function setNetBanner(on) {
   let el = document.getElementById("net-banner");
@@ -12,6 +20,13 @@ export function setNetBanner(on) {
   if (el) el.style.display = on ? "block" : "none";
 }
 
+// The day it is here (Nov 27): the To Do rows and the job dates the server answers with follow
+// this person's day, not UTC's, which a US evening is already past.
+export function dayHeader() {
+  const d = new Date();
+  return { "X-Duracash-Today": `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}` };
+}
+
 export async function readJson(res) {
   try { return await res.json(); } catch (_) { return {}; }
 }
@@ -23,14 +38,22 @@ export function readTokenFromUrl() {
   return { kind: m[1], token: m[2] };
 }
 
-export async function postJson(path, body) {
+// opts.form: the form it comes from (sends.js): saved again after no answer, it is recorded once.
+export async function postJson(path, body, { form = "" } = {}) {
+  const json = JSON.stringify(body || {});
+  // Signing in, passwords and codes: nothing of them is kept, not even to tell a repeat by.
+  const send = path.startsWith("/api/auth/") || path.startsWith("/api/account/") ? null : sendOf(path, { form, what: form ? "" : JSON.stringify({ ...body, password: undefined }) });
+  const number = askNumber();
   try {
-    const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
-    return { ok: res.ok, status: res.status, data: await readJson(res), res };
+    const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", ...dayHeader(), ...(send ? send.headers : {}) }, body: json });
+    const data = answers(await readJson(res), number);
+    if (send && res.ok) send.saved();
+    else if (send && data.first_saved) send.done();
+    return { ok: res.ok, status: res.status, data, res };
   } catch (_) {
     setNetBanner(true);
     return { ok: false, status: 0, data: { error: "Can't reach Duracash." } };
-  }
+  } finally { if (send) send.over(); }
 }
 
 // Runs fn on each item with at most `limit` running at once (R6-04: a phone's five photos go up
@@ -51,17 +74,25 @@ export async function inBatches(items, limit, fn, onDone = () => {}) {
 }
 
 // A file (or text, sent as a .txt) as the raw body, its name in X-Filename, as the job record's
-// uploads and the contract reader take it. {ok, status, data}, like postJson.
-export async function sendFile(path, body, name, type = "") {
+// uploads and the contract reader take it. {ok, status, data}, like postJson; unsure: no answer came,
+// so it may be there. opts.form as postJson; opts.signal stops it.
+export async function sendFile(path, body, name, type = "", { form = "", signal } = {}) {
+  const send = typeof body === "string" ? null : sendOf(path, { form, what: fileKey(body) });
+  const number = askNumber();
   try {
     const res = await fetch(path, {
-      method: "POST",
-      headers: { "Content-Type": type || (body && body.type) || "application/octet-stream", "X-Filename": encodeURIComponent(name || "file") },
+      method: "POST", signal,
+      headers: { "Content-Type": type || (body && body.type) || "application/octet-stream", "X-Filename": encodeURIComponent(name || "file"), ...dayHeader(), ...(send ? send.headers : {}) },
       body,
     });
-    return { ok: res.ok, status: res.status, data: await readJson(res), res };
+    const data = answers(await readJson(res), number);
+    // A file added to the Inbox or a job takes no other's place: one whose answer was lost, added again after it, is still that one.
+    if (send && res.ok && !path.startsWith("/api/import/file")) send.saved();
+    else if (send && (res.ok || data.first_saved)) send.done();
+    setNetBanner(false);
+    return { ok: res.ok, status: res.status, data, res, unsure: noAnswer(res, data) };
   } catch (_) {
-    setNetBanner(true);
-    return { ok: false, status: 0, data: { error: "Can't reach Duracash." } };
-  }
+    if (!(signal && signal.aborted)) setNetBanner(true);
+    return { ok: false, status: 0, data: { error: "Can't reach Duracash." }, unsure: true };
+  } finally { if (send) send.over(); }
 }

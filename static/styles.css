@@ -728,6 +728,8 @@ span.due-item { cursor: default; }
 .record-files { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .file-pick { position: relative; display: inline-flex; align-items: center; }
 .file-pick:focus-within { outline: 2px solid var(--copper); outline-offset: 2px; }
+/* A form on its way to the server (daily.js): it can't be typed in until the answer. */
+.card[inert] { opacity: 0.6; }
 .saved-result { background: var(--green-soft); border-radius: 8px; padding: 10px 12px; margin: 0 0 12px; }
 .job-records .top { align-items: center; }
 /* Tell us about the day (New job record): the box, and where each filled-in box came from. */

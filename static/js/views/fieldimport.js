@@ -233,7 +233,7 @@ export const actions = {
     clearForm("fieldmap");
     clearJobDetails();
     setState(r.data);
-    toast(`Imported ${done.records} job record${done.records === 1 ? "" : "s"} on ${done.jobs.join(", ")}.`);
+    toast(!done ? "This file was already imported. It wasn't imported twice." : `Imported ${done.records} job record${done.records === 1 ? "" : "s"} on ${done.jobs.join(", ")}.`);
     render();
     await loadFieldImports();
   },

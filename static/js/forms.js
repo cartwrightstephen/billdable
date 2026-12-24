@@ -7,8 +7,10 @@
 
 import { esc, centsFrom, commaProblem, dollarsText } from "./format.js";
 import { validate, tidy, zipStateQuestion } from "./validate.js";
+import { forgetSends, forgetAllSends } from "./sends.js";
 
 export const formDraft = {};   // form key -> {field name: text as typed}
+export const formFiles = {};   // form key -> {name: the File chosen}, for keptFileInput()'s boxes
 export const formErrors = {};  // form key -> {field name: message, _form: a message for no one field}
 // form key -> {field name: {value, from, check, why, quiet}}: what a form was filled in from (New job
 // record's "Tell us about the day"). from is shown under the box, check highlights it until it is
@@ -37,8 +39,10 @@ export function draftValue(key, name, fallback = "") {
 // Forget a form's typed values and errors (after it saved, or was cancelled).
 export function clearForm(key) {
   delete formDraft[key];
+  delete formFiles[key];
   delete formErrors[key];
   delete formMarks[key];
+  forgetSends(key);   // the next filling is another save (sends.js)
 }
 
 // One labelled field. label, help, placeholder, value and option texts are raw text and
@@ -73,6 +77,35 @@ export function field({ form, name, id, label, type = "text", required = false, 
   // A unit after the box, such as the % on retainage (Stephen, 10 Nov).
   if (suffix && !options && !multiline) control = `<span class="with-suffix">${control}<span class="suffix" aria-hidden="true">${esc(suffix)}</span></span>`;
   return `<div class="field${wide ? " span-2" : ""}${checked}"><label for="${id}"${helpKey ? ` data-help="${esc(helpKey)}"` : ""}>${esc(label)}${required ? ' <span class="req">*</span>' : ""}</label>${control}${help ? `<span class="sub field-help" id="${id}-help">${esc(help)}</span>` : ""}${mark}<span class="field-error" id="${id}-err">${esc(err)}</span></div>`;
+}
+
+// A tick box that is part of what is being filled in: like typed text, it stays through a redraw
+// (formDraft holds "1" or ""). Only a box drawn here is remembered. An agreement ("I accept",
+// "Text me", "I checked it") is never drawn here: the person ticks it each time.
+export function tickBox({ form, name, id, label, checked = false }) {
+  const on = !!draftValue(form, name, checked ? "1" : "");
+  return `<input type="checkbox" id="${id}" data-field="${esc(name)}" data-keep value="1"${on ? " checked" : ""}> ${esc(label)}`;
+}
+
+// A file box whose file stays chosen through a redraw (keepFiles puts it back once drawn). It isn't
+// one of formValues' values: chosenFile gives it.
+export function keptFileInput({ name, id, attrs = "" }) {
+  return `<input type="file" id="${id}" data-keep-file="${esc(name)}"${attrs ? " " + attrs : ""}>`;
+}
+export function chosenFile(key, name) {
+  const box = document.querySelector(`[data-form-key="${key}"] [data-keep-file="${name}"]`);
+  return (box && box.files && box.files[0]) || (formFiles[key] || {})[name] || null;
+}
+export function keepFiles(root) {
+  root.querySelectorAll("[data-keep-file]").forEach(box => {
+    const file = (formFiles[box.closest("[data-form-key]")?.dataset.formKey] || {})[box.dataset.keepFile];
+    if (!file || box.files.length) return;
+    try {
+      const put = new DataTransfer();
+      put.items.add(file);
+      box.files = put.files;
+    } catch (_) { /* an older browser: the box shows no name, and chosenFile still gives the file */ }
+  });
 }
 
 // Dollars: a text box (so "$48,500" and "48,500.00" both work), shown as "$48,500.00" once
@@ -166,20 +199,22 @@ export function refuseForm(key, errors) {
 // The values of a form's fields, by name, as typed (trimmed).
 export function formValues(key) {
   const out = {};
-  document.querySelectorAll(`[data-form-key="${key}"] [data-field]`).forEach(i => { out[i.dataset.field] = i.value.trim(); });
+  document.querySelectorAll(`[data-form-key="${key}"] [data-field]`).forEach(i => { out[i.dataset.field] = i.type === "checkbox" && !i.checked ? "" : i.value.trim(); });
   return out;
 }
 
-// Once, at start-up: remember what is typed, clear a field's error as it is fixed, and show
+// Once, at start-up: remember what is typed, ticked (tickBox) or chosen (keptFileInput), clear a field's error as it is fixed, and show
 // dollars as "$48,500.00" when the box is left.
 export function watchForms(root = document) {
   const remember = (e) => {
     const el = e.target;
-    const form = el && el.dataset && el.dataset.field && el.closest("[data-form-key]");
+    const form = el && el.dataset && (el.dataset.field || el.dataset.keepFile) && el.closest("[data-form-key]");
     if (!form) return;
     const key = form.dataset.formKey;
-    // A password is never kept: a re-render shows its box empty.
-    if (el.type !== "password" && el.type !== "checkbox") (formDraft[key] ||= {})[el.dataset.field] = el.value;
+    if (el.dataset.keepFile) { (formFiles[key] ||= {})[el.dataset.keepFile] = (el.files && el.files[0]) || null; return; }
+    // A password is never kept: a re-render shows its box empty. Nor is a tick, unless it is tickBox()'s.
+    if (el.type === "checkbox") { if (el.dataset.keep !== undefined) (formDraft[key] ||= {})[el.dataset.field] = el.checked ? "1" : ""; }
+    else if (el.type !== "password") (formDraft[key] ||= {})[el.dataset.field] = el.value;
     // A box filled in from someone's words, now changed by hand: it has been looked at.
     const mark = (formMarks[key] || {})[el.dataset.field];
     if (mark && mark.check) {
@@ -258,6 +293,8 @@ export function askZipState(form) {
 // Forget every form (moving to another page).
 export function clearAllForms() {
   for (const k of Object.keys(formDraft)) delete formDraft[k];
+  for (const k of Object.keys(formFiles)) delete formFiles[k];
   for (const k of Object.keys(formErrors)) delete formErrors[k];
   for (const k of Object.keys(formMarks)) delete formMarks[k];   // else an emptied box still says where its words came from
+  forgetAllSends();
 }

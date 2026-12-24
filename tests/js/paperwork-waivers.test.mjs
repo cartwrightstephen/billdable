@@ -77,13 +77,13 @@ test("the waiver page asks for the signed form before it sends, and says what th
 
 test("a signed waiver not said to be for a pay app asks which; one not needed shows its reason (B1, B2)", () => {
   page.setMe({ name: "Pat", company_id: "co-p", role: "owner" });
-  const which = { kind: "unconditional_progress", status: "Which pay app?", record_label: "Lien waiver signed", record_id: "rec-9" };
+  const which = { kind: "unconditional_progress", status: "Which pay app?", record_label: "Lien waiver signed", record_id: "rec-9", by_kind: { unconditional_progress: { record_id: "rec-9", label: "Lien waiver signed", which: true } } };
   const j = job({ waiver_state: "GA", invoices: [
     { id: "i1", number: "PA-1", status: "paid", amount_cents: 450000, waiver_due: false, waiver_sent: false, waiver_not_needed: { reason: "Handed to Dee on site", by: "Pat" },
       waiver_stages: { conditional: { kind: "conditional_progress", status: "Sent" }, unconditional: { kind: "", status: "Not needed", reason: "Handed to Dee on site" } } },
     { id: "i2", number: "PA-2", status: "paid", amount_cents: 450000, waiver_due: true, waiver_sent: false, waiver_stages: { conditional: {}, unconditional: which } },
   ], retainage_waivers: [{ id: "rw-1", amount_cents: 40000, at: "2026-10-22T12:00:00+00:00", kind: "unconditional_progress", waiver_due: true, waiver_sent: false,
-    on_file: false, waiver_which: true, waiver_record_label: "Lien waiver signed", waiver_record_id: "rec-9" }] });
+    on_file: false, waiver_which: true, waiver_record_label: "Lien waiver signed", waiver_record_id: "rec-9", by_kind: { unconditional_progress: { record_id: "rec-9", label: "Lien waiver signed", which: true } } }] });
   core.setState({ company: { name: "Pine" }, jobs: [j], payers: [], files: [] });
   const rows = waiverRows(j);
   assert.deepEqual(rows.map(r => [r.label, r.due, r.notNeeded, r.which]), [["PA-1", false, "Handed to Dee on site", false], ["PA-2", true, "", true],
@@ -117,8 +117,8 @@ test("This waiver is for it reads its own row's picker, not the first one on the
 
 test("an older job-level waiver still owed is its own row, and a choice in Which pay app?", () => {
   page.setMe({ name: "Pat", company_id: "co-p", role: "owner" });
-  const which = { kind: "unconditional_progress", status: "Which pay app?", record_label: "Waiver signed", record_id: "rec-7" };
-  const j = job({ waiver_state: "GA", retainage_waivers: [], legacy_waiver: { on_file: false, which: true, record_label: "Waiver signed", record_id: "rec-7" },
+  const which = { kind: "unconditional_progress", status: "Which pay app?", record_label: "Waiver signed", record_id: "rec-7", by_kind: { unconditional_progress: { record_id: "rec-7", label: "Waiver signed", which: true } } };
+  const j = job({ waiver_state: "GA", retainage_waivers: [], legacy_waiver: { on_file: false, which: true, record_label: "Waiver signed", record_id: "rec-7", by_kind: { unconditional_progress: { record_id: "rec-7", label: "Waiver signed", which: true } } },
     invoices: [{ id: "i2", number: "PA-2", status: "paid", amount_cents: 450000, waiver_due: true, waiver_sent: false, waiver_stages: { conditional: {}, unconditional: which } }] });
   core.setState({ company: { name: "Pine" }, jobs: [j], payers: [], files: [] });
   assert.deepEqual(waiverRows(j).map(r => [r.label, r.due, r.which]), [["PA-2", true, true], ["Earlier payment", true, true]]);
