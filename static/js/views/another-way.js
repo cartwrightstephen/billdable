@@ -307,4 +307,3 @@ export const actions = {
   "copy-figure": (el) => copyText(el.dataset.copy, el),
   "copy-sheet": (el) => { const got = sheets[el.dataset.inv]; return got && got.sheet ? copyText(sheetTsv(got.sheet), el) : null; },
 };
-
