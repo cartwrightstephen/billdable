@@ -5109,6 +5109,7 @@ JOB_ACTIONS = {
     "edit-record": (True, lambda h, st, j, i, c: _stays_private(c, st, lambda: domain.edit_record(st, j, i, _text(c.body, "label"), _text(c.body, "kind"), c.actor, _text(c.body, "note") if "note" in c.body else None,
                                                                           answerer=_answerer(c, st), hidden=profiles.hidden_records(c.user, st)))),
     "attach-record": (True, lambda h, st, j, i, c: domain.attach_record_to_packet(st, j, i, _text(c.body, "record_id"), c.actor, read_file=_file_reader(c.company_id, c.read_ahead),
+    "pencil-fixed": (False, lambda h, st, j, i, c: domain.ask_for_signatures(st, j, c.actor)),
                                                                                    looked=c.body.get("looked") is True, answer=_text(c.body, "answer"), answerer=_answerer(c, st))),
     "packet-confirm": (True, lambda h, st, j, i, c: domain.confirm_packet_item(st, j, i, c.actor, looked=c.body.get("looked") is True, read_file=_file_reader(c.company_id, c.read_ahead),
                                                                                 shown=_shown(c.body), answer=_text(c.body, "answer"), answerer=_answerer(c, st))),

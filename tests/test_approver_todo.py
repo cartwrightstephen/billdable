@@ -111,11 +111,35 @@ class Rows(Case):
         # The fix is a document, so the draft keeps its number and the client's answer.
         self.attach()
         self.assertEqual(self.said("u-ana"), [("sign", "To sign")])
-        self.assertIn("The client wanted changes: Send the new insurance. The draft has changed since.", self.rows("u-own")[0]["text"])
+        self.assertIn("The client wanted changes: Send the new insurance. Fixed since.", self.rows("u-own")[0]["text"])
         self.assertNotIn("Fix it", self.rows("u-own")[0]["text"])
         self.assertEqual(self.inv["pencil_status"], "corrections", "what they said is kept")
         # One answered before the version was kept waits as it did.
         self.inv.pop("pencil_answer_stamp")
+        self.assertEqual(self.said("u-ana"), [("ready", "Waiting for Ana's signature")])
+
+    def test_a_fix_the_draft_does_not_show_is_said_and_then_asked_to_be_signed(self):
+        self.approvers("u-ana", "u-ben")
+        self.sign("u-ben")
+        with self.assertRaises(domain.GateError):
+            domain.ask_for_signatures(self.state, self.job["id"], "Sam")
+        domain.send_pencil(self.state, self.job["id"], "Sam")
+        domain.record_pencil_response(self.state, self.job["id"], False, "The address is 14 Pine St", "Sam")
+        self.job["address"] = "14 Pine St"
+        (row,) = self.rows("u-own")
+        self.assertEqual((row["fix"], self.said("u-ana")), ("1", [("ready", "Waiting for Ana's signature")]))
+        domain.ask_for_signatures(self.state, self.job["id"], "Sam"), domain.ask_for_signatures(self.state, self.job["id"], "Sam")
+        self.assertEqual(self.said("u-ana"), [("sign", "To sign")])
+        self.assertIn("1 pay app to sign", self.digest("u-ana", False, ["approve_payapps"])[0])
+        (row,) = self.rows("u-own")
+        self.assertNotIn("fix", row)
+        self.assertIn("The client wanted changes: The address is 14 Pine St. Fixed since.", row["text"])
+        self.assertEqual(self.said("u-ben"), [("ready", "Waiting for Ana's signature")], "Ben's signature stays")
+        self.assertEqual([a["detail"] for a in self.state["audit"] if a["action"] == "pencil_fixed"],
+                         [f"Sam marked the client's changes to {self.inv['number']} as fixed and asked for signatures."])
+        # A second round of changes waits again.
+        domain.send_pencil(self.state, self.job["id"], "Sam")
+        domain.record_pencil_response(self.state, self.job["id"], False, "And the phone", "Sam")
         self.assertEqual(self.said("u-ana"), [("ready", "Waiting for Ana's signature")])
 
     def test_a_due_date_set_while_it_waited_goes_once_it_can_be_sent(self):
@@ -213,7 +237,7 @@ class PageAgrees(Case):
         # The client wanted changes: before the fix, and after it.
         domain.send_pencil(self.state, self.job["id"], "Sam")
         domain.record_pencil_response(self.state, self.job["id"], False, "Send the insurance", "Sam")
-        for words in ("Fix it, then", "The draft has changed since."):
+        for words in ("Fix it, then", "Fixed since."):
             out = subprocess.run(["node", "--input-type=module", "-e", code, jobs_js], input=json.dumps(domain.job_view(self.state, self.job)), capture_output=True, text=True)
             self.assertEqual(json.loads(out.stdout), self.rows("u-own")[0]["text"])
             self.assertIn(words, self.rows("u-own")[0]["text"])
@@ -266,6 +290,26 @@ class Http(ServerCase):
         self.assertEqual((self.rows(self.ana), self.rows(self.owner)), ([("ready", "Ready to send")],) * 2)
         self.progress("0.5")
         self.assertEqual(self.rows(self.ana), [("sign", "To sign")])
+
+    def test_the_step_and_the_questions_over_http(self):
+        said = lambda out: [(r["kind"], r.get("fix", "")) for r in out["today_rows"] if r["kind"] in ("sign", "ready")]
+        self.request("POST", f"/api/jobs/{self.job_id}/pencil", {}, cookie=self.owner)
+        _, out = self.request("POST", f"/api/jobs/{self.job_id}/pencil-response", {"agreed": False, "note": "The address"}, cookie=self.owner)
+        self.assertEqual(said(out), [("ready", "1")])
+        res, out = self.request("POST", f"/api/jobs/{self.job_id}/pencil-fixed", {}, cookie=self.owner)
+        self.assertEqual((res.status, said(out)), (200, [("ready", "")]), out)
+        self.assertEqual(self.rows(self.ana), [("sign", "To sign")])
+        # A payment typed twice is asked about, and saved when the answer is that they are two.
+        inv = out["jobs"][0]["invoices"][-1]
+        with server.company_lock(self.company):
+            state = server.load_company(self.company)
+            state["jobs"][0]["invoices"][-1]["status"] = "sent"
+            server.save_company(self.company, state)
+        typed = {"amount_cents": 10_000, "reference": "CHK 2207", "invoice_id": inv["id"], "received_on": "2026-11-02"}
+        for body, status in ((typed, 200), ({**typed, "reference": "02207"}, 409), ({**typed, "reference": "02207", "separate": True}, 200)):
+            res, out = self.request("POST", f"/api/jobs/{self.job_id}/match-payment", body, cookie=self.owner)
+            self.assertEqual((res.status, out.get("same_payment", False)), (status, status == 409), out)
+        self.assertEqual(len(out["jobs"][0]["payments"]), 2)
 
     def test_a_repeated_save_answers_with_the_approvers_own_row(self):
         res, _ = self.request("POST", "/api/approvers", {"user_ids": [self.ana_user["id"]]}, cookie=self.owner)

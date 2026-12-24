@@ -78,7 +78,9 @@ export function rowButtons(r, perms) {
   const dismiss = DISMISSABLE.includes(r.kind) ? `<button class="btn small secondary" data-action="dismiss-row" data-id="${r.job_id}" data-key="${r.key}">${r.kind === "no_record" ? "Dismiss for today" : "Dismiss"}</button>` : "";
   const talked = r.kind === "follow_up" ? `<button class="btn small secondary" data-action="daily-conversation" data-id="${r.job_id}">Note a conversation</button>` : "";
   const open = OPENS_JOB.includes(r.kind) ? "" : `<button class="btn small secondary" data-action="open-job" data-id="${r.job_id}">Open</button>`;
-  return main + talked + dismiss + open;
+  // The client wanted changes: said to be made, its approvers are asked to sign.
+  const fixed = r.fix ? `<button class="btn small secondary" data-action="pencil-fixed" data-id="${r.job_id}">Fixed, ask for signatures</button>` : "";
+  return main + fixed + talked + dismiss + open;
 }
 
 // One To Do row's buttons: a row the jobs make keeps its own (rowButtons); a task added by hand

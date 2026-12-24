@@ -1066,9 +1066,23 @@ def send_pencil(state: dict[str, Any], job_id: str, actor: str = "owner") -> dic
 
 def pencil_fixed(state: dict[str, Any], job: dict[str, Any], draft: dict[str, Any]) -> bool:
     """The client wanted changes and the draft has changed since (its amounts, lines, period or
-    files): it can be signed. One answered before the version was kept waits as it did."""
+    files), or a person said it is fixed (ask_for_signatures): it can be signed. One answered before
+    the version was kept waits as it did."""
     stamp = draft.get("pencil_answer_stamp")
-    return draft.get("pencil_status") == "corrections" and bool(stamp) and stamp != approval_stamp(state, job, draft)
+    return draft.get("pencil_status") == "corrections" and (bool(draft.get("pencil_fixed_at")) or bool(stamp) and stamp != approval_stamp(state, job, draft))
+
+
+def ask_for_signatures(state: dict[str, Any], job_id: str, actor: str = "owner") -> dict[str, Any]:
+    """The client's changes are made, or they dropped them: a person says so where the draft itself
+    shows no change (an address, say), and its approvers are asked. Signatures given stay."""
+    job = _open_job(state, job_id)
+    draft = next((inv for inv in job["invoices"] if inv["status"] in DRAFT_STATUSES), None)
+    if not draft or draft.get("pencil_status") != "corrections":
+        raise GateError("The client isn't waiting for changes to this draft.")
+    if not pencil_fixed(state, job, draft):
+        draft["pencil_fixed_at"], draft["pencil_fixed_by"] = utcnow(), actor
+        audit(state, job_id, "pencil_fixed", f"{actor} marked the client's changes to {draft['number']} as fixed and asked for signatures.", actor)
+    return job
 
 
 def record_pencil_response(state: dict[str, Any], job_id: str, agreed: bool, note: str = "", actor: str = "owner") -> dict[str, Any]:
@@ -1084,6 +1098,7 @@ def record_pencil_response(state: dict[str, Any], job_id: str, agreed: bool, not
     job["external_status"] = None
     if not agreed and draft["pencil_note"]:
         suggest_packet_item(state, job["payer_id"], draft["pencil_note"], "pencil-copy changes", job["name"])
+    draft.pop("pencil_fixed_at", None), draft.pop("pencil_fixed_by", None)   # said of an earlier answer
     what = "agreed to" if agreed else "asked for corrections on"
     audit(state, job_id, "pencil_response", f"{actor} recorded that the client {what} the draft of {draft['number']} sent for their review. {draft['pencil_note']}".strip(), actor)
     return job
@@ -3595,7 +3610,7 @@ def today_rows(state: dict[str, Any], now: datetime | None = None, today: date |
             if unsigned:
                 signs = signature_words([p["name"] for p in unsigned])
                 add(2.2, "ready", job, f"Waiting for {signs}", "copper", f"{what} to {to} needs {signs}. {said}{email}Review & send once it is signed.",
-                    "Review & send", page, invoice_id=draft["id"], due=cutoff_day, waits="1")
+                    "Review & send", page, invoice_id=draft["id"], due=cutoff_day, waits="1", **({"fix": "1"} if changes else {}))
             else:
                 add(1, "ready", job, "Ready to send", "green", f"{what} to {to} is ready. {said}{email}Review & send.", "Review & send", page,
                     invoice_id=draft["id"], due=cutoff_day)
