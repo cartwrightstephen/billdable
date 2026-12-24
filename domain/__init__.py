@@ -23,6 +23,7 @@ from typing import Any
 import delivery
 import doc_check
 import payapp_pdf
+import prompt_pay
 import sov
 import trial
 from domain.trail import AUDIT_FIELDS, _audit_hash, audit, check_audit, seal_audit  # noqa: F401  (re-exported)
@@ -840,6 +841,10 @@ def draft_invoice(
             invoice["revisions"], invoice["revised_at"] = deepcopy(replaces["revisions"]), replaces.get("revised_at")
         if replaces.get("qbo"):   # its QuickBooks invoice moves with it, so sending it there again updates that one (qbo_sync.push)
             invoice["qbo"] = replaces.pop("qbo")
+        # So do the payments taken off it: they stay off, and can be recorded again (takeoff.py).
+        for gone in job.get("payments_taken_off") or []:
+            if gone.get("invoice_id") == replaces["id"]:
+                gone["invoice_id"] = invoice["id"]
     job.pop("sov_replaced_draft", None)
     if period and period.get("kept"):
         invoice["sov_overrides"] = period["kept"]
@@ -1063,6 +1068,27 @@ def send_pencil(state: dict[str, Any], job_id: str, actor: str = "owner") -> dic
     return job
 
 
+def pencil_fixed(state: dict[str, Any], job: dict[str, Any], draft: dict[str, Any]) -> bool:
+    """The client wanted changes and the draft has changed since (its amounts, lines, period or
+    files), or a person said it is fixed (ask_for_signatures): it can be signed. One answered before
+    the version was kept waits as it did."""
+    stamp = draft.get("pencil_answer_stamp")
+    return draft.get("pencil_status") == "corrections" and (bool(draft.get("pencil_fixed_at")) or bool(stamp) and stamp != approval_stamp(state, job, draft))
+
+
+def ask_for_signatures(state: dict[str, Any], job_id: str, actor: str = "owner") -> dict[str, Any]:
+    """The client's changes are made, or they dropped them: a person says so where the draft itself
+    shows no change (an address, say), and its approvers are asked. Signatures given stay."""
+    job = _open_job(state, job_id)
+    draft = next((inv for inv in job["invoices"] if inv["status"] in DRAFT_STATUSES), None)
+    if not draft or draft.get("pencil_status") != "corrections":
+        raise GateError("The client isn't waiting for changes to this draft.")
+    if not pencil_fixed(state, job, draft):
+        draft["pencil_fixed_at"], draft["pencil_fixed_by"] = utcnow(), actor
+        audit(state, job_id, "pencil_fixed", f"{actor} marked the client's changes to {draft['number']} as fixed and asked for signatures.", actor)
+    return job
+
+
 def record_pencil_response(state: dict[str, Any], job_id: str, agreed: bool, note: str = "", actor: str = "owner") -> dict[str, Any]:
     """Record what the payer said about the pencil copy. Corrections go in the note."""
     job = _open_job(state, job_id)
@@ -1072,6 +1098,8 @@ def record_pencil_response(state: dict[str, Any], job_id: str, agreed: bool, not
     draft["pencil_status"] = "agreed" if agreed else "corrections"
     draft["pencil_note"] = (note or "").strip()[:2000]
     draft["pencil_answered_at"] = utcnow()
+    draft.pop("pencil_fixed_at", None), draft.pop("pencil_fixed_by", None)   # said of an earlier answer
+    draft["pencil_answer_stamp"] = approval_stamp(state, job, draft)   # the version they answered (pencil_fixed)
     job["external_status"] = None
     if not agreed and draft["pencil_note"]:
         suggest_packet_item(state, job["payer_id"], draft["pencil_note"], "pencil-copy changes", job["name"])
@@ -1559,16 +1587,16 @@ def _period_end_day(value: Any) -> tuple[int, str]:
     return day, ""
 
 
-def payment_due_on(payer: dict[str, Any], sent_on: Any = "") -> str:
+def payment_due_on(payer: dict[str, Any], sent_on: Any = "", day: str = "") -> str:
     """When payment is due on a pay app going out today (or sent_on, YYYY-MM-DD, the sender's own
     day: local_today): the client's payment terms in calendar days from then (R4-04), moved to the
     next business day when it lands on a weekend or a US federal holiday (Nov 26). "" without terms.
-    Nov 26 + net 60 is Jan 25: the walkthrough's date was right, only shown as 2027-01-25."""
+    Nov 26 + net 60 is Jan 25: the walkthrough's date was right, only shown as 2027-01-25.
+    day: the day one submitted another way went, already checked (submission_details)."""
     terms = _int_or(payer.get("payment_terms_days"), None)
     if not terms:
         return ""
-    day = date.fromisoformat(local_today(sent_on))
-    return business_day_on_or_after(day + timedelta(days=terms)).isoformat()
+    return business_day_on_or_after(date.fromisoformat(day or local_today(sent_on)) + timedelta(days=terms)).isoformat()
 
 
 def _long_day(iso: Any) -> str:
@@ -1584,6 +1612,8 @@ def review_stamp(state: dict[str, Any], job: dict[str, Any], invoice: dict[str, 
     """What Review & send showed: the pay app, its amount and the files going. Sent back with
     Approve & send, so a change made since (in another session) asks for a fresh look."""
     what = [invoice["id"], str(invoice["amount_cents"]), *_packet_file_ids(state, job, invoice)]
+    if notice := prompt_pay.notice_text(state, job, invoice):   # the setting changed since: its PDF says more, or less
+        what.append(notice)
     return hashlib.sha256("|".join(what).encode()).hexdigest()[:16]
 
 
@@ -1600,9 +1630,10 @@ def _need_waiver_answers(state: dict[str, Any], job: dict[str, Any], packet: lis
 def approve_and_send(
     state: dict[str, Any], job_id: str, actor: str = "owner", link_base: str | None = None, company_id: str = "",
     unconditional_override: str = "", reviewed: str | None = None, read_file: Any = None, soft_checks: Any = None,
-    today: Any = "", client_form_check: Any = None, check_only: bool = False,
+    today: Any = "", client_form_check: Any = None, check_only: bool = False, outside: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Send the open draft. check_only runs every check and stops before anything goes: the page
+    """Send the open draft. outside: it was submitted another way (domain/another_way.py), so the same
+    checks and dates, and no email to anyone. check_only runs every check and stops before anything goes: the page
     asks it first, so what stands in the way shows before "Email PA-x?" is asked (Nov 27 hunt). A signed unconditional waiver going with it is refused (M14) unless
     unconditional_override gives the reason (the server lets only an owner give one); the
     override is kept on the pay app and in the audit. reviewed is the stamp of what Review & send
@@ -1649,7 +1680,8 @@ def approve_and_send(
         raise GateError(f"{invoice['number']} changed since you opened it. Look it over again, then send." if reviewed
                         else f"Open {invoice['number']} and look it over, then send.", extra={"review_changed": True, "invoice_id": invoice["id"]})
     payer = _payer(state, job["payer_id"])
-    to = _send_to(payer)
+    went = submission_details(job, invoice, outside, today) if outside is not None else None
+    to = "" if went else _send_to(payer)
     _need_waiver_answers(state, job, invoice.get("packet") or [], invoice.get("extra_record_ids") or [], invoice.get("excluded_file_ids") or [], read_file)
     _no_early_final_waiver(job, _finals_going(job, invoice.get("packet") or [], invoice.get("extra_record_ids") or [],
                                               invoice.get("excluded_file_ids") or []), f"with {invoice['number']}")
@@ -1690,18 +1722,19 @@ def approve_and_send(
         return job
     # The signatures go with it as they are now; nothing after this changes them (Stephen, 18 Nov).
     freeze_approvals(state, job, invoice)
+    prompt_pay.keep_notice(state, job, invoice, utcnow())   # the interest notice its PDF carries, as it goes
     invoice["status"] = "sent"
-    invoice["sent_at"] = utcnow()
+    invoice["sent_at"] = went.pop("sent_at") if went else utcnow()
     # The sender's own day (today, the page's date): the date printed on the pay app, and the day
     # a Georgia waiver going with it starts its 90 days. sent_at is UTC: a US evening is tomorrow there.
-    invoice["sent_on"] = local_today(today)
+    invoice["sent_on"] = went["on"] if went else local_today(today)
     invoice["approved_by"] = actor   # shown as "sent by" (R4-05)
     _settlements_follow(state, job, f"{invoice['number']} went out")
     # The contract as it went out: later change orders and releases don't change this pay app.
     invoice["contract_at_send"] = payapp_pdf.contract_terms(job)
     # The customer's payment terms set a due date from the day it goes out (R4-04), the sender's
     # own day (today), on a business day (Nov 26).
-    due = payment_due_on(payer, today)
+    due = payment_due_on(payer, today, day=invoice["sent_on"])
     if due:
         invoice["due_on"] = due
     # The first stage of the waiver (M13): the conditional type that went with the pay app.
@@ -1721,8 +1754,15 @@ def approve_and_send(
         invoice["unconditional_override"] = {"by": actor, "at": utcnow(), "reason": override,
                                              "record_ids": [r["id"] for r in unconditional]}
         audit(state, job_id, "unconditional_override",
-              f"{actor} sent {invoice['number']} with an unconditional waiver attached ({', '.join(r['label'] for r in unconditional)}): {override}.", actor)
-    job["external_status"] = f"Submitted to {payer['name']}, awaiting {payer['approver']}"
+              f"{actor} {'submitted' if went else 'sent'} {invoice['number']} with an unconditional waiver attached ({', '.join(r['label'] for r in unconditional)}): {override}.", actor)
+    if went:
+        # Nobody is emailed, and no link to a client page is made: one is if a follow-up is sent.
+        invoice["submitted"] = {**went, "at": utcnow(), "by": actor, "file_ids": _packet_file_ids(state, job, invoice)}
+        job["external_status"] = went_status(invoice, payer)
+        audit(state, job_id, "submitted_another_way",
+              f"{actor} recorded {invoice['number']} for {money(invoice['amount_cents'])}: {submitted_text(invoice)}. Duracash emailed nobody.", actor)
+        return job
+    job["external_status"] = went_status(invoice, payer)
     subject = pay_app_subject(state, job, invoice)
     files = _packet_file_ids(state, job, invoice)
     body = _pay_app_email(state, job, invoice, payer, files, actor, payer_link(invoice, link_base, company_id))
@@ -1743,6 +1783,13 @@ def _aware(iso: str) -> datetime:
     return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
 
+def _noted_since(job: dict[str, Any], oldest: dict[str, Any]) -> bool:
+    """A conversation noted a date to check again, about this pay app: after its last follow-up, or
+    after it was sent or recorded as submitted (its typed day can be before a talk about an earlier
+    pay app). The days between follow-ups still count from the day it went."""
+    return bool(job.get("expected_payment_on")) and (job.get("contact_noted_at") or "") >= (oldest.get("last_follow_up_at") or locked_at(oldest))
+
+
 def follow_up_due(job: dict[str, Any], payer: dict[str, Any]) -> datetime | None:
     """When the next follow-up is due (R4-06): the customer's days between follow-ups after the
     last contact on the oldest unpaid pay app, or the date noted after a conversation (note_contact) when
@@ -1753,7 +1800,7 @@ def follow_up_due(job: dict[str, Any], payer: dict[str, Any]) -> datetime | None
     last = unpaid[0].get("last_follow_up_at") or unpaid[0].get("sent_at")
     if not last:
         return None
-    if job.get("expected_payment_on") and (job.get("contact_noted_at") or "") >= last:
+    if _noted_since(job, unpaid[0]):
         return datetime.combine(date.fromisoformat(job["expected_payment_on"]), datetime.min.time(), tzinfo=timezone.utc)
     due = _aware(last) + timedelta(days=_int_or(payer.get("follow_up_days"), 7))
     # Approved on the customer's page with a date to expect payment (R4-08): nothing to chase
@@ -1802,9 +1849,8 @@ def record_follow_up(
     due = follow_up_due(job, payer)
     if due and not early and datetime.now(timezone.utc) < due:
         # Say what holds it: a date noted after a call, the customer's approval, or the days between contacts.
-        last = oldest.get("last_follow_up_at") or oldest.get("sent_at") or ""
         promised = expected_payment(oldest)
-        if job.get("expected_payment_on") and (job.get("contact_noted_at") or "") >= last:
+        if _noted_since(job, oldest):
             why = f"a conversation on {job['contact_noted_at'][:10]} noted to check again then"
         elif promised and due.date() == promised + timedelta(days=1):
             why = f"{oldest.get('approved_by_payer') or payer['name']} approved it for payment by {promised.isoformat()}"
@@ -1824,7 +1870,7 @@ def record_follow_up(
     lead = "Following up" if count == 1 else f"{ORDINALS[count]} follow-up" if count in ORDINALS else f"Follow-up {count}"
     subject = f"{lead}: {numbers} — {job['name']}"
     owed = [(inv, _owed_on(job, inv)) for inv in unpaid]
-    listing = "; ".join(f"{inv['number']} {money(cents)} sent {sent_day(inv)}" for inv, cents in owed)
+    listing = "; ".join(f"{inv['number']} {money(cents)} {went_words(inv)} {sent_day(inv)}" for inv, cents in owed)
     if len(owed) > 1:
         listing += f"; total {money(sum(cents for _, cents in owed))}"
     usual = _int_or(payer.get("usual_approval_days"), 14)
@@ -1908,12 +1954,21 @@ def match_payment(
     received_on: str | None = None,
     qbo_payment_id: str | None = None,
     qbo_total_cents: int | None = None,
+    again_of: dict[str, Any] | None = None,
+    separate: bool | None = None,
+    path: str = "typed",
+    parts: Any = (),
 ) -> dict[str, Any]:
     """Record money received against a pay app. `received_on` (YYYY-MM-DD) is the date the books
     show, for imports; without it the payment is dated now. `qbo_payment_id` is QuickBooks' id
     for the payment (qbo.py) and `qbo_total_cents` its whole amount: one QuickBooks payment is
     recorded no more than its amount in the whole company, in parts when it was split over pay
-    apps (R5-03), and once when its amount isn't given."""
+    apps (R5-03), and once when its amount isn't given. again_of: the payment taken off that this
+    records again (takeoff.py). separate: False asks first when a payment already recorded may be
+    this one (samepay.py), naming it; True is a person's answer that they are two; None doesn't ask.
+    path: which way it comes in, for what is asked then (samepay.LIKE): "typed" by a person, or
+    "apply" for a row of Import. parts: the payments recorded from the other lines of one request, when
+    each line names its own pay app: one check paying several, a line for each, isn't asked about."""
     job = _open_job(state, job_id)
     qbo_payment_id = str(qbo_payment_id or "").strip()[:40] or None
     if qbo_payment_id:
@@ -1955,26 +2010,50 @@ def match_payment(
     if amount_cents > remaining:
         _refuse("", {"amount_cents": f"Enter no more than the {money(remaining)} still owed on {invoice['number']}. You entered {money(amount_cents)}."})
     reference = reference.strip() if isinstance(reference, str) else ""
+    if separate is False:
+        facts = pay_facts(ref=reference, cents=amount_cents, day=received_on or utcnow(), qbo_id=qbo_payment_id, pay_app=invoice["number"], sent=sent_day(invoice))
+        # The rest of a split check (payimport.js) is a part of it by its own words.
+
+        def its_part(how: str, m: dict[str, Any]) -> bool:
+            return how == "amount" and m["payment"].get("invoice_id") != invoice["id"] and any(m["payment"] is p for p in parts) \
+                and (m["facts"]["numbers"], m["facts"]["day"]) == (facts["numbers"], facts["day"])
+
+        like = recorded_like(state, job, invoice["id"], facts, "rest" if facts["rest"] else path, but=its_part)
+        if like:
+            ask_same_payment(*like)
     # Two QuickBooks payments with different ids are two payments, even with one reference ("ACH").
-    if reference and any(p.get("reference") == reference and not (qbo_payment_id and p.get("qbo_payment_id") and p["qbo_payment_id"] != qbo_payment_id)
-                         for p in job["payments"]):
+    def used_here(ref: str) -> bool:
+        return any(p.get("reference") == ref and not (qbo_payment_id and p.get("qbo_payment_id") and p["qbo_payment_id"] != qbo_payment_id) for p in job["payments"])
+
+    if reference and (separate is not None or qbo_payment_id) and used_here(reference):
+        # One check paying two pay apps, or ACH every month: named as the sync names it. Whether it is the same payment was asked above, or by the sync.
+        named = [f"{reference[:60 - len(end)]}{end}" for end in [f" {invoice['number']}", *(f" {invoice['number']} ({n})" for n in range(2, 100))]]
+        reference = next((ref for ref in named if not used_here(ref)), reference)
+    if reference and used_here(reference):
         _refuse("", {"reference": f"Use another reference: {reference} is already recorded on this job."})
     if not reference:
-        used = {p.get("reference") for p in job["payments"]}
+        used = {p.get("reference") for p in job["payments"] + (job.get("payments_taken_off") or [])}
         n = len(job["payments"]) + 1
         while f"manual-{n}" in used:
             n += 1
         reference = f"manual-{n}"
     payment = {
-        "id": f"pay-{len(job['payments']) + 1}",
+        "id": new_payment_id(job),
         "amount_cents": amount_cents,
         "reference": reference,
         "invoice_id": invoice["id"],
         "matched_at": f"{received_on}T12:00:00+00:00" if received_on and re.fullmatch(r"\d{4}-\d{2}-\d{2}", received_on) else utcnow(),
+        # When it was recorded, whatever day it came in: what went out since is after it (takeoff.py).
+        "recorded_at": utcnow(),
+        "recorded_by": actor,
+        "words_before": job.get("external_status"),   # what the job said, for taking this off again
     }
     if qbo_payment_id:
         payment["qbo_payment_id"] = qbo_payment_id
+        if whole:
+            payment["qbo_total_cents"] = whole
     job["payments"].append(payment)
+    payment_recorded_again(state, job, payment, again_of)
     collected_for_invoice = sum(p["amount_cents"] for p in job["payments"] if p["invoice_id"] == invoice["id"])
     late = ""
     if invoice["status"] == "paid":
@@ -2031,6 +2110,7 @@ def settle_short_pay(state: dict[str, Any], job_id: str, invoice_id: str, reason
     invoice["short_pay_reason"] = reason
     invoice["short_pay_at"] = utcnow()
     invoice["short_pay_by"] = actor
+    invoice["short_pay_payments"] = [p["id"] for p in job["payments"] if p["invoice_id"] == invoice["id"]]
     if _legacy_waiver_pending(job):
         job["legacy_waiver_pending"] = True
     invoice["status"] = "paid"
@@ -2323,8 +2403,9 @@ def set_waiver_type(state: dict[str, Any], job_id: str, record_id: str, kind: st
 
 
 def _sent_file_ids(state: dict[str, Any], job: dict[str, Any]) -> set[str]:
-    """Every file that has gone out in any email on this job, the pay-app emails included."""
-    return {fid for e in state.get("email_log", []) if e.get("job_id") == job["id"] for fid in e.get("attachments", [])}
+    """Every file that has gone out in any email on this job, the pay-app emails included, or with a
+    pay app submitted another way."""
+    return {fid for e in state.get("email_log", []) if e.get("job_id") == job["id"] for fid in e.get("attachments", [])} | submitted_file_ids(job)
 
 
 # The older job-level waiver (records from before per-pay-app waivers), as a waiver_for choice.
@@ -2824,15 +2905,26 @@ def chase_retainage(state: dict[str, Any], job_id: str, actor: str = "duracash",
     return job
 
 
+def _new_release_id(job: dict[str, Any]) -> str:
+    """Never one a release had before it was taken off: its signed waiver's record can still name it."""
+    used = {r["id"] for r in job.get("retainage_waivers") or []} | {p.get("release_id") for p in job.get("retainage_taken_off") or []}
+    n = len(job.get("retainage_waivers") or []) + 1
+    while f"rw-{n}" in used:
+        n += 1
+    return f"rw-{n}"
+
+
 def record_retainage_payment(
     state: dict[str, Any],
     job_id: str,
     amount_cents: int,
     reference: str = "",
     actor: str = "owner",
+    separate: bool | None = None,
 ) -> dict[str, Any]:
     """Record retainage the payer released. Kept apart from pay-app payments. Each release owes
-    its own lien waiver (M20): unconditional, on final payment only when the job is finished by it."""
+    its own lien waiver (M20): unconditional, on final payment only when the job is finished by it.
+    separate: as for match_payment; the same check can be recorded on a pay app already."""
     job = _open_job(state, job_id)
     # Retainage on a release pay app still a draft is paid on that pay app once it is sent.
     open_retainage = job_money(job)["retainage_open_cents"] - release_drafted_cents(job)
@@ -2843,15 +2935,19 @@ def record_retainage_payment(
     if amount_cents > open_retainage:
         raise GateError(f"{money(amount_cents)} is more than the {money(open_retainage)} retainage still open.")
     reference = reference.strip() if isinstance(reference, str) else ""
+    if separate is False:
+        like = recorded_like(state, job, "", pay_facts(ref=reference, cents=amount_cents, day=utcnow()), "typed")
+        if like:
+            ask_same_payment(*like)
     job["retainage_released_cents"] = job.get("retainage_released_cents", 0) + amount_cents
     now = utcnow()
     legacy = _legacy_waiver_pending(job)
-    job.setdefault("retainage_payments", []).append(
-        {"amount_cents": amount_cents, "reference": reference or "manual", "at": now, "recorded_by": actor}
-    )
     waivers = job.setdefault("retainage_waivers", [])
+    payment = {"id": new_payment_id(job, "ret", "retainage_payments", "retainage_taken_off"), "amount_cents": amount_cents, "reference": reference or "manual",
+               "at": now, "recorded_by": actor, "release_id": _new_release_id(job)}
+    job.setdefault("retainage_payments", []).append(payment)
     release = {
-        "id": f"rw-{len(waivers) + 1}", "amount_cents": amount_cents, "reference": reference or "manual", "at": now,
+        "id": payment["release_id"], "amount_cents": amount_cents, "reference": reference or "manual", "at": now,
         # Final only when the job is finished (suggested_waiver_kind). Releasing all the retainage
         # on a job half done is a progress waiver: it gives up no rights to the work still to bill.
         "kind": "unconditional_final" if suggested_waiver_kind(job).endswith("_final") else "unconditional_progress",
@@ -2934,6 +3030,9 @@ def job_view(state: dict[str, Any], job: dict[str, Any], today: date | None = No
             found = daily_record_for(state, job, rec["id"])
             if found:
                 rec["daily_record_id"] = found["id"]
+    # Take this payment off (takeoff.py) names each by its id, the ones recorded before they had one too.
+    for n, p in enumerate(out.get("retainage_payments") or []):
+        p["id"] = retainage_payment_id(p, n)
     out["payer"] = deepcopy(_payer(state, job["payer_id"]))
     out["retainage_usual"] = default_retainage_pct(out["payer"])   # the pay app warns at 0% (round 1, item 1)
     out["can_delete"] = can_delete_job(job)
@@ -2974,6 +3073,9 @@ def job_view(state: dict[str, Any], job: dict[str, Any], today: date | None = No
     for stored, inv in zip(job.get("invoices", []), out.get("invoices", [])):
         if stored.get("status") in DRAFT_STATUSES:
             inv["approval"] = approval_view(state, job, stored)
+            if stored.get("pencil_status") == "corrections":
+                inv["pencil_fixed"] = pencil_fixed(state, job, stored)
+            inv.pop("pencil_answer_stamp", None)
         elif stored.get("approvals_frozen_at"):
             inv["signatures"] = signed_approvals(state, job, stored)
         inv.pop("approvals", None)
@@ -2982,6 +3084,7 @@ def job_view(state: dict[str, Any], job: dict[str, Any], today: date | None = No
         out["recent_contact"], out["contact_total"] = contact_log(state, job["id"])
     # When each open pay app should be paid, and what became of its emails (domain/paydate.py, delivery.py).
     add_pay_predictions(state, job, out)
+    prompt_pay.add_view(state, job, out, today)   # Georgia prompt pay dates
     add_invoice_emails(state, job, out)
     return out
 
@@ -2997,7 +3100,7 @@ def payapp_figures(job: dict[str, Any], invoice: dict[str, Any]) -> dict[str, in
         earlier.add(inv.get("id"))
     received = sum(p["amount_cents"] for p in job.get("payments", []) if p.get("invoice_id") in earlier)
     # Less what went back by the time this one went out (a pay app not sent yet: by now).
-    sent = invoice.get("sent_at")
+    sent = locked_at(invoice)
     back = sum(int(s.get("returned_cents", s["cents"])) for s in job.get("overbilling_settled") or [] if not sent or str(s.get("at", "")) <= sent)
     figures["received_before"] = max(0, received - back)
     return figures
@@ -3270,9 +3373,10 @@ def email_moot(job: dict[str, Any], e: dict[str, Any]) -> str:
 
 
 def light_snapshot(state: dict[str, Any], now: datetime | None = None, perms: list[str] | None = None,
-                   today: Any = "") -> dict[str, Any]:
+                   today: Any = "", user_id: str | None = None) -> dict[str, Any]:
     """What /api/state sends: bounded by the open work, not by the company's whole history.
     perms: the signed-in person's permissions; a To Do row for one they don't hold is left out.
+    user_id: theirs, for the pay apps that wait on their signature (rows_with_perms).
     today: the day the page says it is where the person is (local_today: within a day of UTC's),
     so the To Do rows and dates match their day (Nov 27: "No job record yesterday" went by UTC)."""
     day = date.fromisoformat(local_today(today, now)) if today else None
@@ -3343,7 +3447,7 @@ def light_snapshot(state: dict[str, Any], now: datetime | None = None, perms: li
     out["pending_email_failures"] = len(failures)
     out["audit_total"] = len(state.get("audit", []))
     # Today's queue, drawn from the same rows as the daily email (R4-10).
-    out["today_rows"] = rows_with_perms(today_rows(state, now, today=day), perms)
+    out["today_rows"] = rows_with_perms(today_rows(state, now, today=day), perms, user_id)
     # The To Do list's own tasks (G5): open ones, and those done in the last 30 days.
     out["tasks"] = visible_tasks(state, now)
     out["task_assignments"] = deepcopy(state.get("task_assignments") or {})
@@ -3352,6 +3456,7 @@ def light_snapshot(state: dict[str, Any], now: datetime | None = None, perms: li
     out["paperwork_catalog"] = deepcopy(PAPERWORK_CATALOG)
     out["audit_chain"] = check_audit(state)
     out["trial"] = trial.status(state)
+    out["prompt_pay_words"] = prompt_pay.words()
     out["totals"] = {**_totals(full), "closed_collected_cents": closed_collected}
     if perms is not None and "sensitive_docs" not in perms:
         out = profiles.hide_sensitive_text(out, state)   # payroll's text too (H2)
@@ -3376,10 +3481,25 @@ def add_invoice_emails(state: dict[str, Any], job: dict[str, Any], view: dict[st
             inv["emails"] = mark_moot(state, [delivery.public({k: deepcopy(e[k]) for k in keep if k in e}) for e in reversed(mine[-10:])])
 
 
-def rows_with_perms(rows: list[dict[str, Any]], perms: list[str] | None) -> list[dict[str, Any]]:
+def rows_with_perms(rows: list[dict[str, Any]], perms: list[str] | None, user_id: str | None = None) -> list[dict[str, Any]]:
     """The rows this person is shown: a row with a perm (a change order to price, decision 2) only
-    for those who hold it. None: everyone's rows (tests, scripts)."""
-    return rows if perms is None else [r for r in rows if not r.get("perm") or r["perm"] in perms]
+    for those who hold it, and a pay app to sign (for_user) only for the one who signs it. Someone
+    who signs it and sends it sees the row to sign, not also the one that waits for signatures.
+    perms and user_id None: everyone's rows (tests, scripts)."""
+    if perms is None and user_id is None:
+        return rows
+    mine = [r for r in rows if (perms is None or not r.get("perm") or r["perm"] in perms)
+            and (not r.get("for_user") or r["for_user"] == user_id)]
+    to_sign = {r["invoice_id"] for r in mine if r.get("for_user")}
+    return [r for r in mine if not (r["kind"] == "ready" and r["invoice_id"] in to_sign)]
+
+
+def signature_words(names: list[str]) -> str:
+    """"Ana's signature", "Ana's and Ben's signatures", "3 signatures": who a pay app waits for
+    (static/js/format.js signatureWords says the same)."""
+    if len(names) > 2:
+        return f"{len(names)} signatures"
+    return " and ".join(f"{n}'s" for n in names) + (" signature" if len(names) == 1 else " signatures")
 
 
 def _day_words(value: Any) -> str:
@@ -3433,13 +3553,16 @@ def today_rows(state: dict[str, Any], now: datetime | None = None, today: date |
     co_id, email_id, item_id}. label and tone are the pill ("Ready to send", green); text the line
     under the job name; note a reason shown after it on Today only; button the main button's
     words (the app maps `kind` to what it does); path the app page that does it.
-    Kinds: email_failed, says_done, blocked, ready, waiver, not_billed, due_soon, new_job,
+    Kinds: email_failed, says_done, blocked, ready, sign, waiver, not_billed, due_soon, new_job,
     follow_up, approved, inbox. "approved" is a pay app the customer approved with a date to pay:
     waiting, not due, so it has no button.
     The To Do list (T3, G5) adds key (kind:job_id:item), due (YYYY-MM-DD: the client's next pay app
     cutoff for a pay app to send or bill, the follow-up day, the day the client said they'd pay,
     else today), ball_in_court ("us" or "client") and assignee_id/assignee_name
-    (domain/tasks.py decorate_rows)."""
+    (domain/tasks.py decorate_rows).
+    A pay app that waits on its approvers has one "sign" row for each who hasn't signed this
+    version, with for_user (their id) and for_name, and its "ready" row says who it waits for:
+    rows_with_perms gives each person theirs."""
     now = now or datetime.now(timezone.utc)
     today = today or now.date()   # the viewer's own day when the page sent it (light_snapshot)
     jobs = {j["id"]: j for j in state.get("jobs", []) if not j.get("closed")}
@@ -3508,11 +3631,32 @@ def today_rows(state: dict[str, Any], now: datetime | None = None, today: date |
                 invoice_id=draft["id"] if draft else "", co_id=only_co, due=cutoff_day,
                 packet_item_id=items[0].get("item_id", ""))
         elif draft:
-            changes = draft.get("pencil_status") == "corrections"
-            said = {"agreed": "The client agreed to it. ", "corrections": f"The client wants changes{': ' + draft['pencil_note'] if draft.get('pencil_note') else ''}. Fix it, then "}.get(draft.get("pencil_status"), "")
-            email = "" if str(payer.get("ap_email") or "").strip() else f"{'add' if changes else 'Add'} the pay app email for {payer.get('name', 'the client')}, then "
-            add(1, "ready", job, "Ready to send", "green", f"{draft['number']} for {money(draft['amount_cents'])} to {payer.get('approver') or payer.get('name', '')} is ready. "
-                f"{said}{email}Review & send.", "Review & send", f"/money/pay-app/{job['id']}/{draft['id']}", invoice_id=draft["id"], due=cutoff_day)
+            fixed = pencil_fixed(state, job, draft)
+            changes = draft.get("pencil_status") == "corrections" and not fixed
+            noted = f": {draft['pencil_note']}" if draft.get("pencil_note") else ""
+            said = {"agreed": "The client agreed to it. ", "corrections": f"The client wanted changes{noted}. Fixed since. " if fixed
+                    else f"The client wants changes{noted}. Fix it, then "}.get(draft.get("pencil_status"), "")
+            email = "" if str(payer.get("ap_email") or "").strip() or client_takes(payer) != "email" else f"{'add' if changes else 'Add'} the pay app email for {payer.get('name', 'the client')}, then "
+            what, to = f"{draft['number']} for {money(draft['amount_cents'])}", payer.get("approver") or payer.get("name", "")
+            page = f"/money/pay-app/{job['id']}/{draft['id']}"
+            # Its documents are in; the approvers sign this version before it can go (domain/jobrules.py).
+            unsigned = [p for p in approval_view(state, job, draft)["required"] if not p["approved_at"]] if draft["status"] == "awaiting_approval" else []
+            if unsigned:
+                signs = signature_words([p["name"] for p in unsigned])
+                add(2.2, "ready", job, f"Waiting for {signs}", "copper", f"{what} to {to} needs {signs}. {said}{email}Review & send once it is signed.",
+                    "Review & send", page, invoice_id=draft["id"], due=cutoff_day, waits="1", **({"fix": "1"} if changes else {}))
+            else:
+                add(1, "ready", job, "Ready to send", "green", f"{what} to {to} is ready. {said}{email}Review & send.", "Review & send", page,
+                    invoice_id=draft["id"], due=cutoff_day)
+            # Back to be corrected (revise.py): a signature given before that is cleared by the correction.
+            why = draft["revisions"][-1]["reason"].rstrip(".") if draft.get("revised_at") and draft.get("revisions") else ""
+            revised = f" It is back for revision: {why}. Check it is corrected, then sign." if why else ""
+            # One the client wants changed isn't asked for yet: the change would clear the signature.
+            # No due date of its own (so today): it is asked for now, as the daily email does, and
+            # the client's cutoff weeks away would keep it off the Dashboard's This week.
+            for p in [] if changes else unsigned:
+                add(1, "sign", job, "To sign", "amber", f"{draft['number']} for {job['name']} needs your signature. It is {money(draft['amount_cents'])} to {to}.{revised}",
+                    "Review & sign", page, invoice_id=draft["id"], for_user=p["id"], for_name=p["name"], perm=APPROVE_PERM)
         elif job.get("waiver_due") and not job.get("waiver_sent"):
             released = any(r.get("waiver_due") and not r.get("waiver_sent") for r in job.get("retainage_waivers", []))
             owing = [inv for inv in job["invoices"] if inv.get("waiver_due") and not inv.get("waiver_sent")]
@@ -3551,8 +3695,7 @@ def today_rows(state: dict[str, Any], now: datetime | None = None, today: date |
             else:
                 add(7, "finish", job, "Ready to finish", "green", "Ready to finish the job. Finish job.", "Finish job")
         # A cutoff makes the job's row more urgent, and says so.
-        if due_soon and len(out) > before:
-            row = out[-1]
+        for row in out[before:] if due_soon else []:
             cutoff = term_text("Pay app due to", style)
             if cutoff not in row["text"]:
                 row["text"] += f" {cutoff} {payer.get('name', '')} by {_day_words(due[0].isoformat())}."
@@ -3566,6 +3709,9 @@ def today_rows(state: dict[str, Any], now: datetime | None = None, today: date |
         # a note that it took effect (Georgia waivers, Nov 18; domain/gawaivers.py).
         for row in affidavit_rows(state, job, today):
             add(row.pop("rank"), row.pop("kind"), job, row.pop("label"), row.pop("tone"), row.pop("text"), "", perm=AFFIDAVIT_PERM, **row)
+        for row in prompt_pay.dashboard_rows(state, job, today):   # a pay app late by the dates entered, one row a job
+            add(row.pop("rank"), row.pop("kind"), job, row.pop("label"), row.pop("tone"), row.pop("text"), "See the dates",
+                f"/money/pay-app/{job['id']}/{row['invoice_id']}", perm=prompt_pay.ROW_PERM, **row)
         # A pay app sent and unpaid past the payer's follow-up window is its own row. One follow-up
         # names every unpaid pay app; after a logged conversation the row waits for the date
         # noted (R4-06).
@@ -3573,14 +3719,13 @@ def today_rows(state: dict[str, Any], now: datetime | None = None, today: date |
         if follow:
             unpaid = [i for i in invoices if i["status"] in OPEN_FOR_PAYMENT]
             oldest = unpaid[0]
-            last = oldest.get("last_follow_up_at") or oldest.get("sent_at") or ""
-            noted = bool(job.get("expected_payment_on")) and (job.get("contact_noted_at") or "") >= last
+            noted = _noted_since(job, oldest)
             promised = None if noted else expected_payment(oldest)
             if now >= follow:
                 names = f"{_pay_app_list(unpaid)} are unpaid; the oldest" if len(unpaid) > 1 else oldest["number"]
                 since = f", last follow-up {_day_words(oldest['last_follow_up_at'])}" if oldest.get("last_follow_up_at") else ""
                 add(4, "follow_up", job, "Follow up", "copper",
-                    f"{names} was sent {_day_words(sent_day(oldest))}{since}. Emails {payer.get('ap_email') or 'the client'}.",
+                    f"{names} was {went_words(oldest)} {_day_words(sent_day(oldest))}{since}. Emails {payer.get('ap_email') or 'the client'}.",
                     "Send follow-up", invoice_id=oldest["id"], due=follow.date().isoformat())
             # Approved on the customer's page (R4-08): no follow-up until the day after the date they gave.
             elif promised:
@@ -3663,31 +3808,36 @@ def cos_without_work(state: dict[str, Any], job: dict[str, Any]) -> list[dict[st
     return out
 
 
-def dismiss_row(state: dict[str, Any], job_id: str, key: str, actor: str = "owner") -> dict[str, Any]:
+def dismiss_row(state: dict[str, Any], job_id: str, key: str, actor: str = "owner", today: date | None = None) -> dict[str, Any]:
     """Dismiss a Dashboard row that only reminds (no job record that day, a change order with no
     work): kept by its key, so the same row for another day comes back. Old ones are let go."""
     job = _job(state, job_id)
     kind = str(key or "").split(":")[0]
-    if kind not in {"no_record", "co_no_work"} or not str(key).startswith(f"{kind}:{job_id}:"):
+    if kind not in {"no_record", "co_no_work", prompt_pay.KIND} or not str(key).startswith(f"{kind}:{job_id}:"):
         raise GateError("That reminder can't be dismissed.")
     kept = state.setdefault("dismissed_rows", {})
     cutoff = (datetime.now(timezone.utc) - timedelta(days=60)).isoformat()
-    for k in [k for k, v in kept.items() if str((v or {}).get("at") or "") < cutoff]:
+    # A pay app past due stays past due, so its dismissal is kept while its job is open.
+    live = tuple(f"{prompt_pay.KIND}:{j['id']}:" for j in state.get("jobs", []) if not j.get("closed"))
+    for k in [k for k, v in kept.items() if str((v or {}).get("at") or "") < cutoff and not k.startswith(live)]:
         kept.pop(k, None)
-    kept[str(key)[:120]] = {"by": actor, "at": utcnow()}
-    audit(state, job_id, "row_dismissed", f"{actor} dismissed the reminder on {job['name']}: " + ("no job record that day." if kind == "no_record" else "change order with no work recorded."), actor)
+    kept[str(key)[:120]] = {"by": actor, "at": utcnow(),
+                            **({"covers": prompt_pay.covers(state, job, today or datetime.now(timezone.utc).date())} if kind == prompt_pay.KIND else {})}
+    audit(state, job_id, "row_dismissed", f"{actor} dismissed the reminder on {job['name']}: " + ("no job record that day." if kind == "no_record" else "a pay app past due." if kind == prompt_pay.KIND else "change order with no work recorded."), actor)
     return job
 
 
 DIGEST_NOUNS = {
     "email_failed": ("email that didn't go out", "emails that didn't go out"), "says_done": ("job that may be done", "jobs that may be done"),
     "blocked": ("pay app missing supporting documents", "pay apps missing supporting documents"), "ready": ("pay app to send", "pay apps to send"),
+    "sign": ("pay app to sign", "pay apps to sign"), "waits": ("pay app waiting for a signature", "pay apps waiting for signatures"),
     "waiver": ("waiver", "waivers"), "due_soon": ("pay app due soon", "pay apps due soon"), "follow_up": ("follow-up", "follow-ups"),
     "not_billed": ("job to bill", "jobs to bill"), "new_job": ("new job to bill", "new jobs to bill"), "inbox": ("Inbox item", "Inbox items"),
     "closeout": ("job missing closeout documents", "jobs missing closeout documents"), "retainage": ("retainage to ask for", "retainages to ask for"),
     "finish": ("job ready to finish", "jobs ready to finish"), "finish_held": ("job held up before finishing", "jobs held up before finishing"),
     "co_info": ("change order to price", "change orders to price"),
     "affidavit": ("lien waiver near its 90 days, unpaid", "lien waivers near their 90 days, unpaid"),
+    "prompt_pay": ("job with a pay app past due", "jobs with a pay app past due"),
     "waiver_in_effect": ("lien waiver now in effect, unpaid", "lien waivers now in effect, unpaid"),
 }
 # Finishing is never urgent: these rows stay on the Dashboard, and the email names them once a week.
@@ -3729,7 +3879,7 @@ def daily_digest(state: dict[str, Any], base: str = "", now: datetime | None = N
         return r["kind"] not in WEEKLY_DIGEST_KINDS or _digest_week_day(by_id.get(r["job_id"]), now.date())
 
     # A row said once (a Georgia waiver now in effect) goes in the email on its day only.
-    rows = [r for r in rows_with_perms(today_rows(state, now), perms) if r["kind"] in DIGEST_NOUNS and due_now(r) and this_week(r)
+    rows = [r for r in rows_with_perms(today_rows(state, now), perms, user_id) if r["kind"] in DIGEST_NOUNS and due_now(r) and this_week(r)
             and (r.get("digest_on") or day) == day]
     if team_perms is not None:
         # A row assigned to someone whose permissions don't cover it (a change order to price, for
@@ -3742,7 +3892,8 @@ def daily_digest(state: dict[str, Any], base: str = "", now: datetime | None = N
         return None
     counts: dict[str, int] = {}
     for r in rows:
-        counts[r["kind"]] = counts.get(r["kind"], 0) + 1
+        noun = "waits" if r.get("waits") else r["kind"]
+        counts[noun] = counts.get(noun, 0) + 1
     style = billing_style(state)
     parts = [term_text(f"{n} {DIGEST_NOUNS[k][0] if n == 1 else DIGEST_NOUNS[k][1]}", style) for k, n in counts.items()]
     if tasks:
@@ -3959,6 +4110,23 @@ def update_payer(state: dict[str, Any], payer_id: str, updates: dict[str, Any], 
             else:
                 errors[k] = "Pick yes or no for a lien waiver on each part payment."
             continue
+        if k == "takes_payapps":
+            # How they take pay apps: email is the default, kept by leaving it off the client.
+            if v in TAKES_PAYAPPS:
+                clean[k] = None if v == "email" else v
+            else:
+                errors[k] = "Pick how they take pay apps."
+            continue
+        if k == "portal_name":
+            clean[k] = " ".join(str(v or "").split())[:80] or None
+            continue
+        if k == "portal_url":
+            url, error = clean_portal_url(v)
+            if error:
+                errors[k] = error
+            else:
+                clean[k] = url or None
+            continue
         if k == "retainage_pct":
             # The client playbook's "Usual retainage %" (round 1, item 1): blank goes back to its type's.
             if v in (None, "") or (isinstance(v, str) and not v.strip()):
@@ -4018,6 +4186,15 @@ def update_payer(state: dict[str, Any], payer_id: str, updates: dict[str, Any], 
     if "role" in clean and "client_type" not in clean and payer.get("role") != clean["role"]:
         # Only Owner or GC sent (an older page): the type follows it.
         clean["client_type"] = "gc" if clean["role"] == "GC" else "owner"
+    takes = client_takes({"takes_payapps": clean["takes_payapps"]} if "takes_payapps" in clean else payer)
+    if takes != "portal" and "takes_payapps" in clean:
+        for k in ("portal_name", "portal_url"):   # a portal's name and link go with it
+            clean.pop(k, None)
+            if payer.get(k):
+                clean[k] = None
+        errors.pop("portal_url", None)
+    elif takes == "portal" and not (clean["portal_name"] if "portal_name" in clean else payer.get("portal_name")):
+        errors["portal_name"] = "Enter the portal's name, like Textura."
     if errors:
         raise GateError("Client playbook not saved.", fields=errors)
     changed = []
@@ -4340,10 +4517,11 @@ COMPANY_RULES = {"name": "name", "phone": "phone", "license": "licence", "street
 BILLING_STYLES = {"pay_apps", "draws"}
 # On/off company settings on Settings, Company, with their default: owners get the daily "due
 # today" email (R4-10). Who may send is a permission now (S6, domain/profiles.py), not a switch.
-COMPANY_SWITCHES = {"daily_email": True, "open_tracking": False}
+COMPANY_SWITCHES = {"daily_email": True, "open_tracking": False, prompt_pay.NOTICE_SETTING: False}
 # Open tracking (delivery.py) is off unless an owner turns it on: it tells us when a client's
 # mail program loaded an image, which they didn't ask to share.
-SWITCH_WORDS = {"daily_email": "daily email of what's due", "open_tracking": "track when emails are opened"}
+SWITCH_WORDS = {"daily_email": "daily email of what's due", "open_tracking": "track when emails are opened",
+                prompt_pay.NOTICE_SETTING: "print the interest notice on Georgia pay apps"}
 
 
 def payer_timing(state: dict[str, Any]) -> dict[str, tuple[float, int]]:
@@ -5009,22 +5187,12 @@ def void_draft(state: dict[str, Any], job_id: str, actor: str = "owner") -> dict
     draft["status"] = "void"
     draft["voided_at"] = utcnow()
     audit(state, job_id, "void_draft", f"{actor} voided draft {draft['number']} ({money(draft['amount_cents'])}).", actor)
-    went = (draft.get("revisions") or [None])[-1]
-    if went:
-        # It went to the client before it came back to be revised (domain/revise.py): they still
-        # hold it, so they are told it is withdrawn, as with Pull back, and its number isn't used again.
-        payer = _payer(state, job["payer_id"])
-        subject = f"Pay application {draft['number']} withdrawn — {job['name']}"
-        body = (
-            f"{payer.get('approver') or payer['name']},\n\n"
-            f"We have withdrawn pay application {draft['number']} for {job['name']} ({money(went['amount_cents'])}), "
-            f"sent {sent_day(went)}. Nothing is due on it; please set it aside."
-            f"\n\nIf a corrected pay app is due, it follows separately."
-            f"\n\n{sign_off(state, actor)}"
-        )
-        _record_email(state, job_id, "pay_app_withdrawn", _send_to(payer), subject, body, actor, cc=_copy_list(payer))
-        if _qbo_left_open(draft):
-            audit(state, job_id, "void_draft", f"{draft['number']} was withdrawn.{_qbo_left_open(draft)}", actor)
+    # It went before it came back to be revised (domain/revise.py): the client still holds what was
+    # emailed, so they are told, as with Pull back, and its number isn't used again.
+    _tell_withdrawn(state, job, draft, actor)
+    left = still_to_withdraw(draft) + _qbo_left_open(draft)
+    if draft.get("revisions") and left:
+        audit(state, job_id, "void_draft", f"{draft['number']} was withdrawn.{left}", actor)
     if job.get("work_status") != "complete" and not sov.has_sov(job):
         job["completed_value_cents"] = _billed_gross(job)
     carried = {line.get("co_id") for line in draft.get("lines", []) if line.get("co_id")}
@@ -5036,6 +5204,25 @@ def void_draft(state: dict[str, Any], job_id: str, actor: str = "owner") -> dict
     _back_to_suggested(job)
     _pencil_status_goes(job)
     return job
+
+
+def _tell_withdrawn(state: dict[str, Any], job: dict[str, Any], invoice: dict[str, Any], actor: str, reason: str = "") -> None:
+    """Email the client that the version Duracash emailed is withdrawn, by the amount and day on the one
+    they hold. Nothing goes when every version was submitted another way (domain/another_way.py)."""
+    went = emailed_version(invoice)
+    if not went:
+        return
+    payer = _payer(state, job["payer_id"])
+    subject = f"Pay application {invoice['number']} withdrawn — {job['name']}"
+    body = (
+        f"{payer.get('approver') or payer['name']},\n\n"
+        f"We have withdrawn pay application {invoice['number']} for {job['name']} ({money(went['amount_cents'])}), "
+        f"sent {sent_day(went)}. Nothing is due on it; please set it aside."
+        + (f"\n\nWhy: {reason}" if reason else "")
+        + f"\n\nIf a corrected pay app is due, it follows separately."
+        f"\n\n{sign_off(state, actor)}"
+    )
+    _record_email(state, job["id"], "pay_app_withdrawn", _send_to(payer), subject, body, actor, cc=_copy_list(payer))
 
 
 def _qbo_left_open(invoice: dict[str, Any]) -> str:
@@ -5074,8 +5261,8 @@ def _reason(text: Any) -> str:
 def void_sent_pay_app(state: dict[str, Any], job_id: str, invoice_id: str, reason: str, actor: str = "owner") -> dict[str, Any]:
     """Pull back a pay app that went out with a mistake, before anything was paid on it (R4-03).
     It is kept as void with the reason, its number is not used again, and the customer gets an
-    email saying it is withdrawn (their page for it already says so). The work on it is unbilled
-    again: on a dollar job still running, the total done so far goes back to what is billed, so
+    email saying it is withdrawn (their page for it already says so), unless every version was submitted another
+    way. The work on it is unbilled again: on a dollar job still running, the total done so far goes back to what is billed, so
     progress can be entered again at a lower amount; on a schedule the quantities stay."""
     job = _open_job(state, job_id)
     invoice = next((inv for inv in job["invoices"] if inv["id"] == invoice_id), None)
@@ -5095,8 +5282,10 @@ def void_sent_pay_app(state: dict[str, Any], job_id: str, invoice_id: str, reaso
     reason = _reason(reason)
     if not reason:
         _refuse("", {"reason": "Enter why you are pulling it back, like a wrong quantity on line 3."})
-    payer = _payer(state, job["payer_id"])
-    to = _send_to(payer)
+    # What Duracash emailed, it writes to say is withdrawn. A version submitted another way the person
+    # withdraws where they submitted it, and the page says so.
+    if emailed_version(invoice):
+        _send_to(_payer(state, job["payer_id"]))   # refused before anything changes
     invoice["status"] = "void"
     invoice["voided_at"] = utcnow()
     invoice["voided_reason"] = reason
@@ -5109,17 +5298,9 @@ def void_sent_pay_app(state: dict[str, Any], job_id: str, invoice_id: str, reaso
         if co["id"] in carried and co.get("included_in_billing"):
             co["included_in_billing"] = False
     _back_to_suggested(job)
-    subject = f"Pay application {invoice['number']} withdrawn — {job['name']}"
-    body = (
-        f"{payer.get('approver') or payer['name']},\n\n"
-        f"We have withdrawn pay application {invoice['number']} for {job['name']} ({money(invoice['amount_cents'])}), "
-        f"sent {sent_day(invoice)}. Nothing is due on it; please set it aside.\n\n"
-        f"Why: {reason}\n\nIf a corrected pay app is due, it follows separately."
-        f"\n\n{sign_off(state, actor)}"
-    )
-    _record_email(state, job_id, "pay_app_withdrawn", to, subject, body, actor, cc=_copy_list(payer))
+    _tell_withdrawn(state, job, invoice, actor, reason)
     audit(state, job_id, "void_sent", f"{actor} pulled back {invoice['number']} ({money(invoice['amount_cents'])}): {reason}."
-          + _qbo_left_open(invoice), actor)
+          + still_to_withdraw(invoice) + _qbo_left_open(invoice), actor)
     _settlements_follow(state, job, f"{invoice['number']} was pulled back")
     return job
 
@@ -5290,7 +5471,11 @@ def import_sample_qbo_payment(state: dict[str, Any], job_id: str, actor: str = "
     amount = samples.get(job_id, remaining)
     if amount <= 0 or amount > remaining:
         amount = remaining
-    reference = f"QBO-sample-{len(job['payments']) + 1}"
+    # One taken off keeps its reference, so the next number may be taken (takeoff.py).
+    used, n = {p.get("reference") for p in job["payments"] + (job.get("payments_taken_off") or [])}, len(job["payments"]) + 1
+    while f"QBO-sample-{n}" in used:
+        n += 1
+    reference = f"QBO-sample-{n}"
     return match_payment(state, job_id, amount, reference, actor, invoice_id=invoice["id"])
 
 
@@ -6977,7 +7162,7 @@ def delete_job(state: dict[str, Any], job_id: str, actor: str = "owner") -> None
     anything billed stays on the record and the job is finished instead."""
     job = _job(state, job_id)
     if not can_delete_job(job):
-        raise GateError(f"{job['name']} has pay apps or payments, so it can't be deleted. Finish it instead.")
+        raise GateError(f"{job['name']} has a pay app that went out or a payment, even if it was taken back since, so it can't be deleted. Finish it instead.")
     drafts = len(job.get("invoices") or [])
     from . import profiles
     profiles.keep_closed(state, job)
@@ -6988,8 +7173,10 @@ def delete_job(state: dict[str, Any], job_id: str, actor: str = "owner") -> None
 
 
 def can_delete_job(job: dict[str, Any]) -> bool:
-    """No payments, and every pay app a draft deleted before it was sent."""
-    return not job.get("payments") and all(i.get("status") == "void" and not i.get("sent_at") for i in job.get("invoices") or [])
+    """No payment, not even one taken off since, and every pay app a draft deleted before it was
+    ever sent: one back to a draft to revise it went before that."""
+    return not any(job.get(k) for k in ("payments", "payments_taken_off", "retainage_taken_off")) and all(
+        i.get("status") == "void" and not i.get("sent_at") and not i.get("revisions") for i in job.get("invoices") or [])
 
 
 # ---------- schedule of values ----------
@@ -7629,7 +7816,7 @@ def apply_credit_to_retainage(state: dict[str, Any], job_id: str, reason: Any, a
     due = False
     if owes_final:
         waivers = job.setdefault("retainage_waivers", [])
-        release = {"id": f"rw-{len(waivers) + 1}", "amount_cents": amount_cents, "reference": "Signed credit", "at": now, "kind": "unconditional_final", "credit": True}
+        release = {"id": _new_release_id(job), "amount_cents": amount_cents, "reference": "Signed credit", "at": now, "kind": "unconditional_final", "credit": True}
         waivers.append(release)
         due = _waiver_comes_due(state, job, release, "the signed credit that finishes the job")
     _sync_waiver(job)
@@ -8055,3 +8242,6 @@ from .gawaivers import *  # noqa: E402,F401,F403
 from .paydate import *  # noqa: E402,F401,F403
 from .revise import *  # noqa: E402,F401,F403
 from .payapp_core import *  # noqa: E402,F401,F403
+from .samepay import *  # noqa: E402,F401,F403
+from .takeoff import *  # noqa: E402,F401,F403
+from .another_way import *  # noqa: E402,F401,F403

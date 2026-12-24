@@ -398,8 +398,8 @@ class ImportHttpTests(unittest.TestCase):
             self.request("POST", f"/api/jobs/{job['id']}/resolve/{item['id']}", {"reason": "sent with the email"}, cookie=cookie)
         res, state = self.request("POST", f"/api/jobs/{job['id']}/send", reviewed(self, job['id'], cookie), cookie=cookie)
         self.assertEqual(res.status, 200, state)
-        amount = state["jobs"][0]["invoices"][-1]["amount_cents"]
-        csv_text = f"Date,Num,Customer,Amount,Memo\n10/09/2026,5521,Park GC,{amount / 100:.2f},\n"
+        amount, day = state["jobs"][0]["invoices"][-1]["amount_cents"], state["jobs"][0]["invoices"][-1]["sent_on"]   # one dated before it went out isn't picked for it
+        csv_text = f"Date,Num,Customer,Amount,Memo\n{day},5521,Park GC,{amount / 100:.2f},\n"
         res, read = self.request("POST", "/api/import/payments-csv", {"csv": csv_text}, cookie=cookie)
         row = read["rows"][0]
         self.assertEqual((row["status"], row["invoice_id"]), ("match", inv["id"]))

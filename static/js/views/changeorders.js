@@ -234,8 +234,7 @@ export const actions = {
     else if (v.signed_on > today) errors.signed_on = "Enter the date it was signed that has already happened.";
     if (refuseForm(key, errors)) return;
     if (!recordId) { toast("Choose the record that holds the signed copy, or take a photo of it."); return; }
-    const r = await post(`/api/jobs/${id}/approve-co/${el.dataset.co}`, { record_id: recordId, signer_name: v.signer_name, signed_on: v.signed_on }, { formKey: key });
-    if (r && r.ok) { formOpen[key] = false; render(); }
+    await post(`/api/jobs/${id}/approve-co/${el.dataset.co}`, { record_id: recordId, signer_name: v.signer_name, signed_on: v.signed_on }, { formKey: key, close: key });
   },
   "request-co-signature": (el, id) => post(`/api/jobs/${id}/request-co-signature/${el.dataset.co}`),
   "co-logged": (el, id) => post(`/api/jobs/${id}/co-logged/${el.dataset.co}`, { logged: el.dataset.logged === "1" }),

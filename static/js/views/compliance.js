@@ -8,7 +8,7 @@
 // client needs a certificate of insurance and the one on file has expired. It never blocks.
 import { unesc, escDeep, fmtDate } from "../format.js";
 import { askConfirm } from "../dom.js";
-import { field, formErrorLine, formValues, clearForm, tickBox, keptFileInput, chosenFile } from "../forms.js";
+import { field, formErrorLine, formValues, clearForm, tickBox, keptFileInput, chosenFile, stillOn } from "../forms.js";
 import { readJson, sendFile, setNetBanner, ALREADY } from "../net.js";
 import { state, me, currentView, onSessionEnd } from "../state.js";
 import { post, render, toast, can, moreDetails, dayHeader, TRY_AGAIN } from "../app-core.js";
@@ -187,7 +187,7 @@ function tierField(f, j, saved) {
     options: [["", "From the client's type"]].concat(tiers.map(([k, w]) => [k, SHORT_TIER(w)])) });
 }
 
-function jobLienCard(j, edit) {
+export function jobLienCard(j, edit) {
   const f = `lien-${j.job_id}`;
   const i = j.inputs || {};
   const saved = j.saved || {};
@@ -200,9 +200,9 @@ function jobLienCard(j, edit) {
       ${field({ form: f, name: "last_furnished_on", id: `${f}-last`, label: "Last work or materials", type: "date", value: unesc(saved.last_furnished_on || ""), help: i.last_furnished_on && !saved.last_furnished_on ? `Blank uses ${lastWords}, ${unesc(fmtDate(i.last_furnished_on))}.` : "Blank uses the latest job record." })}
       ${field({ form: f, name: "noc_filed_on", id: `${f}-noc`, label: "Notice of Commencement filed", type: "date", value: unesc(saved.noc_filed_on || ""), help: "If the owner or contractor filed one. Ask the contractor for a copy." })}
       ${field({ form: f, name: "contest_received_on", id: `${f}-contest`, label: "Notice of contest received", type: "date", value: unesc(saved.contest_received_on || "") })}
-      ${field({ form: f, name: "waiver_signed_on", id: `${f}-waiver`, label: "Waiver signed, not paid", type: "date", value: unesc(saved.waiver_signed_on || ""), help: "Only one signed outside Duracash: the ones Duracash sent are counted already." })}
+      ${field({ form: f, name: "waiver_signed_on", id: `${f}-waiver`, label: "Waiver signed, not paid", type: "date", value: unesc(saved.waiver_signed_on || ""), help: "Only one signed outside Duracash: the ones that went with a pay app here are counted already." })}
     </div><button class="btn small" data-action="compliance-lien-save" data-job="${j.job_id}">Save dates</button></div>` : "";
-  const clocks = (j.waiver_clocks || []).length ? `<p class="sub">Waivers Duracash sent, still unpaid: ${j.waiver_clocks.map(c => `${c.what}, sent ${fmtDate(c.sent_on)}, takes effect ${fmtDate(c.takes_effect)} unless you file an affidavit of nonpayment before then`).join("; ")}.</p>` : "";
+  const clocks = (j.waiver_clocks || []).length ? `<p class="sub">Waivers out with the client, still unpaid: ${j.waiver_clocks.map(c => `${c.what}, ${c.went || "sent"} ${fmtDate(c.sent_on)}, takes effect ${fmtDate(c.takes_effect)} unless you file an affidavit of nonpayment before then`).join("; ")}.</p>` : "";
   const body = !j.supported
     ? `<p class="sub">${j.state ? `Lien deadlines for ${j.state} aren't in Duracash yet.` : "Add the job's state to see its lien deadlines."} Only Georgia so far.</p>`
     : `<p class="sub">${j.state_name}, ${j.statute}; days counted under ${j.counting}. ${j.waiver_note}</p>${clocks}
@@ -258,26 +258,25 @@ export const actions = {
     const body = formValues(f);
     body.additional_insured = !!body.additional_insured;
     const file = chosenFile(f, "file");   // read before the save, which forgets the form
-    const r = await post("/api/compliance/docs", body, { formKey: f, quiet: true });
+    // The form is empty and shut from here on, so the next document can be typed while this one's file goes up.
+    const r = await post("/api/compliance/docs", body, { formKey: f, said: file ? "Saved. Sending its file…" : "Saved", then: () => { moreDetails["cdoc-add"] = false; } });
     if (!r || !r.ok) return;
     took(r.data);
     if (file) {
       const up = await sendFile(`/api/compliance/docs/${encodeURIComponent(r.data.doc_id)}/file`, file, file.name);
-      if (!up.ok) { toast(`Saved, but the file didn't upload: ${up.data.error || "try again"}`); await loadCompliance(true); return; }
+      if (!up.ok) { toast(`${body.holder ? `The document for ${body.holder} is saved` : "The document is saved"}, but its file didn't upload: ${up.data.error || "Try again."}`); await loadCompliance(true); return; }
       took(up.data);
+      toast(`${file.name} uploaded.`);
     }
-    clearForm(f);
-    moreDetails["cdoc-add"] = false;
-    toast("Saved");
     render();
   },
   "compliance-upload": async (el) => {
     const form = `cfile-${el.dataset.id}`;
     const file = chosenFile(form, "file");
     if (!file) { toast("Choose the file first."); document.getElementById(`cdoc-file-${el.dataset.id}`)?.focus(); return; }
-    const r = await sendFile(`/api/compliance/docs/${encodeURIComponent(unesc(el.dataset.id))}/file`, file, file.name);
+    const here = stillOn(form), r = await sendFile(`/api/compliance/docs/${encodeURIComponent(unesc(el.dataset.id))}/file`, file, file.name);
     if (!r.ok) { toast(r.data.error || "The file didn't upload."); return; }
-    clearForm(form);
+    if (here()) clearForm(form);
     took(r.data);
     toast(r.data.repeated ? ALREADY : "Uploaded");
     render();
@@ -291,8 +290,8 @@ export const actions = {
     const f = "creq-new";
     const body = formValues(f);
     body.additional_insured = !!body.additional_insured;
-    const r = await post("/api/compliance/requirements", body, { formKey: f });
-    if (r && r.ok) { took(r.data); moreDetails["creq-add"] = false; render(); }
+    const r = await post("/api/compliance/requirements", body, { formKey: f, then: () => { moreDetails["creq-add"] = false; } });
+    if (r && r.ok) { took(r.data); render(); }
   },
   "compliance-delete-req": async (el) => {
     const r = await post(`/api/compliance/requirements/${encodeURIComponent(unesc(el.dataset.id))}/delete`, {});

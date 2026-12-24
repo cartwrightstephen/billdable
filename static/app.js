@@ -10,16 +10,19 @@ import { readJson, setNetBanner, readTokenFromUrl } from "./js/net.js";
 import { formDraft, watchForms } from "./js/forms.js";
 import { pickPayApp } from "./js/payimport.js";
 import { termText } from "./js/terms.js";
-import { state, me, currentView, currentJobId, currentDetailId, setMe, clearSession, setAccount, setSignedOutNote, helperAdmin, setPending, drawerOpen, cameraAsk, setCameraAsk, setDrawerOpen } from "./js/state.js";
+import { state, me, currentView, currentJobId, currentDetailId, setMe, clearSession, setAccount, setSignedOutNote, helperAdmin, setPending, drawerOpen, cameraAsk, setCameraAsk, setDrawerOpen, SessionEnded } from "./js/state.js";
 import { nav, DEMO_COMPANY_ID, applyLocation, load, toast, hideHelpTip, jobDetails, missingJobs, jobDetailLoading, jobDetailFailed, loadJobDetail, emptyState, finishHtml, listPages, loadListPage, toggleForm, runAction, moreDetails, setPage, showAnchor, can } from "./js/app-core.js";
 import { moneyStripHtml, loadFinancials } from "./js/views/financials.js";
 import { views, actions as pageActions } from "./js/views/index.js";
 import { metricsData, metricsPeriod, loadMetrics, setCalJobFilter, hasResults } from "./js/views/today.js";
 import { syncNewJobCustomer, prefillApprover, prefillRetainage, hideSameCustomer } from "./js/views/jobs.js";
 import { updateProgressPreview, prefillPaymentAmount } from "./js/views/job.js";
-import { sovDraft, updateSovTotals } from "./js/views/job-sov.js";
+import { sovDraft, updateSovTotals, putPaste } from "./js/views/job-sov.js";
+import { typedSoon } from "./js/typed.js";
+import { showGoing } from "./js/saving.js";
 import { qboStatus, loadQboStatus, paymentImport } from "./js/views/payments.js";
 import { setOutboxJobFilter } from "./js/views/communications.js";
+import { updateAcceptingImport } from "./js/views/promptpay.js";
 import { loadReminders } from "./js/views/automations.js";
 import { waiverTypeChanged } from "./js/views/closeout.js";
 import { newInboxCount, loadImportSettings, guessPasteSource } from "./js/views/inbox.js";
@@ -240,7 +243,9 @@ function render() {
   if (currentView === "dashboard" && hasResults(state) && can("financials") && (!metricsData || metricsData.period !== metricsPeriod)) loadMetrics();
   if (currentView === "company" && !qboStatus) loadQboStatus();
   if (currentView === "financials" && can("financials")) loadFinancials();
-  if (sovDraft) updateSovTotals();
+  if (sovDraft) { updateSovTotals(); putPaste(); }
+  showGoing();   // a form still being saved can't be typed in
+  typedSoon();   // words filled in, a row added: kept on the device as typing is
   if (currentView === "helper-admin" && helperAdmin) { loadHelperReview(); loadAdminCompanies(); }
   updateAiContext();
   showAnchor();
@@ -359,6 +364,7 @@ function listenForActions() {
     }
     if (e.target.dataset && e.target.dataset.qboRow !== undefined && paymentImport && paymentImport.rows[+e.target.dataset.qboRow]) {
       paymentImport.rows[+e.target.dataset.qboRow].ticked = e.target.checked;
+      updateAcceptingImport(paymentImport.rows);   // in place: a redraw would lose the focus on the box
     }
   });
   // A details' toggle doesn't bubble; catch it on the way down.
@@ -411,6 +417,8 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").cat
 
 // The views reach render, the landing page and boot through app-core.js.
 setPage({ render, renderLanding, boot, pageName });
+// A change made outside a button (a list picked in a row) that was still on its way when the session ended: runAction's rule.
+window.addEventListener("unhandledrejection", (e) => { if (e.reason instanceof SessionEnded) e.preventDefault(); });
 window.nav = nav;
 watchForms(document);
 boot();

@@ -1,4 +1,5 @@
 // Small DOM helpers shared by the views.
+import { onSessionEnd, SessionEnded } from "./state.js";
 
 export function moreButton(kind, page) {
   return page && page.entries.length < page.total
@@ -27,6 +28,18 @@ export function labelTables(root) {
   });
 }
 
+// While a form is being saved it can't be typed in: what was typed then wasn't in the save, and went with the
+// form once it was saved. on also has to be in the drawn HTML (savingAttrs), since a redraw makes a new card.
+export const savingAttrs = (on) => (on ? ' inert aria-busy="true"' : "");
+export function showSaving(card, button, on, words) {
+  if (!card || !!card.inert === on) return;
+  card.inert = on;
+  if (on) card.setAttribute("aria-busy", "true"); else card.removeAttribute("aria-busy");
+  if (button) button.textContent = on ? "Saving…" : words;
+  // Refused: the box with the error takes the cursor now that it can.
+  if (!on && button && (!document.activeElement || document.activeElement === document.body)) (card.querySelector('[aria-invalid="true"]') || button).focus({ preventScroll: true });
+}
+
 // Answer an open askConfirm with Cancel (the browser's Back). True when there was one.
 export function cancelConfirm() {
   const open = document.querySelector("dialog.confirm-dialog[open]");
@@ -37,8 +50,11 @@ export function cancelConfirm() {
 // An in-page confirmation instead of the browser's confirm(): styled like the app, the focus
 // stays inside it, Escape cancels. The message is plain text. Resolves true for the main button,
 // false for Cancel, and "alt" for altLabel's button when there is one (a second, gentler way out).
+// Signed out while it is open: it closes, and what asked it goes no further (state.js SessionEnded).
+const asking = new Set();
+onSessionEnd(() => { for (const end of asking) end(); asking.clear(); });
 export function askConfirm(message, okLabel = "Yes", danger = false, altLabel = "") {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const back = document.activeElement;
     const dlg = document.createElement("dialog");
     dlg.className = "confirm-dialog";
@@ -68,9 +84,11 @@ export function askConfirm(message, okLabel = "Yes", danger = false, altLabel = 
     row.append(ok);
     dlg.append(text, row);
     document.body.append(dlg);
+    const shut = () => { asking.delete(end); dlg.close(); dlg.remove(); };
+    const end = () => { shut(); reject(new SessionEnded("signed out meanwhile")); };
+    asking.add(end);
     const done = (answer) => {
-      dlg.close();
-      dlg.remove();
+      shut();
       if (back && back.focus) back.focus();
       resolve(answer);
     };

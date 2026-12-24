@@ -3,14 +3,44 @@
 // backup. The rules are the server's (domain/payapp_core.py); this draws them and sends what is typed.
 // j comes escaped from the state, so its fields go in as they are.
 import { esc, unesc, money, centsFrom, fmtDate } from "../format.js";
-import { field, moneyField, formErrorLine, refuseForm, refuseCommas, formValues, draftValue, clearForm } from "../forms.js";
+import { field, moneyField, formErrorLine, refuseForm, refuseCommas, formValues, draftValue, clearForm, formDraft } from "../forms.js";
 import { askConfirm, focusAfterDraw } from "../dom.js";
-import { state, formOpen } from "../state.js";
+import { state, formOpen, onSessionEnd } from "../state.js";
 import { may, post, render, nav } from "../app-core.js";
 
 // "Pay app by pay app" or "Totals to date", and per line dollars or % complete.
 let earlierMode = "payapp";
 let earlierLinesAs = "amount";
+// The totals filled in from a client's sheet (sovfile.js carryFrom), until they are saved or let go:
+// what is saved has to be the sheet's own figures to the cent, and the server checks it.
+let carried = null;
+onSessionEnd(() => { carried = null; });
+const carriedOn = (jobId) => (carried && carried.jobId === jobId && formDraft.earlier && earlierMode === "summary" ? carried : null);
+
+// Fill in the card from the sheet and open it. Nothing is saved until Save totals.
+export function carryEarlier(carry) {
+  carried = carry;
+  earlierMode = "summary";
+  earlierLinesAs = "amount";
+  clearForm("earlier");
+  const dollars = (cents) => (cents / 100).toFixed(2);
+  // The number is asked for, not suggested: the sheet's is the last one billed, not the first here.
+  formDraft.earlier = { number_1: "", retainage_1: carry.retainage_cents === null ? "" : `$${dollars(carry.retainage_cents)}`,
+    ...Object.fromEntries(Object.entries(carry.lines).map(([id, cents]) => [`line_${id}`, dollars(cents)])) };
+  formOpen.earlier = true;
+  render();
+  document.getElementById("earlier-card")?.scrollIntoView?.({ block: "start" });
+  focusAfterDraw(() => document.getElementById("ep-number"));
+}
+
+function carriedHtml(c) {
+  if (!c) return "";
+  return `<div class="sov-read asks" id="earlier-carried"><p><strong>Filled in from ${esc(c.name)}: ${money(c.to_date_cents)} billed to date${c.retainage_cents === null ? "" : `, ${money(c.retainage_cents)} retainage held`}.</strong>
+      Enter the last pay app's number, the date it ran to and what has been paid. Check the rest, then tap Save totals.</p>
+    ${c.stored_cents ? `<p>${money(c.stored_cents)} of it is materials stored. It counts as billed on its lines.</p>` : ""}
+    ${c.retainage_cents === null ? `<p>Enter the retainage held to date, or 0. ${esc(c.retainage_note)}</p>` : ""}
+    <button class="linkish tall" data-action="earlier-let-go">Stop checking against the sheet</button></div>`;
+}
 
 function todayIso(d = new Date()) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -60,13 +90,14 @@ function earlierFormHtml(j) {
   const seg = (key, label, cur, act) => `<button class="${cur === key ? "btn" : "btn secondary"} small" data-action="${act}" data-mode="${key}" aria-pressed="${cur === key}">${label}</button>`;
   const next = unesc(e.next_number || "").replace(/^.*-0*/, "");
   return `<div data-form-key="${form}" class="earlier-form">${formErrorLine(form)}
+    ${carriedHtml(carriedOn(j.id))}
     <p class="sub">Enter what was billed before Duracash. Pay apps made here then start at the next number, and their "previous" column counts these. Nothing here is emailed or put in QuickBooks.</p>
     <div class="filter-bar" role="group" aria-label="Enter">${seg("payapp", "Pay app by pay app", earlierMode, "earlier-mode")}${seg("summary", "Totals to date", earlierMode, "earlier-mode")}</div>
     <div class="filter-bar" role="group" aria-label="Lines as">${seg("amount", "Dollars", earlierLinesAs, "earlier-lines-as")}${seg("pct", "% complete", earlierLinesAs, "earlier-lines-as")}</div>
     <div class="form-grid">
       ${field({ form, name: "number_1", id: "ep-number", label: summary ? "Last pay app number" : "Pay app number", inputmode: "numeric", value: next, required: true })}
       ${field({ form, name: "period_to_1", id: "ep-period", label: "Period to", type: "date", required: true, attrs: `max="${todayIso()}"` })}
-      ${moneyField({ form, name: "retainage_1", id: "ep-ret", label: summary ? "Retainage held to date ($)" : "Retainage held on it ($)", help: "Blank: the job's and lines' percents." })}
+      ${moneyField({ form, name: "retainage_1", id: "ep-ret", label: summary ? "Retainage held to date ($)" : "Retainage held on it ($)", help: carriedOn(j.id) ? "" : "Blank: the job's and lines' percents." })}
       ${moneyField({ form, name: "paid_1", id: "ep-paid", label: summary ? "Total paid ($)" : "Amount paid ($)" })}
       ${field({ form, name: "paid_on_1", id: "ep-paid-on", label: "Date paid", type: "date", attrs: `max="${todayIso()}"` })}
     </div>
@@ -114,16 +145,18 @@ async function earlierSave(jobId) {
   if (!v.number_1) errors.number_1 = "Enter the pay app's number, like 3.";
   if (!v.period_to_1) errors.period_to_1 = "Enter the date it ran to.";
   for (const k of ["retainage_1", "paid_1"]) if (v[k] && centsFrom(v[k]).error) errors[k] = centsFrom(v[k]).error;
+  const sheet = carriedOn(jobId);
+  if (sheet && !v.retainage_1) errors.retainage_1 = "Enter the retainage held to date, or 0 if none was held.";
   if (!Object.keys(lines).length) errors._form = "Enter what was billed on at least one line.";
   if (refuseForm("earlier", errors)) return;
   const app = { number: v.number_1, period_to: v.period_to_1, lines, retainage: v.retainage_1 ? (centsFrom(v.retainage_1).cents / 100).toFixed(2) : "",
-    paid: v.paid_1 ? (centsFrom(v.paid_1).cents / 100).toFixed(2) : "", paid_on: v.paid_on_1 || "" };
-  const r = await post(`/api/jobs/${jobId}/earlier-payapps`, earlierMode === "summary" ? { summary: app } : { payapps: [app] }, { formKey: "earlier" });
-  if (r && r.ok) {
-    clearForm("earlier");
-    if (earlierMode === "summary") formOpen.earlier = false;
-    render();
-  }
+    paid: v.paid_1 ? (centsFrom(v.paid_1).cents / 100).toFixed(2) : "", paid_on: v.paid_on_1 || "",
+    ...(sheet ? { sheet: { to_date_cents: sheet.to_date_cents, retainage_cents: sheet.retainage_cents } } : {}) };
+  const summary = earlierMode === "summary";
+  await post(`/api/jobs/${jobId}/earlier-payapps`, summary ? { summary: app } : { payapps: [app] }, { formKey: "earlier", then: () => {
+    carried = null;
+    if (summary) formOpen.earlier = false;
+  } });
 }
 
 // ---------- retainage by line, and for this pay app ----------
@@ -229,6 +262,7 @@ export const actions = {
   },
   "earlier-mode": (el) => { earlierMode = el.dataset.mode; render(); },
   "earlier-lines-as": (el) => { earlierLinesAs = el.dataset.mode; render(); },
+  "earlier-let-go": () => { carried = null; render(); },
   "earlier-save": (el, id) => earlierSave(id),
   "earlier-remove": async (el, id) => {
     if (!(await askConfirm("Take off the earlier pay apps and what was paid on them? You can enter them again.", "Take them off", true))) return;
@@ -239,22 +273,20 @@ export const actions = {
     const key = `payret-${el.dataset.inv}`;
     const pct = el.dataset.clear ? "" : (formValues(key).pct || "").replace(/%$/, "");
     if (!el.dataset.clear && !/^\d{1,2}$/.test(pct)) { refuseForm(key, { pct: "Enter a whole percent from 0 to 20." }); return; }
-    const r = await post(`/api/jobs/${id}/payapp-retainage`, { pct }, { formKey: key });
-    if (r && r.ok) {
+    await post(`/api/jobs/${id}/payapp-retainage`, { pct }, { formKey: key, then: () => {
       const draft = (state.jobs.find(x => x.id === id)?.invoices || []).find(i => ["draft", "awaiting_approval"].includes(i.status));
       if (draft) nav("payapp-detail", id, draft.id, { replace: true });
-    }
+    } });
   },
   "retainage-release": async (el, id) => {
     const v = formValues("retrelease");
     const amount = v.amount_cents ? centsFrom(v.amount_cents) : { cents: null, error: "" };
     if (refuseForm("retrelease", amount.error || (amount.cents !== null && amount.cents <= 0) ? { amount_cents: "Enter the retainage to bill in dollars, or leave it blank for all." } : {})) return;
-    const r = await post(`/api/jobs/${id}/retainage-release`, { amount_cents: amount.cents ?? "", stage: v.stage || "final", period_to: v.period_to || "" },
-      { formKey: "retrelease", close: "retrelease" });
-    if (r && r.ok) {
-      const draft = (state.jobs.find(x => x.id === id)?.invoices || []).find(i => ["draft", "awaiting_approval"].includes(i.status));
-      if (draft) nav("payapp-detail", id, draft.id);
-    }
+    await post(`/api/jobs/${id}/retainage-release`, { amount_cents: amount.cents ?? "", stage: v.stage || "final", period_to: v.period_to || "" },
+      { formKey: "retrelease", close: "retrelease", then: () => {
+        const draft = (state.jobs.find(x => x.id === id)?.invoices || []).find(i => ["draft", "awaiting_approval"].includes(i.status));
+        if (draft) nav("payapp-detail", id, draft.id);
+      } });
   },
   // "Yes" to "Any stored materials received this period to bill?": the Progress pay app page,
   // at the first stored materials box.

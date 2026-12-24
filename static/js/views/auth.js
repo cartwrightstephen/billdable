@@ -7,6 +7,9 @@ import { me, setMe, clearSession, pendingPath, setCheckEmail, setAccount, mailRe
 import { setIdleSignOut } from "../idle.js";
 import { render, load, post, applyLocation, DEMO_COMPANY_ID, boot, toast, nav, can } from "../app-core.js";
 import { setAiVisible, helperLog } from "./helper.js";
+import { typedLabels, typedUnsure, forgetTyped } from "../typed.js";
+import { photosKept, forgetPhotosKept } from "../daypage.js";
+import { askConfirm } from "../dom.js";
 
 // Someone who has signed in on this device before lands on Sign in, not on Create account (R2-02).
 const SIGNED_IN_KEY = "duracash-signed-in";
@@ -270,9 +273,23 @@ async function startSession(user) {
   if (me && me.two_step_setup_due && authMode !== "signup") { setTwoStepPrompt(true); nav("account"); }
 }
 
+export function logoutQuestion(unsaved, unsure = false) {
+  const list = [...new Set(unsaved)];
+  const named = list.length > 3 ? [...list.slice(0, 3), "more"] : list;
+  return `You have typed work that ${unsure ? "may not be saved" : "isn't saved"}: ${named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}` : named[0]}. Logging out clears it from this device.`;
+}
+
 // note: why, when the page signed out by itself (G2's idle sign-out); shown on Sign in.
 async function logout(note = "") {
   const wasDemo = me && me.company_id === DEMO_COMPANY_ID;
+  // Tapped, not timed out: what was typed and not saved goes from this device, which may be the crew's
+  // iPad (typed.js). Signed out for being idle, it stays for the same person to pick up.
+  if (!note) {
+    const unsaved = [...typedLabels(), ...(photosKept() ? ["a photo of a page"] : [])];
+    if (unsaved.length && !(await askConfirm(logoutQuestion(unsaved, typedUnsure()), "Log out", true))) return;
+    forgetTyped();
+    forgetPhotosKept();
+  }
   try { await fetch("/api/auth/logout", { method: "POST" }); } catch (_) { /* offline: the session ends on the server by itself */ }
   setSignedOutNote(note);
   clearSession();   // and with it Settings, the helper and every page's kept data (onSessionEnd)
@@ -418,10 +435,9 @@ export const actions = {
   "logout": () => logout(),
   "dismiss-check-email": () => { setCheckEmail(null); render(); },
   "claim-share": async () => {
-    const r = await post("/api/share/claim", {}, { quiet: true });
+    await post("/api/share/claim", {}, { said: "Added to the Inbox.", then: () => nav("inbox") });
     setAccount({ heldShare: 0 });
-    if (r && r.ok) { toast("Added to the Inbox."); nav("inbox"); }
-    else render();
+    render();
   },
   "discard-share": async () => {
     await postJson("/api/share/claim", { discard: true });

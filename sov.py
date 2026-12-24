@@ -585,14 +585,6 @@ def clean_lines(raw_lines: Any, existing: list[dict[str, Any]], new_id) -> list[
 
 # ---------- pasting from a spreadsheet ----------
 
-HEADER_WORDS = {
-    "description": ("description", "desc", "item description", "scope", "work", "task", "line item", "name"),
-    "item": ("item", "item no", "item #", "no", "#", "line", "code", "cost code"),
-    "quantity": ("qty", "quantity", "quantities", "count", "units"),
-    "unit": ("unit", "uom", "um", "u/m", "unit of measure"),
-    "rate": ("rate", "unit rate", "unit price", "price", "unit cost", "cost", "each"),
-    "amount": ("amount", "total", "value", "scheduled value", "extended", "ext", "line total", "sum"),
-}
 # A trailing minus ("500.00-") is still a number cell, so it is refused by name, not passed over for another cell.
 NUMBER_RE = re.compile(r"^\(?-?\$?(?:\d[\d,]{0,20})?(?:\.\d{1,6})?-?\)?%?$")
 QTY_UNIT_RE = re.compile(r"^(\d[\d,]*(?:\.\d+)?)\s+([A-Za-z]{1,6}\.?)$")
@@ -671,39 +663,49 @@ def _desc_qty_unit(cell: str) -> "dict[str, Any] | None":
 # "Mobilization 12,500" or "Demo $3,500" on its own line: a description and a lump sum.
 DESC_AMOUNT_RE = re.compile(r"^(?P<desc>[^,\"]*?[A-Za-z][^,\"]*?)\s+(?P<amount>\$?\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?)$")
 DESC_AMOUNT_TAIL_RE = re.compile(DESC_AMOUNT_RE.pattern.split(r"\s+", 1)[1])
-TOTAL_RE = re.compile(r"^(sub\s*-?\s*total|grand\s+total|total|totals|overhead|o\s*&\s*p|profit|markup|retainage)\b", re.I)
+TOTAL_RE = re.compile(r"^(sub\s*-?\s*total|grand\s+total|total|totals|overhead(?!\s+(?!and\b|at\b|plus\b|with\b|w/|on\b|rate\b|percent|expense|totals?\b|profit|fee|costs?\b|mark|allowance|charge)[a-z])|o\s*&\s*p|profit|markup|retainage)\b", re.I)   # never "Overhead doors"
 
 
-def _split_rows(text: str) -> list[list[str]]:
+def _split_lines(text: str) -> list[tuple[int, str, list[str]]]:
+    """The pasted rows that hold anything: (line number, how its cells were told apart: "tab", "space",
+    "comma" or "one", for a line read as one description and its figure; cells)."""
     # Bounded before any pattern runs: 2,000 lines of 2,000 characters, 30 cells of 200.
     # A NUL byte (pasted from a binary file) would stop csv on older Pythons; it never means anything here.
     lines_in = [line[:2000].replace("\x00", "") for line in text.splitlines()[:2000]]
-    rows = []
+    rows: list[tuple[int, str, list[str]]] = []
     if any("\t" in line for line in lines_in):
         # Copied from Excel or Google Sheets.
-        rows = list(csv.reader(lines_in, delimiter="\t"))
+        reader = csv.reader(lines_in, delimiter="\t")
+        at = 0
+        for row in reader:
+            rows.append((at + 1, "tab", row))
+            at = reader.line_num
     else:
         # A saved CSV file: some other line (a header, say) splits its cells with a comma and no space.
         # Then "Building 2,750" is two cells too, "Building 2" and 750, not a lump sum of 2,750.
         saved_csv = any(_saved_csv_row(line) for line in lines_in)
-        for line in lines_in:
+        for n, line in enumerate(lines_in, start=1):
             if re.search(r"\S {2,}\S", line.strip()):
                 # Columns separated by runs of spaces (copied from a PDF); commas are thousands separators.
-                rows.append(re.split(r" {2,}", line.strip()))
+                rows.append((n, "space", re.split(r" {2,}", line.strip())))
             elif ((r := _at_rate(line) or _desc_qty_unit(line)) and "," in line
                   and "," not in (r["desc"] or "")):
                 # "Floor tile 1,200 sf at $8.50/sf" or "Concrete 2,400 SF": the comma is a thousands
                 # separator, not a column.
-                rows.append([line.strip()])
+                rows.append((n, "one", [line.strip()]))
             elif not saved_csv and (d := _desc_amount(line)):
                 # "Mobilization 12,500": the comma is a thousands separator, not a column.
-                rows.append([d["desc"], d["amount"]])
+                rows.append((n, "one", [d["desc"], d["amount"]]))
             else:
                 # Typed when a cell starts with a space (", " between cells); a ", " inside a quoted
                 # cell ("Doors, solid") doesn't count.
-                rows.extend(_join_thousands(row, any(c[:1].isspace() for c in row[1:])) for row in csv.reader([line]))
-    rows = [[c.strip()[:200] for c in row[:MAX_CELLS]] for row in rows]
-    return [r for r in rows if any(c for c in r)]
+                rows.extend((n, "comma", _join_thousands(row, any(c[:1].isspace() for c in row[1:]))) for row in csv.reader([line]))
+    out = [(n, how, [c.strip()[:200] for c in row[:MAX_CELLS]]) for n, how, row in rows]
+    return [(n, how, row) for n, how, row in out if any(row)]
+
+
+def _split_rows(text: str) -> list[list[str]]:
+    return [row for _n, _how, row in _split_lines(text)]
 
 
 def _saved_csv_row(line: str) -> bool:
@@ -759,23 +761,12 @@ def _is_number(cell: str) -> bool:
     return 0 < len(cell) <= MAX_CELL and any(c.isdigit() for c in cell) and bool(NUMBER_RE.match(cell))
 
 
-def _header_map(row: list[str]) -> dict[str, int] | None:
-    found: dict[str, int] = {}
-    for i, cell in enumerate(row):
-        key = re.sub(r"[^a-z#/& ]", "", cell.lower()).strip()
-        for field, words in HEADER_WORDS.items():
-            if key in words and field not in found:
-                found[field] = i
-                break
-    if "description" in found and ({"quantity", "rate", "amount"} & set(found)):
-        return found
-    return None
-
-
 def parse_rows(text: str) -> dict[str, Any]:
     """Read schedule-of-values rows pasted from Excel, Google Sheets, a CSV or a PDF.
 
-    With a header row (one of the first 5), columns are taken by name. Without one: the first text
+    With a heading row, columns are taken by name (sov_sheet.py, which reads a G703 or an Excel
+    schedule: headings over two or three rows, letter rows, subtotals, a total to check against).
+    Headings it can't be sure of give no lines and `ask`, never a guess. Without one: the first text
     cell is the description, a short text cell is the unit, and the numbers are
     quantity and rate (two numbers), quantity, rate and amount (three), or a
     lump-sum amount (one). One number next to a unit word ("3 loads", or
@@ -784,69 +775,66 @@ def parse_rows(text: str) -> dict[str, Any]:
     the rate. Under a header, a quantity with the rate and amount blank comes back
     the same way. Total and markup rows are skipped and reported.
     """
-    rows = _split_rows(text or "")
+    import sov_sheet   # reads with this module's own numbers, so it is imported when it is needed
+    headed = sov_sheet.read_headed(text or "")
+    return headed if headed is not None else read_plain(_split_rows(text or ""))
+
+
+# A word or a mark where a figure goes: a dash, or "NIC". It says there is none, which an empty cell doesn't.
+NO_FIGURE_RE = re.compile(r"\$?\s*-+\s*\$?|n/?a|nil|none|included|incl\.?|n\.?i\.?c\.?", re.I)
+
+
+def read_plain(rows: list[list[str]]) -> dict[str, Any]:
+    """parse_rows for rows with no heading row: each row is read on its own."""
     lines_out: list[dict[str, str]] = []
     warnings: list[str] = []
-    # The header can sit under a title line or two (a company name, "Schedule of values"):
-    # look for it in the first 5 rows, the way qbo_csv looks in its first 20.
-    header, at = None, 0
-    for i, row in enumerate(rows[:5]):
-        header = _header_map(row)
-        if header:
-            at = i
-            break
-    for i, row in enumerate(rows[:at]):
-        title = next((c for c in row if c), "")[:80]
-        warnings.append(f"Row {i + 1} ({title}) skipped: text above the header.")
-    body = rows[at + 1:] if header else rows
     op_hint = ""
-    for n, row in enumerate(body, start=at + 2 if header else 1):
-        if header:
-            cell = lambda f: row[header[f]].strip() if f in header and header[f] < len(row) else ""
-            description, unit, item = cell("description"), cell("unit"), cell("item")
-            qty, rate, amount = cell("quantity"), cell("rate"), cell("amount")
-        else:
-            # "1,200 lf" in one cell is a quantity and a unit; "Tile 1200 SF @ 8.50" is a description,
-            # a quantity, a unit and a rate; "Haul 3 loads" a description, a quantity and a unit.
-            # A description is split only when it is the only cell on the row: next to other cells,
-            # "General conditions 16 wks" or "Ceiling grid 2 x 2" is a name, and its numbers stay in it.
-            alone = sum(1 for c in row if c) == 1
-            split_row: list[str] = []
-            for c in row:
-                m = QTY_UNIT_RE.match(c)
-                r = None if m else _at_rate(c)
-                if r and r["desc"] and not alone:
-                    r = None
-                d = None if m or r or not alone else _desc_qty_unit(c)
-                if m:
-                    split_row.extend([m.group(1), m.group(2)])
-                elif r:
-                    split_row.extend(x for x in (r["desc"], r["qty"], r["unit"], r["rate"]) if x)
-                elif d:
-                    split_row.extend([d["desc"], d["qty"], d["unit"]])
-                else:
-                    split_row.append(c)
-            row = split_row
-            texts = [(i, c) for i, c in enumerate(row) if c and not _is_number(c)]
-            at_numbers = [i for i, c in enumerate(row) if _is_number(c)]
-            item = ""
-            if row and ITEM_RE.match(row[0]) and len(texts) >= 1 and texts[0][0] > 0:
-                item = row[0]
-                at_numbers = [i for i in at_numbers if i > 0]
-            numbers = [row[i] for i in at_numbers]
-            description = texts[0][1] if texts else ""
-            unit = next((c for _, c in texts[1:] if len(c) <= 8), "")
-            qty = rate = amount = ""
-            count_unit = _counts_units(row, at_numbers[0], texts[0][0] if texts else -1) if len(numbers) == 1 else ""
-            if count_unit:
-                # "Site cleanup, 3 loads": how many, not how much. No price is made up.
-                qty, unit = numbers[0], count_unit
-            elif len(numbers) == 1:
-                amount = numbers[0]
-            elif len(numbers) == 2:
-                qty, rate = numbers
-            elif len(numbers) >= 3:
-                qty, rate, amount = numbers[0], numbers[1], numbers[2]
+    summed = whole = 0   # the lines since the last total, and all of them, in cents
+    import sov_sheet
+    for n, row in enumerate(rows, start=1):
+        # "1,200 lf" in one cell is a quantity and a unit; "Tile 1200 SF @ 8.50" is a description,
+        # a quantity, a unit and a rate; "Haul 3 loads" a description, a quantity and a unit.
+        # A description is split only when it is the only cell on the row: next to other cells,
+        # "General conditions 16 wks" or "Ceiling grid 2 x 2" is a name, and its numbers stay in it.
+        alone = sum(1 for c in row if c) == 1
+        split_row: list[str] = []
+        for c in row:
+            m = QTY_UNIT_RE.match(c)
+            r = None if m else _at_rate(c)
+            if r and r["desc"] and not alone:
+                r = None
+            d = None if m or r or not alone else _desc_qty_unit(c)
+            if m:
+                split_row.extend([m.group(1), m.group(2)])
+            elif r:
+                split_row.extend(x for x in (r["desc"], r["qty"], r["unit"], r["rate"]) if x)
+            elif d:
+                split_row.extend([d["desc"], d["qty"], d["unit"]])
+            else:
+                split_row.append(c)
+        row = split_row
+        texts = [(i, c) for i, c in enumerate(row) if c and not _is_number(c)]
+        at_numbers = [i for i, c in enumerate(row) if _is_number(c)]
+        item = ""
+        if row and ITEM_RE.match(row[0]) and len(texts) >= 1 and texts[0][0] > 0:
+            item = row[0]
+            at_numbers = [i for i in at_numbers if i > 0]
+        shares = [row[i] for i in at_numbers if "%" in row[i]]   # a share of something, never a price or how many
+        at_numbers = [i for i in at_numbers if "%" not in row[i]]
+        numbers = [row[i] for i in at_numbers]
+        description = texts[0][1] if texts else ""
+        unit = next((c for _, c in texts[1:] if len(c) <= 8), "")
+        qty = rate = amount = ""
+        count_unit = _counts_units(row, at_numbers[0], texts[0][0] if texts else -1) if len(numbers) == 1 else ""
+        if count_unit:
+            # "Site cleanup, 3 loads": how many, not how much. No price is made up.
+            qty, unit = numbers[0], count_unit
+        elif len(numbers) == 1:
+            amount = numbers[0]
+        elif len(numbers) == 2:
+            qty, rate = numbers
+        elif len(numbers) >= 3:
+            qty, rate, amount = numbers[0], numbers[1], numbers[2]
         if not description:
             if any(row):
                 warnings.append(f"Row {n} skipped: no description.")
@@ -858,6 +846,26 @@ def parse_rows(text: str) -> dict[str, Any]:
                 warnings.append(f"Row {n} ({description}) read as overhead and profit of {op_hint}%; check it below.")
             else:
                 warnings.append(f"Row {n} ({description}) looks like a total or markup row and was skipped.")
+                summed = 0
+            continue
+        if shares and not numbers:
+            warnings.append(f"Row {n} ({description}) has only {', '.join(shares)} and no amount, so it was left out. If it is in the contract, add it with its price.")
+            continue
+        if shares:
+            warnings.append(f"Row {n} ({description}): {', '.join(shares)} wasn't used. Check the line's figures.")
+        says_total = bool(numbers and sov_sheet.TOTAL_WORD.search(description))   # "Division 1 Total": only its figure tells
+        if says_total and whole:
+            try:
+                same = to_cents(numbers[-1], "amount") in (summed, whole)
+            except SovError:
+                same = False
+            if same:
+                warnings.append(f"Row {n} ({description}) looks like a total or markup row and was skipped.")
+                summed = 0
+                continue
+        mark = next((c for c in row[at_numbers[-1] + 1:] if NO_FIGURE_RE.fullmatch(c)), "") if numbers else ""
+        if mark and (len(numbers) == 2 or re.search(r"[A-Za-z]", mark)):   # "20 CY, 45, NIC": priced, and not in the contract
+            warnings.append(f"Row {n} ({description}) says “{mark}” where its amount goes, so it was left out. If it is in the contract, add it with its price.")
             continue
         try:
             if qty and rate:
@@ -881,7 +889,7 @@ def parse_rows(text: str) -> dict[str, Any]:
                 if qty:
                     warnings.append(f"Row {n} ({description}): amount doesn't divide evenly by the quantity, so it was read as a lump sum.")
             elif qty:
-                # A quantity with no rate or amount, under a header or as "3 loads": the line comes in
+                # A quantity with no rate or amount, as "3 loads": the line comes in
                 # with the rate blank and needs_price, never skipped and never priced.
                 q, r = to_milli(qty, "quantity"), 0
                 if q <= 0:
@@ -909,6 +917,11 @@ def parse_rows(text: str) -> dict[str, Any]:
         if q <= 0 or r <= 0:
             warnings.append(f"Row {n} ({description}) has a zero or negative number; skipped.")
             continue
+        if says_total:
+            warnings.append(f"Row {n} ({description}) may be a total. If it is, take it out, or its rows count twice.")
+            summed = whole = 0
+        else:
+            summed, whole = summed + extend(q, r), whole + extend(q, r)
         lines_out.append({
             "item": item[:12],
             "description": description[:200],
@@ -919,4 +932,4 @@ def parse_rows(text: str) -> dict[str, Any]:
         if len(lines_out) >= MAX_LINES:
             warnings.append(f"Stopped at {MAX_LINES} lines.")
             break
-    return {"lines": lines_out, "warnings": warnings, "op_pct": op_hint, "header": bool(header)}
+    return {"lines": lines_out, "warnings": warnings, "op_pct": op_hint, "header": False}

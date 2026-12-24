@@ -9,7 +9,7 @@ import { readJson, sendFile, setNetBanner } from "./net.js";
 import { formDraft, draftValue } from "./forms.js";
 import { state, me, readsPhotos, currentView } from "./state.js";
 import { render, toast } from "./app-core.js";
-import { askConfirm } from "./dom.js";
+import { liveSlot } from "./typed.js";
 import { daily } from "./views/daily.js";
 import { fillFromText, putWords } from "./daywords.js";
 
@@ -28,10 +28,22 @@ let resumedFor = "";
 
 // ---------- what is kept ----------
 
+// A photo belongs to the record it was added to: page.slot is that filling of the form (typed.js), through a reload too, and
+// another job's record never shows or sends it. page.job: its job, to find it again when nothing was typed beside it.
+const slotNow = () => liveSlot("daily") || daily.slot;
+const here = () => {
+  const slot = slotNow();
+  return daily.pages.filter(p => (p.slot ||= slot) === slot);   // one kept before photos had a slot is the first record's
+};
+// typedday.js: another tab's words took the slot; the job was changed; a slot of this job with photos only, no words kept.
+export function pagesMoved(from, to) { daily.pages.forEach(p => { if (p.slot === from) p.slot = to; }); keep(); }
+export function pagesOnJob(job) { here().forEach(p => { p.job = job; }); keep(); }
+export const pagesSlot = (job, typed) => (daily.pages.find(p => p.slot && p.job === job && !typed.includes(p.slot)) || {}).slot || "";
+
 const onForm = (page) => daily.pages.includes(page);
 
 function keep() {
-  const list = daily.pages.filter(p => p.id).map(p => ({ id: p.id, name: p.name, as: p.as }));
+  const list = daily.pages.filter(p => p.id).map(p => ({ id: p.id, name: p.name, as: p.as, slot: p.slot, job: p.job }));
   try {
     if (list.length) localStorage.setItem(KEPT, JSON.stringify({ user: unesc((me && me.id) || ""), pages: list }));
     else localStorage.removeItem(KEPT);
@@ -46,32 +58,36 @@ export function resumePages() {
   let kept = null;
   try { kept = JSON.parse(localStorage.getItem(KEPT) || "null"); } catch (_) { /* not ours to read */ }
   if (!kept || kept.user !== user || !Array.isArray(kept.pages) || daily.pages.length) return;
-  for (const p of kept.pages.slice(0, MAX_PAGES)) {
-    const page = newPage(String(p.name || "Photo"), { id: String(p.id || ""), as: p.as === "delivery" ? "delivery" : "diary", state: "waiting", resumed: true });
+  for (const p of kept.pages.slice(0, 4 * MAX_PAGES)) {
+    const page = newPage(String(p.name || "Photo"), { id: String(p.id || ""), as: p.as === "delivery" ? "delivery" : "diary", state: "waiting", resumed: true, slot: String(p.slot || ""), job: String(p.job || "") });
     daily.pages.push(page);
     watch(page);
   }
 }
 
-// The record was saved with its photos (saved: their ids), or the session ended: nothing more is
-// asked about them. A photo added while the save was going isn't on that record: it stays.
-export function forgetPages(saved = null) {
-  const stay = saved ? daily.pages.filter(p => (p.id ? !saved.includes(p.id) : p.state === "sending")) : [];
+// Log out: the names of photos still waiting go from this device, as what was typed does (auth.js).
+const keptHere = () => { try { return (JSON.parse(localStorage.getItem(KEPT) || "null") || {}).user === unesc((me && me.id) || ""); } catch (_) { return false; } };
+export function photosKept() { return !!me && keptHere(); }
+export function forgetPhotosKept() { if (photosKept()) try { localStorage.removeItem(KEPT); } catch (_) { /* nothing was kept */ } }
+
+// The record in this slot was saved with its photos, or (no slot) the session ended: nothing more is asked about them.
+export function forgetPages(slot = null) {
+  const stay = slot === null ? [] : daily.pages.filter(p => p.slot !== slot);
   daily.pages.forEach(p => p.stop && !stay.includes(p) && p.stop.abort());
   daily.pages = stay;
-  if (saved) keep();
+  if (slot !== null) keep();
   else resumedFor = "";
 }
 
 // The form was left and emptied: a page's words, read already, are a tap away again.
 export function pagesAgain() { daily.pages.forEach(p => { if (p.state === "done" && p.text) Object.assign(p, { state: "ready", why: "" }); }); }
 
-// The new record was left for another one: its photos go, here and on the server.
-export async function mayDropPages() {
-  const n = daily.pages.filter(p => p.id || p.state === "sending").length;
-  return !n || !!(await askConfirm(`Your new job record has ${n === 1 ? "a photo of a page" : `${n} photos of pages`} that ${n === 1 ? "isn't" : "aren't"} saved yet. Changing another record deletes ${n === 1 ? "it" : "them"}.`, n === 1 ? "Delete the photo" : "Delete the photos", true));
-}
-export function dropPages() { [...daily.pages].forEach(p => takeOff(p)); }
+// Start over: the record's photos go with its words, here and on the server.
+export function dropPages() { here().forEach(p => takeOff(p)); }
+
+// The record picked up again (typed.js) already has a page's words in it: a tap would add them twice.
+const filledIn = (p) => !!p.text.trim() && Object.values(formDraft.daily || {}).some(Boolean) && daily.words.said.some(s => s.includes(p.text.trim().slice(0, 200)));
+export function pagesFilled() { daily.pages.forEach(p => { if (p.state === "ready" && filledIn(p)) Object.assign(p, { state: "done", why: "" }); }); }
 
 function newPage(name, more = {}) {
   return { key: `p${++made}`, id: "", name, as: "diary", state: "sending", why: "", text: "", fixes: [], ahead: 0, since: Date.now(), ...more };
@@ -93,13 +109,13 @@ function line(p) {
 
 export function pagesHtml() {
   if (!readsPhotos) return "";
-  const full = daily.pages.length >= MAX_PAGES;
+  const pages = here(), full = pages.length >= MAX_PAGES;
   const pick = (id, text, attrs) => `<label class="btn secondary file-pick">${text}<input type="file" class="visually-hidden" id="${id}" data-day-page="1" ${attrs}></label>`;
   return `<div class="day-pages">
-      ${full ? "" : `<div class="form-inline">${pick("day-page-camera", daily.pages.length ? "Read another page" : "Read a photo of the page", 'accept="image/*" capture="environment"')}
+      ${full ? "" : `<div class="form-inline">${pick("day-page-camera", pages.length ? "Read another page" : "Read a photo of the page", 'accept="image/*" capture="environment"')}
         ${pick("day-page-file", "Choose a photo or PDF", 'accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf"')}</div>`}
       <p class="sub">Printed or neatly hand-printed pages work best.</p>
-      ${daily.pages.map(p => {
+      ${pages.map(p => {
     const busy = BUSY.includes(p.state);
     const name = esc(p.name);
     return `<div class="day-page${busy ? " busy" : ""}" role="group" aria-label="${name}">
@@ -150,9 +166,9 @@ export async function readPage(file) {
   if (!file) return;
   const no = refusal(file);
   if (no) { toast(`${no} ${BY_HAND}`); return; }
-  if (daily.pages.length >= MAX_PAGES) return;
+  if (here().length >= MAX_PAGES) return;
   const name = /\.[a-z0-9]+$/i.test(file.name || "") ? file.name : `${file.name || "page"}${TYPES[file.type] || ""}`;
-  const page = newPage(name, { typed: typedNow(), stop: new AbortController() });
+  const page = newPage(name, { typed: typedNow(), stop: new AbortController(), slot: slotNow(), job: unesc(daily.on) });
   daily.pages.push(page);
   render();
   const { ok, status, data } = await sendFile("/api/import/file?day_page=1", file, name, "", { form: "daily", signal: page.stop.signal });
@@ -213,7 +229,7 @@ async function watch(page) {
 // another page meanwhile: then they wait for a tap, so nothing moves under anyone's fingers.
 async function arrived(page, data) {
   Object.assign(page, { text: String(data.text || ""), fixes: Array.isArray(data.fixes) ? data.fixes : [], cut: data.cut === true, poor: data.poor === true });
-  if (page.resumed || page.typed !== typedNow() || currentView !== "daily" || daily.editing) { become(page, "ready"); return; }
+  if (page.resumed || page.typed !== typedNow() || currentView !== "daily" || daily.editing || !here().includes(page)) { become(page, filledIn(page) ? "done" : "ready"); return; }
   await fillFromPage(page);
 }
 
@@ -243,9 +259,9 @@ function takeOff(page) {
 // For the save: the photos to file, each delivery ticket on a row of its own.
 export function pagesToSave() {
   let row = 0;
-  return daily.pages.filter(p => p.id).map(p => (p.as === "delivery" ? { file_id: p.id, as: "delivery", row: row++ } : { file_id: p.id, as: "diary" }));
+  return here().filter(p => p.id).map(p => (p.as === "delivery" ? { file_id: p.id, as: "delivery", row: row++ } : { file_id: p.id, as: "diary" }));
 }
-export const pageSending = () => daily.pages.some(p => p.state === "sending");
+export const pageSending = () => here().some(p => p.state === "sending");
 
 // The buttons on a photo's line, by its key (daily.js actions).
 const find = (key) => daily.pages.find(p => p.key === key);

@@ -348,3 +348,25 @@ class PortraitTests(unittest.TestCase):  # Nov 26 walkthrough: "It should be ver
         self.assertFalse(any("…" in r for r in rows))
         usable = (payapp_pdf.PAGE_W - 2 * payapp_pdf.MARGIN) / (0.6 * payapp_pdf.SHEET_SIZE)
         self.assertTrue(all(len(r) <= usable for r in rows), max(len(r) for r in rows))
+
+    def test_item_codes_print_whole(self):
+        """"98 00 01" and "98 00 02" both printed as "98 0…" (the real layouts, Dec 24)."""
+        sheet = self.third["sov_sheet"]
+        codes = ["98 00 01", "98 00 02", "02500 A"]
+        for value, codes in ((None, codes), (None, ["31 23 16.13 A", *codes[1:]]), (4_000_000_000, ["ABCDEFGHIJKL", *codes[1:]])):   # over 12 is still cut; $40 million widens the money too
+            for e, code in zip(sheet, codes):
+                e["item"] = code
+            if value:
+                sheet[0]["scheduled_cents"] = value
+            pdf = pdf_text(self.state, self.job, self.third)
+            drawn = [(float(size), r.decode("cp1252")) for size, r in re.findall(rb"/F3 ([\d.]+) Tf [\d.]+ [\d.]+ Td \((.*?)\) Tj", pdf)]
+            rows = [(size, r.replace("\\", "")) for size, r in drawn if len(r) > 60]
+            for code in codes[:len(sheet)]:
+                self.assertTrue(any(r.startswith(code if len(code) <= 12 else code[:11] + "…") for _, r in rows), (code, rows))
+            self.assertTrue(all(len(r) * 0.6 * size <= payapp_pdf.PAGE_W - 2 * payapp_pdf.MARGIN + 0.01 for size, r in rows))
+            self.assertGreater(min(size for size, _ in rows), 5)
+            # Every figure still ends under its heading.
+            head = next(r for _, r in rows if r.startswith("Item"))
+            totals = next(r for _, r in rows if "Totals" in r[:30])
+            self.assertEqual(totals.index("Totals"), head.index("Description"))
+            self.assertEqual(len(totals), len(head))

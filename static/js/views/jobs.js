@@ -3,12 +3,15 @@
 import { esc, unesc, escDeep, money, centsFrom, percentFrom, dollarsText, fmtDate } from "../format.js";
 import { nextStep, statusPill, CLIENT_TYPES, clientTypeLabel, openJobs, startDateLimits, newJobRetainage } from "../jobs.js";
 import { pathFor } from "../routes.js";
-import { moreButton } from "../dom.js";
-import { field, moneyField, formErrorLine, refuseForm, formValues, formDraft, formErrors, draftValue, tickBox, clearForm } from "../forms.js";
+import { moreButton, savingAttrs } from "../dom.js";
+import { whileSaving, savesForm, isGoing } from "../saving.js";
+import { field, moneyField, formErrorLine, refuseForm, formValues, formDraft, formErrors, draftValue, tickBox, clearForm, stillOn } from "../forms.js";
 import { checkFields, US_STATES } from "../validate.js";
 import { readJson, sendFile } from "../net.js";
 import { localDay } from "../tasks.js";
 import { state, me, formOpen, teamData, setTeamData, onSessionEnd } from "../state.js";
+import { keepsForm, mayKeep, startTyped, isLive, isArriving, typedFor, pickedUp, putBackSafely, mapOf, textOf } from "../typed.js";
+import { typedLineHtml, typedWaitingHtml, typedGoneHtml, mayRecordAgain } from "../typedline.js";
 import { nav, can, emptyState, listPage, listWaiting, post, toast, render, load, clearJobDetails, moreDetails } from "../app-core.js";
 
 // Who pays you, as the older pages had it: Owner or GC. Client type (J2) is the finer word.
@@ -215,7 +218,9 @@ async function openMade(id, read, earlier) {
     if (read && !read.error) toast("The job is saved, but the contract wasn't added to its records. On the job page, use Add a file.");
     return;
   }
+  const here = stillOn();
   await fileContract(made.id, read);
+  if (!here()) return;   // they have gone on while its contract went up
   nav("job", made.id);
   if (earlier) { formOpen.earlier = true; render(); document.getElementById("earlier-card")?.scrollIntoView?.({ block: "start" }); }
 }
@@ -429,7 +434,7 @@ function newJobSovHtml() {
   const open = "nj-sov" in moreDetails ? moreDetails["nj-sov"] : typedLines > 0;
   return `<details class="nj-sov" data-more="nj-sov"${open ? " open" : ""}>
     <summary>Schedule of values${typedLines ? ` <span class="sub">${typedLines} line${typedLines === 1 ? "" : "s"}</span>` : ""}</summary>
-    <p class="sub">Leave the lines blank for one lump-sum line. You can change the schedule on the job page until the first pay app is sent.</p>
+    <p class="sub">Leave the lines blank for one lump-sum line. You can change the schedule on the job page until the first pay app is sent. Have it in Excel or on a G703? Save the job, then choose the file on its Schedule of values card.</p>
     <p class="form-error" id="nj-sov-err" role="alert" hidden></p>
     <div class="table-wrap sov-wrap"><table class="sov-table sov-edit"><tr class="head-row"><th>Description</th><th>Qty</th><th>Unit</th><th>Unit rate $</th></tr>${rows}</table></div>
     <button class="btn small secondary" data-action="nj-sov-add">Add line</button></details>`;
@@ -445,6 +450,60 @@ function newJobSovLines(v) {
   return lines;
 }
 
+// ---------- New job kept on the device (typed.js) ----------
+
+const NOTES_AGAIN = "Notes aren't kept on this device, since they can hold a gate code. Type them again.";
+const NEW_JOB = "newjob";   // one New job at a time
+
+function newJobTyped() {
+  const draft = formDraft.newjob || {};
+  const fields = mayKeep("newjob", draft);
+  const before = pickedUp("newjob") || {};
+  if (!Object.entries(fields).some(([k, v]) => !["client_mode", "retainage_touched", "assignee_id", "has_earlier"].includes(k) && String(v).trim())) return null;
+  const read = contractRead && contractRead.form === "newjob" && !contractRead.error ? contractRead : null;
+  return {
+    label: `a new job${fields.name ? `, ${fields.name.trim()}` : ""}`,
+    data: { fields, rows: njSovRows, contract: read ? { name: read.file ? read.name : "", pasted: !read.file, lines: read.sov && read.useSov !== false ? read.sov.lines.length : 0 } : before.contract || null,
+      keptName: keptNames.newjob || "", keptJob: keptJobName, note: !!String(draft.note || "").trim() || !!(before.left || []).length },
+  };
+}
+
+// The form is open: from here on it is kept, and what was kept of it before a reload comes back.
+function pickUpNewJob() {
+  if (isLive("newjob")) return;
+  const entry = typedFor("newjob", NEW_JOB);
+  if (!entry || formDraft.newjob) { startTyped("newjob", NEW_JOB, entry); return; }   // back from the Client playbook: it is all still here
+  const blank = () => { delete formDraft.newjob; delete keptNames.newjob; keptJobName = ""; njSovRows = 3; };
+  if (!putBackSafely("newjob", entry, () => fillNewJob(entry), blank)) startTyped("newjob", NEW_JOB);
+}
+function fillNewJob(entry) {
+  const d = entry.data, notes = [];
+  [d.keptName, d.keptJob, d.contract ? mapOf(d.contract).name : ""].forEach(textOf);
+  const fields = formDraft.newjob = mayKeep("newjob", mapOf(d.fields));
+  njSovRows = Math.min(50, Math.max(3, Math.floor(d.rows) || 3));
+  if (d.keptName) keptNames.newjob = d.keptName;
+  keptJobName = d.keptJob || "";
+  if (fields.client_mode === "existing" && fields.customer && !knownPayer(fields.customer)) {
+    notes.push(`${esc(fields.customer)} isn't one of your saved clients any more. Pick the client again.`);
+    delete fields.customer;
+  }
+  if (fields.assignee_id && teamData && !(teamData.users || []).some(u => unesc(u.id) === fields.assignee_id)) {
+    notes.push("The person it was assigned to isn't on your team any more. Pick who it goes to.");
+    delete fields.assignee_id;
+  }
+  const c = d.contract;
+  if (c) notes.push(`${c.name ? `Add the contract again: ${esc(c.name)}.` : "Paste the contract's text again if you want it in the job records."}${c.lines ? ` Its schedule of values (${c.lines} line${c.lines === 1 ? "" : "s"}) comes with it.` : ""}`);
+  startTyped("newjob", NEW_JOB, entry, { at: entry.at, notes, left: d.note ? [NOTES_AGAIN] : [], contract: c });
+}
+
+savesForm("newjob", { card: '[data-form-key="newjob"]', button: '[data-action="create-job"]', words: () => "Save job" });
+keepsForm("newjob", {
+  pack: newJobTyped,
+  saves: (path) => path === "/api/jobs",
+  open: () => { formOpen.newjob = true; render(); document.getElementById("nj-name")?.focus(); },
+  startOver: () => { contractRead = null; delete keptNames.newjob; keptJobName = firstMade = ""; njSovRows = 3; clearForm("newjob"); },
+});
+
 // This module's pages, by the name their address opens (routes.js).
 export const views = {
   jobs() {
@@ -454,6 +513,10 @@ export const views = {
       contractRead = parkedNewJob.read;
       parkedNewJob = null;
     }
+    // Opened again after a reload or a sign-in with a new job half typed: the form is as it was.
+    if (isArriving() && typedFor("newjob", NEW_JOB)) formOpen.newjob = true;
+    if (formOpen.newjob) pickUpNewJob();
+    const waiting = formOpen.newjob ? null : typedFor("newjob", NEW_JOB);
     forgetClosedContract();
     const open = openJobs(state.jobs);
     const closed = state.closed_jobs_total || 0;
@@ -474,9 +537,11 @@ export const views = {
           ${open.length || formOpen.newjob ? `<button class="btn" data-action="toggle-form" data-form="newjob">${formOpen.newjob ? "Cancel" : "New job"}</button>` : ""}
         </div>
       </div>
+      ${waiting ? typedWaitingHtml(waiting, waiting.data.fields?.name ? `a new job, ${esc(String(waiting.data.fields.name))},` : "a new job") : formOpen.newjob ? "" : typedGoneHtml("newjob")}
       ${formOpen.newjob ? `
-        <div class="card" data-form-key="newjob">
+        <div class="card" data-form-key="newjob"${savingAttrs(isGoing("newjob"))}>
           <h2>New job</h2>
+          ${typedLineHtml("newjob")}
           ${(() => {
             // Import contract, folded with what it does (Round 1, item 16); open while a read is shown.
             const read = contractRead && contractRead.form === "newjob";
@@ -518,7 +583,7 @@ export const views = {
           </div>
           ${newJobSovHtml()}
           <label class="check-line">${tickBox({ form: "newjob", name: "has_earlier", id: "nj-earlier", label: "This job already has pay apps: enter them on the job page next" })}</label>
-          <button class="btn" data-action="create-job">Save job</button>
+          <button class="btn" data-action="create-job">${isGoing("newjob") ? "Saving…" : "Save job"}</button>
         </div>` : ""}
       ${open.length ? `<div class="table-wrap">
         <table>
@@ -621,9 +686,9 @@ export const actions = {
     if (sovRead && !byTotal && !errors.contract_cents && amount.cents !== sovRead.total_cents) {
       errors.contract_cents = `The schedule of values from the contract adds up to ${money(read.sov.total_cents)}. Change the amount, tick Use the schedule total as the contract amount, or untick the schedule.`;
     }
-    if (refuseForm("newjob", errors)) return;
+    if (refuseForm("newjob", errors) || !(await mayRecordAgain("newjob"))) return;
     const earlier = !!v.has_earlier;   // started mid-project (Nov 27)
-    const r = await post("/api/jobs", {
+    const body = {
       sov_lines: sovRead ? sovRead.lines : newJobSovLines(v),
       name: v.name, street: v.street, city: v.city, state: v.state, zip: v.zip, customer, approver,
       ...(approver ? { approver_confirmed: true } : {}),   // typed into its box here: a person's answer, even the client's own name
@@ -634,15 +699,26 @@ export const actions = {
       contract_cents: amount.cents, retainage_pct: ret.value, ...days,
       new_customer: !known && keptNames.newjob === customer,
       new_job: !!keptJobName && keptJobName === v.name,
-    }, { formKey: "newjob", close: "newjob" });
+    };
+    if (isGoing("newjob")) return;
+    const r = await whileSaving("newjob", (save) => post("/api/jobs", body, { formKey: "newjob", close: "newjob", mark: save.mark, mine: save.mine, ended: () => save.ended, what: `your new job ${v.name}` }));
+    if (r && !r.ok && !r.mine) return;   // said by post: the form on the page now isn't this one
     if (r && !r.ok && !showFirstMade(r.data) && !showSameJob(r.data)) showSameCustomer("newjob", "nj", r.data);
     const sovError = r && !r.ok && r.data && r.data.fields && r.data.fields.sov;
     const sovLine = document.getElementById("nj-sov-err");
     if (sovLine) { sovLine.textContent = sovError || ""; sovLine.hidden = !sovError; if (sovError) sovLine.scrollIntoView?.({ block: "center" }); }
     if (!r || !r.ok) return;
-    delete keptNames.newjob;
-    keptJobName = firstMade = "";
-    njSovRows = 3;
+    if (r.mine || !formOpen.newjob) {
+      delete keptNames.newjob;
+      keptJobName = firstMade = "";
+      njSovRows = 3;
+    }
+    if (!r.mine) {   // they are on another page, perhaps typing there: it is said, and nobody is moved
+      toast(`Job saved: ${v.name}.`);
+      const made = state.jobs.find(j => unesc(j.id) === unesc(r.data.job_id || ""));
+      if (made && read) await fileContract(made.id, read);
+      return;
+    }
     toast(!sovRead ? "Job saved" : byTotal ? "Job saved with the schedule of values from the contract and its total as the contract amount"
       : "Job saved with the schedule of values from the contract");
     await openMade(r.data.job_id, read, earlier);   // a save sent again names the job the first try made

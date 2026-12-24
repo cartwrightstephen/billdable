@@ -66,6 +66,7 @@ import offsite
 import once
 import outbox
 import payapp_pdf
+import prompt_pay
 import qbo
 import qbo_csv
 import qbo_sync
@@ -76,6 +77,7 @@ import payer_page
 import reminders
 import sms
 import sov
+import sov_sheet
 import storage
 import store
 import trial
@@ -252,7 +254,7 @@ def demo_enabled() -> bool:
 
 # What a read-only company may still do (P2-2's "past due: read-only, never deletion"). The
 # read-only demo allows less: no password, two-step or team changes, or the demo locks.
-DEMO_READ_ONLY_OK = {"_p_helper_ask", "_p_helper_feedback", "_p_sov_parse", "_p_payments_csv", "_p_contract_read", "_p_ping", "_p_qty_preview", "_p_record_words"}
+DEMO_READ_ONLY_OK = {"_p_helper_ask", "_p_helper_feedback", "_p_sov_parse", "_p_sov_file", "_p_payments_csv", "_p_contract_read", "_p_ping", "_p_qty_preview", "_p_record_words"}
 COMPANY_READ_ONLY_OK = DEMO_READ_ONLY_OK | {"_p_password", "_p_sessions_end", "_p_password_code", "_p_two_step", "_p_my_name", "_p_my_sms", "_p_reminder_prefs", "_p_reminder_read", "_p_resend_verify", "_p_helper_admin",
                                              "_p_team_invite", "_p_team_revoke", "_p_team_role", "_p_team_remove", "_p_account_delete",
                                              "_p_qbo_payments", "_p_qbo_disconnect", "_p_billing_checkout", "_p_billing_portal",
@@ -1180,7 +1182,8 @@ class Handler(BaseHTTPRequestHandler):
                 trial_sub = billing.trial_end_due(state) if end_trial and billing.configured() else None
                 save_company(company_id, state)
                 # A To Do row is for those whose permissions cover it (a change order to price, Round 2 decision 2).
-                payload = domain.light_snapshot(state, perms=profiles.perms_of(user, state) if user else None, today=self._page_day())
+                payload = domain.light_snapshot(state, perms=profiles.perms_of(user, state) if user else None, today=self._page_day(),
+                                                user_id=user["id"] if user else None)
                 # Only the emails this change queued: one another person approved (queued, not yet
                 # delivered by their own request) goes out under their name, not this user's.
                 # Most changes queue none: then the company isn't loaded again just to find that out.
@@ -1226,7 +1229,8 @@ class Handler(BaseHTTPRequestHandler):
             if unsent:   # it went through, and its email failed on the way: sending it is what is asked
                 run = lambda: self._retry_email(user, company_id, unsent)
             if mine and (not sent or unsent):
-                self._saving = {"user": user["id"], "id": rid, "sum": summed, "reply": dict((sent or {}).get("reply") or {})}
+                self._saving = {"user": user["id"], "id": rid, "sum": summed, "reply": dict((sent or {}).get("reply") or {}),
+                                "typed": route.handler == "_m_create_job" or self.path.split("?")[0].endswith("/daily-record")}
                 try:
                     run()
                 finally:
@@ -1235,7 +1239,7 @@ class Handler(BaseHTTPRequestHandler):
             if route.access == "user":   # an upload's body is still on its way
                 self._drain(self._body_length())
             if not mine:
-                self._json(409, {"error": once.STILL_SAVING})
+                self._json(409, {"error": once.STILL_SAVING, "still_saving": True})
             elif sent["sum"] != summed:
                 # The job the first try made, so the page can go on with it (its contract file).
                 made = (sent.get("reply") or {}).get("job_id") if route.handler == "_m_create_job" else None
@@ -1254,7 +1258,7 @@ class Handler(BaseHTTPRequestHandler):
         reply: what a repeat is told, as _add_to_reply."""
         self._add_to_reply(**reply)
         if self._saving:
-            once.keep(state, self._saving["user"], self._saving["id"], self._saving["sum"], self._saving["reply"])
+            once.keep(state, self._saving["user"], self._saving["id"], self._saving["sum"], self._saving["reply"], typed=self._saving["typed"])
             self._saving = None   # one save per request
 
     def _add_to_reply(self, **extra) -> None:
@@ -1269,7 +1273,7 @@ class Handler(BaseHTTPRequestHandler):
             return said
         if route.handler.startswith(("_p_team_", "_p_profile_")):
             return {**self._team_reply(user, state), **said}
-        out = {**domain.light_snapshot(state, perms=profiles.perms_of(user, state), today=self._page_day()), **said}
+        out = {**domain.light_snapshot(state, perms=profiles.perms_of(user, state), today=self._page_day(), user_id=user["id"]), **said}
         if "_compliance_" in route.handler:
             out["compliance"] = compliance.view(state, self._viewer_today())
         elif "_client_form_" in route.handler:
@@ -1580,6 +1584,17 @@ class Handler(BaseHTTPRequestHandler):
         name = re.sub(r"[^A-Za-z0-9._-]", "-", invoice["number"]) + "-quickbooks.csv"
         self._send(200, body.encode("utf-8"), "text/csv; charset=utf-8", {"Content-Disposition": f'attachment; filename="{name}"'})
 
+    def _g_payapp_figures(self, m, user) -> None:
+        """The figures to type into a client's portal, as the PDF prints them (domain.payapp_sheet)."""
+        with company_lock(user["company_id"]):
+            state = load_company(user["company_id"])
+        job = next((j for j in state.get("jobs", []) if j["id"] == m.group(1)), None)
+        invoice = next((i for i in (job or {}).get("invoices", []) if i["id"] == m.group(2)), None)
+        if not invoice:
+            self._json(404, {"error": "Pay app not found."})
+            return
+        self._json(200, domain.payapp_sheet(job, invoice))
+
     def _g_payapp_page(self, m, user) -> None:
         self._link_page(user, m.group(1), m.group(2), "invoices", "payer_token", "p")
 
@@ -1635,7 +1650,7 @@ class Handler(BaseHTTPRequestHandler):
     def _g_state(self, m, user) -> None:
         with company_lock(user["company_id"]):
             state = load_company(user["company_id"])
-        self._json(200, domain.light_snapshot(state, perms=profiles.perms_of(user, state), today=self._page_day()))
+        self._json(200, domain.light_snapshot(state, perms=profiles.perms_of(user, state), today=self._page_day(), user_id=user["id"]))
 
     def _page_day(self) -> str:
         """The day the page says it is where the person is (static/js/app-core.js sends it with
@@ -1677,7 +1692,7 @@ class Handler(BaseHTTPRequestHandler):
             if not job:
                 self._json(404, {"error": "Job not found."})
                 return
-            view = domain.job_view(state, job)
+            view = domain.job_view(state, job, self._viewer_today())
             if not has_perm(user, "sensitive_docs", state):
                 view = profiles.hide_sensitive_text(view, state)   # payroll's text too (H2)
         self._json(200, {"job": view})
@@ -2035,7 +2050,7 @@ class Handler(BaseHTTPRequestHandler):
         except qbo.QboError as exc:
             self._qbo_error(exc)
             return
-        report = {"recorded": [], "problems": [], "already": [], "checked": 0}
+        report = {"recorded": [], "problems": [], "already": [], "taken_off": [], "checked": 0}
         status, payload = self._mutate(ctx.company_id, lambda st: report.update(qbo_sync.apply_payments(st, payments, ctx.actor)), ctx.user)
         self._json(status, {**payload, "qbo_sync": report} if status == 200 else payload)
 
@@ -2781,22 +2796,29 @@ class Handler(BaseHTTPRequestHandler):
         picks = ctx.body.get("payments")
         if not isinstance(picks, list) or not picks or len(picks) > 500:
             raise BadRequest("Send the payments to record.")
-        results = []
+        results, parts = [], []   # parts: recorded here from lines that name their own pay app
         for pick in picks:
             if not isinstance(pick, dict):
                 continue
+            named = pick.get("named") is True
             ref = str(pick.get("reference") or "")[:60]
             # The page's row number comes back with its result, so a refused row stays on the page (R5-03).
             key = pick.get("key") if isinstance(pick.get("key"), (int, str)) else None
             try:
-                domain.match_payment(state, str(pick.get("job_id") or ""), pick.get("amount_cents"), ref,
+                paid_on = domain.match_payment(state, str(pick.get("job_id") or ""), pick.get("amount_cents"), ref,
                                      ctx.actor, invoice_id=str(pick.get("invoice_id") or "") or None,
                                      received_on=str(pick.get("date") or "") or None,
                                      qbo_payment_id=str(pick.get("qbo_id") or "") or None,
-                                     qbo_total_cents=pick.get("qbo_total_cents"))
+                                     qbo_total_cents=pick.get("qbo_total_cents"), separate=pick.get("separate") is True,
+                                     path="apply", parts=parts if named else ())
+                parts += paid_on["payments"][-1:] if named else []
+                if pick.get("qbo_id") and pick.get("chosen") is True:
+                    # Picked by a person, whatever pay app QuickBooks has it on (qbo_sync._changed).
+                    job = next(j for j in state["jobs"] if j["id"] == str(pick.get("job_id")))
+                    job["payments"][-1]["qbo_chosen"] = True
                 results.append({"key": key, "reference": ref, "ok": True})
             except domain.GateError as exc:
-                results.append({"key": key, "reference": ref, "ok": False, "error": str(exc)})
+                results.append({"key": key, "reference": ref, "ok": False, "error": str(exc), **exc.extra})
         ctx.reply["import_results"] = results
 
     def _p_two_step(self, m, ctx: "Ctx") -> None:
@@ -2888,7 +2910,32 @@ class Handler(BaseHTTPRequestHandler):
 
     def _p_sov_parse(self, m, ctx: "Ctx") -> None:
         # Read pasted rows; nothing is saved until the schedule itself is saved.
-        self._json(200, sov.parse_rows(_text(ctx.body, "text", limit=200_000)))
+        # Rows whose columns can't be told come back with none read and `ask`; the person's answer
+        # is columns, one field a column (sov_sheet.py).
+        try:
+            columns = sov_sheet.columns_from(_text(ctx.body, "columns", limit=2_000))
+        except sov.SovError as exc:
+            raise domain.GateError(str(exc))
+        self._json(200, sov_sheet.read_text(_text(ctx.body, "text", limit=200_000), columns))
+
+    def _p_sov_file(self, m, user) -> None:
+        """Read a schedule from a chosen Excel or CSV file, as the raw body with its name in X-Filename
+        (as the contract reader takes one). Nothing is saved, the file included: the answer is the lines
+        to check, or what to ask: which sheet (?sheet=1), which column is which (?columns=item,description,,amount)."""
+        name = unquote(self.headers.get("X-Filename", "") or "schedule")[:200]
+        data = self._read_raw(sov_sheet.MAX_FILE_BYTES)
+        if not self._session_user():   # still signed in now the file has arrived?
+            self._json(401, self._signed_out())
+            return
+        query = parse_qs(urlparse(self.path).query)
+        sheet = (query.get("sheet") or [""])[0]
+        try:
+            columns = sov_sheet.columns_from((query.get("columns") or [""])[0])
+        except sov.SovError as exc:
+            self._json(409, {"error": str(exc)})
+            return
+        out = sov_sheet.read_file(name, data, int(sheet) if re.fullmatch(r"\d{1,3}", sheet) else None, columns)
+        self._json(409 if out.get("error") else 200, out)
 
     def _send_again_refused(self, user: dict, company_id: str, email_id: str) -> bool:
         """Sending an email again, whole or to one address, takes what sending it took (L1;
@@ -3262,6 +3309,8 @@ class Handler(BaseHTTPRequestHandler):
         # Backup for one schedule line's stored materials, and the copy of an earlier pay app (Nov 27).
         sov_line = (query.get("sov_line") or [""])[0] if file_now else ""
         history_of = (query.get("history") or [""])[0] if file_now else ""
+        # The proof a pay app was submitted another way (domain/another_way.py).
+        proof_of = (query.get("proof_of") or [""])[0] if file_now else ""
         # A photo of a diary page to read into New job record (day_pages.py): it is filed by that save.
         day_page = (query.get("day_page") or [""])[0] == "1"
         filename = unquote(self.headers.get("X-Filename", "") or "upload")
@@ -3331,6 +3380,10 @@ class Handler(BaseHTTPRequestHandler):
                     domain.link_record_to_work(state, job_id, filed["record_ids"][0], sov_line_id=sov_line, actor=actor)
                 if history_of:
                     domain.attach_history_file(state, job_id, history_of, filed["record_ids"][0], actor)
+                if proof_of:
+                    if not may_take(user, "submit-another-way", state):
+                        raise OwnerOnly()
+                    domain.attach_submission_proof(state, job_id, proof_of, filed["record_ids"][0], actor)
                 if waiver_kind in domain.WAIVER_KINDS and filed.get("filed_kind") == "waiver":
                     domain.set_waiver_type(state, job_id, filed["record_ids"][0], waiver_kind, actor, for_id=waiver_for, said=False)
                 if attach_to:
@@ -4465,6 +4518,7 @@ ROUTES = [
     Route("GET", r"/api/jobs/([^/]+)/payapp/([^/]+)\.pdf", "_g_payapp_pdf", "user"),
     Route("GET", r"/api/jobs/([^/]+)/waiver-form/(interim|final)\.pdf", "_g_waiver_form_pdf", "user"),
     Route("GET", r"/api/jobs/([^/]+)/payapp/([^/]+)\.csv", "_g_payapp_csv", "user"),
+    Route("GET", r"/api/jobs/([^/]+)/payapp/([^/]+)/figures", "_g_payapp_figures", "user"),
     Route("GET", r"/api/jobs/([^/]+)/payapp/([^/]+)/page", "_g_payapp_page", "user"),
     Route("GET", r"/api/jobs/([^/]+)/co/([^/]+)/page", "_g_co_page", "user"),
     Route("GET", r"/api/helper/review", "_g_helper_review", "user"),
@@ -4518,6 +4572,7 @@ ROUTES = [
     Route("POST", r"/api/team/([^/]+)/remove", "_p_team_remove", "body", perm="team"),
     Route("POST", r"/api/account/delete", "_p_account_delete", "body"),   # the Company Admin only (S8)
     Route("POST", r"/api/sov/parse", "_p_sov_parse", "body"),
+    Route("POST", r"/api/sov/file", "_p_sov_file", "user"),
     Route("POST", r"/api/outbox/([^/]+)/retry", "_p_outbox_retry", "body"),
     Route("POST", r"/api/outbox/([^/]+)/resend", "_p_outbox_resend", "body"),
     Route("POST", r"/api/share/claim", "_p_share_claim", "body"),
@@ -4624,7 +4679,7 @@ def _revise(state: dict, job_id: str, invoice_id: str, ctx: "Ctx") -> None:
         pdf, _ = payapp_pdf.for_invoice(state, job["id"], invoice["id"])
         if not pdf:
             return ""
-        name = f"{invoice['number']} as sent {domain.sent_day(invoice)}.pdf"
+        name = f"{invoice['number']} as {'submitted' if invoice.get('submitted') else 'sent'} {domain.sent_day(invoice)}.pdf"
         meta = importer.save_file(state, ctx.company_id, name, pdf, ctx.actor)
         meta["revision_of"] = invoice["id"]
         return meta["id"]
@@ -4755,7 +4810,21 @@ def _senders_day(h, c: "Ctx") -> str:
     return _text(c.body, "today") or (h._page_day() if hasattr(h, "_page_day") else "")
 
 
-def _send_payapp(h, st, j, i, c):
+def _submit_another_way(h, st, j, i, c):
+    """Approve & send for a pay app submitted outside Duracash (domain/another_way.py): the same checks,
+    and no email, so it doesn't wait for the person's own email to be confirmed (_sends)."""
+    return _send_payapp(h, st, j, i, c, outside={k: _text(c.body, k, limit=200) for k in ("how", "name", "confirmation", "on")})
+
+
+def _pull_back(h, st, j, i, c):
+    """Pull back emails the client, unless every version was submitted another way."""
+    inv = next((x for job in st.get("jobs", []) if job["id"] == j for x in job.get("invoices", []) if x["id"] == i), {})
+    if domain.emailed_version(inv):
+        _confirmed(c, "the email")
+    return domain.void_sent_pay_app(st, j, i, _text(c.body, "reason"), c.actor)
+
+
+def _send_payapp(h, st, j, i, c, outside: dict | None = None):
     """Approve & send. Sending with a signed unconditional waiver attached takes a reason, and
     only an owner may give one (M14)."""
     override = _text(c.body, "unconditional_override").strip()
@@ -4773,7 +4842,30 @@ def _send_payapp(h, st, j, i, c):
                                    extra={"client_form": True})
     return domain.approve_and_send(st, j, c.actor, unconditional_override=override, reviewed=_text(c.body, "reviewed"),
                                    read_file=_file_reader(c.company_id, c.read_ahead), soft_checks=soft if isinstance(soft, dict) else None,
-                                   today=_senders_day(h, c), client_form_check=their_form, check_only=c.body.get("check_only") is True, **_co_args(c))
+                                   today=_senders_day(h, c), client_form_check=their_form, check_only=c.body.get("check_only") is True, outside=outside, **_co_args(c))
+
+
+def _dismiss_row(h, st, j, i, c):
+    """Dismiss a reminder. A pay app past due is dismissed for the whole company, so only by someone
+    who is shown it."""
+    key = _text(c.body, "key")
+    if key.split(":")[0] == prompt_pay.KIND and not profiles.has_perm(c.user, prompt_pay.ROW_PERM, st):
+        raise OwnerOnly()
+    return domain.dismiss_row(st, j, key, c.actor, h._viewer_today())
+
+
+def _take_payment_off(h, st: dict, j: str, c: "Ctx") -> None:
+    """Take this payment off (domain/takeoff.py): a pay app payment, or with `retainage` one of the
+    retainage payments. check_only changes nothing and replies with what would change (take_off),
+    refused as the real one is, so the page's confirm says it before anyone agrees to it."""
+    payment, retainage = _text(c.body, "payment_id"), c.body.get("retainage") is True
+    if c.body.get("check_only") is True:
+        c.reply["take_off"] = domain.take_off_preview(st, j, payment, retainage)
+        return
+    if retainage:
+        domain.take_off_retainage(st, j, payment, _text(c.body, "reason"), c.actor)
+    else:
+        domain.take_off_payment(st, j, payment, _text(c.body, "reason"), c.actor, h._viewer_today().isoformat())
 
 
 def _received_on(body: dict) -> str | None:
@@ -4943,7 +5035,7 @@ def _read_ahead_waivers(company_id: str, job_id: str, action: str) -> dict:
     job = next((j for j in state.get("jobs", []) if j["id"] == job_id), None)
     if not job:
         return {}
-    if action == "send":
+    if action in {"send", "submit-another-way"}:
         draft = next((i for i in job.get("invoices", []) if i.get("status") in domain.DRAFT_STATUSES), {})
         going = {a.get("record_id") for item in draft.get("packet") or [] for a in item.get("attachments", [])} | set(draft.get("extra_record_ids") or [])
         records = [r for r in job.get("records", []) if r["id"] in going]
@@ -4971,7 +5063,7 @@ def _file_reader(company_id: str, ahead: dict | None = None):
 
 
 DOCUMENT_ACTIONS = {"attach-record", "packet-confirm", "packet-recheck", "attach"}
-WAIVER_READING_ACTIONS = {"send", "waiver", "retainage"}
+WAIVER_READING_ACTIONS = {"send", "submit-another-way", "waiver", "retainage"}
 
 
 JOB_ACTIONS = {
@@ -4998,9 +5090,13 @@ JOB_ACTIONS = {
     "packet-soft-check": (True, lambda h, st, j, i, c: domain.soft_check_packet_item(st, j, i, _text(c.body, "answer"), c.actor, _text(c.body, "note"))),
     "draft": (False, lambda h, st, j, i, c: domain.draft_invoice(st, j, actor=c.actor, strict=True)),
     "send": (False, _sends("the pay app", _send_payapp)),
+    "submit-another-way": (False, _submit_another_way),
     "follow-up": (False, _sends("the follow-up", lambda h, st, j, i, c: domain.record_follow_up(st, j, c.actor, early=c.body.get("early") is True, **_co_args(c)))),
     "match-payment": (False, lambda h, st, j, i, c: domain.match_payment(st, j, _number(c.body, "amount_cents", "the payment amount"), _text(c.body, "reference"), c.actor,
-                                                                         invoice_id=_text(c.body, "invoice_id") or None, received_on=_received_on(c.body))),
+                                                                         invoice_id=_text(c.body, "invoice_id") or None, received_on=_received_on(c.body),
+                                                                         separate=c.body.get("separate") is True)),
+    "payment-take-off": (False, lambda h, st, j, i, c: _take_payment_off(h, st, j, c)),
+    "payment-record-again": (False, lambda h, st, j, i, c: domain.record_payment_again(st, j, _text(c.body, "payment_id"), c.actor, separate=c.body.get("separate") is True)),
     "waiver": (False, _sends("the waiver", lambda h, st, j, i, c: domain.send_waiver(st, j, c.actor, invoice_id=_text(c.body, "invoice_id") or None, kind=_text(c.body, "kind") or None,
                                                                                     release_id=_text(c.body, "release_id") or None, confirm_final=c.body.get("confirm_final") is True,
                                                                                     looked_at=_text(c.body, "looked_at"), check_only=c.body.get("check_only") is True,
@@ -5013,7 +5109,8 @@ JOB_ACTIONS = {
     "record-work": (True, lambda h, st, j, i, c: domain.link_record_to_work(st, j, i, _text(c.body, "co_id"), _text(c.body, "sov_line_id"), c.actor)),
     "retainage": (False, _sends("the request", _retainage)),
     "note-contact": (False, lambda h, st, j, i, c: domain.note_contact(st, j, _text(c.body, "text"), _text(c.body, "next_on"), c.actor)),
-    "retainage-paid": (False, lambda h, st, j, i, c: domain.record_retainage_payment(st, j, _number(c.body, "amount_cents", "the retainage received"), _text(c.body, "reference"), c.actor)),
+    "retainage-paid": (False, lambda h, st, j, i, c: domain.record_retainage_payment(st, j, _number(c.body, "amount_cents", "the retainage received"), _text(c.body, "reference"), c.actor,
+                                                                                       separate=c.body.get("separate") is True)),
     "add-co": (False, lambda h, st, j, i, c: _add_co(st, j, c)),
     # A change order is approved by a signature: online (request-co-signature) or a signed
     # copy on the job record, with who signed it and when. A bare status flip is not accepted (P2-3).
@@ -5029,6 +5126,7 @@ JOB_ACTIONS = {
     "void-draft": (False, lambda h, st, j, i, c: domain.void_draft(st, j, c.actor)),
     "pencil": (False, _sends("the draft", lambda h, st, j, i, c: domain.send_pencil(st, j, c.actor))),
     "pencil-response": (False, lambda h, st, j, i, c: domain.record_pencil_response(st, j, c.body.get("agreed") is True, _text(c.body, "note"), c.actor)),
+    "pencil-fixed": (False, lambda h, st, j, i, c: domain.ask_for_signatures(st, j, c.actor)),
     "add-evidence": (False, lambda h, st, j, i, c: domain.add_evidence(st, j, _filled(c.body, "label", "Enter what this evidence is."), _text(c.body, "kind", "note"), c.actor)),
     "add-record": (False, lambda h, st, j, i, c: _stays_private(c, st, lambda: domain.add_job_record(st, j, _text(c.body, "label"), _text(c.body, "kind", "note"), _text(c.body, "note"), c.actor))),
     "edit-record": (True, lambda h, st, j, i, c: _stays_private(c, st, lambda: domain.edit_record(st, j, i, _text(c.body, "label"), _text(c.body, "kind"), c.actor, _text(c.body, "note") if "note" in c.body else None,
@@ -5057,7 +5155,7 @@ JOB_ACTIONS = {
     "reopen": (False, lambda h, st, j, i, c: domain.reopen_job(st, j, _text(c.body, "reason"), c.actor)),
     "undo-done": (False, lambda h, st, j, i, c: domain.undo_mark_done(st, j, c.actor)),
     "accept-short-pay": (True, lambda h, st, j, i, c: domain.settle_short_pay(st, j, i, _text(c.body, "reason"), c.actor)),
-    "void-sent": (True, _sends("the email", lambda h, st, j, i, c: domain.void_sent_pay_app(st, j, i, _text(c.body, "reason"), c.actor))),
+    "void-sent": (True, _pull_back),
     # Back to a draft to correct it, keeping what went as a revision (domain/revise.py).
     "revise": (True, lambda h, st, j, i, c: _revise(st, j, i, c)),
     "edit": (False, _edit_job),
@@ -5071,7 +5169,10 @@ JOB_ACTIONS = {
         st, j, None if c.body.get("amount_cents") in (None, "") else _number(c.body, "amount_cents", "the retainage to bill"),
         _text(c.body, "stage", "final"), c.actor, period_end=_text(c.body, "period_to"), notes=_text(c.body, "notes"))),
     # Dismiss a Dashboard reminder (Nov 26): no job record that day, a change order with no work.
-    "dismiss-row": (False, lambda h, st, j, i, c: domain.dismiss_row(st, j, _text(c.body, "key"), c.actor)),
+    # Georgia prompt pay (prompt_pay.py): the answers about the job, and one pay app's dates.
+    "prompt-pay": (False, lambda h, st, j, i, c: prompt_pay.set_terms(st, j, c.body, c.actor, h._viewer_today())),
+    "prompt-pay-dates": (True, lambda h, st, j, i, c: prompt_pay.set_dates(st, j, i, c.body, c.actor, h._viewer_today())),
+    "dismiss-row": (False, _dismiss_row),
     "paperwork": (False, lambda h, st, j, i, c: domain.set_job_paperwork(st, j, c.body, c.actor,
                                                                          may_override=profiles.has_perm(c.user, "send_payapps", st))),
     "delete": (False, lambda h, st, j, i, c: domain.delete_job(st, j, c.actor)),

@@ -1,24 +1,29 @@
 // The job page: where it stands, its next step and forms (progress, final pay app, record a payment),
 // the pay apps and change orders, and its activity; a finished job shows as its job file (J9). Its other cards have their own modules: job-money.js,
 // job-record.js, job-sov.js and job-cos.js (change orders).
-import { esc, unesc, money, centsFrom, percentFrom, dollarsText, fmtDate, fmtDateTime, sentDay, words, INVOICE_WORDS, invoicePill, emailStatusHtml } from "../format.js";
+import { wentText } from "../submitted.js";
+import { esc, unesc, money, centsFrom, percentFrom, dollarsText, fmtDate, fmtDateTime, words, INVOICE_WORDS, invoicePill, emailStatusHtml } from "../format.js";
 import { activityAlsoHtml } from "../activity.js";
 import { deleteDraftText } from "../payapp-text.js";
 import { unpaidPayApps, payAppNames, shortDay, jobPageActions, oneLumpLine, lumpDollars, closeBlockerActions, finalPayAppConfirm, closeoutMissing as closeoutMissingCount, closeoutShown, statusPill, coStatusWords, coOnPayApp, dollarBasis, progressFigures, shortPayable, shortPayLabel, shortPayAttrs, clientTypeLabel, waiverKindLabel } from "../jobs.js";
 import { sovProgressHtml } from "../sov.js";
 import { pathFor } from "../routes.js";
 import { moreButton, askConfirm, focusAfterDraw } from "../dom.js";
-import { field, moneyField, formErrorLine, refuseForm, formValues, formDraft, draftValue, clearForm } from "../forms.js";
+import { field, moneyField, formErrorLine, refuseForm, formValues, formDraft, draftValue, clearForm, stillOn } from "../forms.js";
 import { termText, actionWords } from "../terms.js";
 import { state, me, currentJobId, currentView, formOpen } from "../state.js";
-import { may, can, listPage, listPages, listWaiting, DEMO_COMPANY_ID, perms, post, toast, render, jobDetailLoading, jobDetailFailed, backButton, emptyState, nav, moreDetails } from "../app-core.js";
+import { may, can, listPage, listPages, listWaiting, DEMO_COMPANY_ID, perms, post, toast, render, jobDetailLoading, jobDetailFailed, backButton, emptyState, nav, moreDetails, notSaved, LEFT } from "../app-core.js";
 import { jobFields, jobFieldErrors, savedJobFields, assigneeField } from "./jobs.js";
 import { coSignControls, newCoCardHtml, coAmountText } from "./job-cos.js";
 import { sovCardHtml, progressDone } from "./job-sov.js";
 import { recordCardHtml } from "./job-record.js";
+import { retainageReceivedHtml, postAsking } from "./takeoff.js";
 import { moneyCardHtml } from "./job-money.js";
+import { promptPayJobHtml, acceptingHtml, acceptingLine } from "./promptpay.js";
 import { playbookMissingHtml, jobPaperworkHtml } from "./job-paperwork.js";
 import { earlierCardHtml, earlierLinkHtml, lineRetainageHtml, releaseCardHtml } from "./job-payapp-core.js";
+import { getJson } from "../net.js";
+import { nameOf } from "../savenames.js";
 
 // Notes typed with Progress Pay App or Final Pay App go on that pay app and its PDF (R4-12).
 const NOTES_HELP = "Printed under the lines on this pay app and its PDF, so the client sees it.";
@@ -206,7 +211,7 @@ function archiveHtml(j) {
       <div class="card">
         <h2>${termText("Pay apps")}</h2>
         ${live.length ? live.map(i => `<div class="list-item"><strong>${i.number}</strong> ${invoicePill(i)} <span class="num">${money(i.amount_cents)}</span>
-          <div class="sub row-sub">${i.sent_at ? "sent " + fmtDate(sentDay(i)) : "not sent"}${i.received_at ? " · received " + fmtDate(i.received_at) : ""}${i.sent_at && i.status !== "void" ? ` · <a href="/api/jobs/${j.id}/payapp/${i.id}.pdf" target="_blank" rel="noopener">PDF</a>` : ""}</div></div>`).join("") : `<p class="sub">None.</p>`}
+          <div class="sub row-sub">${i.sent_at ? wentText(i) : "not sent"}${i.received_at ? " · received " + fmtDate(i.received_at) : ""}${i.sent_at && i.status !== "void" ? ` · <a href="/api/jobs/${j.id}/payapp/${i.id}.pdf" target="_blank" rel="noopener">PDF</a>` : ""}</div></div>`).join("") : `<p class="sub">None.</p>`}
         <h2 class="h2-gap">Payments received</h2>
         ${received.length ? received.map(p => `<div class="list-item">${fmtDate(p.at)} · ${p.what ? p.what + " · " : ""}${money(p.cents)}${p.reference ? ` · ${p.reference}` : ""}</div>`).join("") : `<p class="sub">None.</p>`}
         <h2 class="h2-gap">Change orders</h2>
@@ -264,6 +269,8 @@ export function prefillPaymentAmount(invoiceId) {
   const inv = j && j.invoices.find(i => unesc(i.id) === invoiceId);
   const box = document.getElementById("match-amt");
   if (!inv || !box) return;
+  const line = document.getElementById("match-accept");
+  if (line) line.textContent = unesc(acceptingLine(inv));
   box.value = dollarsText(inv.remaining_cents ?? inv.amount_cents);
   (formDraft.match ||= {}).amount_cents = box.value;
 }
@@ -396,6 +403,7 @@ export const views = {
         ${field({ form: "match", name: "received_on", id: "match-date", label: "Date received", type: "date", value: todayIso(), attrs: `max="${todayIso()}"` })}
         ${field({ form: "match", name: "reference", id: "match-ref", label: "Check or reference no. (optional)", placeholder: "CHK 2207" })}
         <button class="btn small" data-action="match" data-id="${j.id}">Record</button></div>
+        ${acceptingHtml(openForPay.find(i => unesc(i.id) === draftValue("match", "invoice_id", "")) || openForPay[0])}
         ${shortPayable(j).length && may("accept-short-pay") ? `<p class="sub short-pay-row">Paid short, and the rest won't come? ${shortPayButtons(j)}</p>` : ""}` : `<p class="sub">No sent pay app is waiting for payment.</p>`}</div>` : ""}
       ${shortPayable(j).map(i => shortPayCardHtml(j, i)).join("")}
       ${formOpen.retcredit ? `<div class="card form-card" data-form-key="retcredit"><h2>Take a signed credit off the retainage</h2>${formErrorLine("retcredit")}<p class="sub">No money is recorded as received. If this finishes the job, the final lien waiver comes due.</p><div class="form-row">
@@ -423,7 +431,7 @@ export const views = {
             const pencil = i.pencil_status ? ` · draft ${i.pencil_status === "sent" ? "with client" : words(i.pencil_status)}${i.pencil_note ? ": " + i.pencil_note : ""}` : "";
             return `<div class="list-item row-link">
               <div><a href="${pathFor("payapp-detail", j.id, i.id)}" data-action="open-payapp" data-job="${j.id}" data-inv="${i.id}"><strong>${i.number}</strong></a> ${invoicePill(i)} <span class="num">${money(i.amount_cents)}</span>
-              <div class="sub row-sub">${i.status === "void" ? (i.voided_reason ? "Pulled back: " + i.voided_reason : "Deleted") : missing ? `${missing} supporting document${missing === 1 ? "" : "s"} missing` : (i.packet || []).some(p => p.override) ? "Supporting documents in, with an override" : "Supporting documents complete"}${i.sent_at ? " · sent " + fmtDate(i.sent_at) : ""}${emailFailed(i.id) ? " · email failed" : ""}${i.received_at ? " · received " + fmtDate(i.received_at) : ""}${i.approved_by && i.sent_at ? " · sent by " + i.approved_by : ""}${i.due_on && ["sent", "approved", "partial"].includes(i.status) ? " · due " + fmtDate(i.due_on) : ""}${i.short_pay_cents ? " · short pay " + money(i.short_pay_cents) : ""}${pencil}</div></div>
+              <div class="sub row-sub">${i.status === "void" ? (i.voided_reason ? "Pulled back: " + i.voided_reason : "Deleted") : missing ? `${missing} supporting document${missing === 1 ? "" : "s"} missing` : (i.packet || []).some(p => p.override) ? "Supporting documents in, with an override" : "Supporting documents complete"}${i.sent_at ? " · " + wentText(i) : ""}${emailFailed(i.id) ? " · email failed" : ""}${i.received_at ? " · received " + fmtDate(i.received_at) : ""}${i.approved_by && i.sent_at ? (i.submitted ? " · recorded by " : " · sent by ") + i.approved_by : ""}${i.due_on && ["sent", "approved", "partial"].includes(i.status) ? " · due " + fmtDate(i.due_on) : ""}${i.short_pay_cents ? " · short pay " + money(i.short_pay_cents) : ""}${pencil}</div></div>
             </div>`;
           }).join("") : `<p class="sub">${termText("No pay apps yet.")}</p>`}
           ${closeout.length ? `<div class="list-item row-link"><div><a href="${pathFor("packet-detail", j.id, "closeout")}" data-action="open-packet" data-job="${j.id}" data-inv="closeout"><strong>Closeout documents</strong></a> <span class="sub">${m.retainage_open_cents > 0 ? "needed before held-back money is paid · " : ""}${closeoutMissing ? closeoutMissing + " missing" : "complete"}</span></div></div>` : ""}
@@ -435,9 +443,11 @@ export const views = {
         </div>
       </div>
       ${earlierCardHtml(j)}
+      ${retainageReceivedHtml(j)}
       ${releaseCardHtml(j)}
       ${sovCardHtml(j, foldOpen("job-sov"))}
       ${lineRetainageHtml(j)}
+      ${promptPayJobHtml(j)}
       ${jobPaperworkHtml(j, foldOpen("job-docs"))}
       ${recordCardHtml(j, foldOpen("job-records"))}
       ${jobHistoryHtml(j)}
@@ -459,16 +469,14 @@ export const actions = {
       // One lump-sum line in dollars: its % done and the exact dollars, in one request (item 10).
       const d = lumpDollars(j, progressMode, v[input]);
       if (refuseForm("progress", d.error ? { [input]: d.error } : {})) return;
-      const r = await post(`/api/jobs/${id}/sov-progress`, { done: { [line.id]: d.done }, amounts: { [line.id]: d.amount }, notes: v.notes || "", period_to: v.period_to || "" },
-        { formKey: "progress", close: "progress" });
-      if (r && r.ok) { lumpInDollars = false; progressDone(id); }
+      await post(`/api/jobs/${id}/sov-progress`, { done: { [line.id]: d.done }, amounts: { [line.id]: d.amount }, notes: v.notes || "", period_to: v.period_to || "" },
+        { formKey: "progress", close: "progress", then: () => { lumpInDollars = false; progressDone(id); } });
       return;
     }
     const f = progressFigures(j, progressMode, v[input]);
     if (refuseForm("progress", f.error ? { [input]: f.error } : {})) return;
-    const r = await post(`/api/jobs/${id}/progress`, { [f.field]: f.field === "period_cents" ? f.period : f.completed, notes: v.notes, period_to: v.period_to || "" },
-      { formKey: "progress", close: "progress" });
-    if (r && r.ok) progressDone(id);
+    await post(`/api/jobs/${id}/progress`, { [f.field]: f.field === "period_cents" ? f.period : f.completed, notes: v.notes, period_to: v.period_to || "" },
+      { formKey: "progress", close: "progress", then: () => progressDone(id) });
   },
   // Progress pay app opens its own page (Stephen, Nov 26), not a form inside the job page.
   "progress-open": (el, id) => {
@@ -494,10 +502,11 @@ export const actions = {
     // An earlier pay app unpaid: the final one takes a reason, kept as an override (decision 6).
     if (j && unpaidPayApps(j).length && refuseForm("done", v.unpaid_reason ? {} : { unpaid_reason: `Enter why the final pay app goes while ${payAppNames(unpaidPayApps(j))} ${unpaidPayApps(j).length === 1 ? "is" : "are"} unpaid.` })) return;
     // Says the amount before anything changes. A refusal is the server's own, shown by the post below.
-    const res = await fetch(`/api/jobs/${encodeURIComponent(id)}/final-preview`).catch(() => null);
-    if (!res || (!res.ok && res.status !== 409)) { toast("Couldn't work out the amount. Nothing was changed."); return; }
+    const here = stillOn("done"), res = await getJson(`/api/jobs/${encodeURIComponent(id)}/final-preview`);
+    if (!here()) { toast(notSaved(nameOf(`/api/jobs/${id}/done`).what, [LEFT], "drafted")); return; }
+    if (!res.ok && res.status !== 409) { toast("Couldn't work out the amount. Nothing was changed."); return; }
     if (res.ok) {
-      const { text, button } = finalPayAppConfirm(j || {}, await res.json());
+      const { text, button } = finalPayAppConfirm(j || {}, res.data);
       if (!(await askConfirm(text, button))) return;
     }
     await post(`/api/jobs/${id}/done`, { notes: v.notes || "", period_to: v.period_to || "", ...(v.unpaid_reason ? { unpaid_reason: v.unpaid_reason } : {}) }, { formKey: "done", close: "done" });
@@ -513,13 +522,13 @@ export const actions = {
     const v = formValues("retpay");
     const amount = centsFrom(v.amount_cents);
     if (refuseForm("retpay", amount.error || amount.cents <= 0 ? { amount_cents: "Enter the retainage received in dollars, like 2,425." } : {})) return;
-    await post(`/api/jobs/${id}/retainage-paid`, { amount_cents: amount.cents, reference: v.reference }, { formKey: "retpay", close: "retpay" });
+    await postAsking(`/api/jobs/${id}/retainage-paid`, { amount_cents: amount.cents, reference: v.reference }, { formKey: "retpay", close: "retpay" });
   },
   // Sent from its review screen on the pay app, which shows what goes (payapps.js).
   "pencil": async (el, id) => {
-    const r = await post(`/api/jobs/${id}/pencil`);
-    if (r && r.ok) { formOpen.pencilreview = false; render(); }
+    await post(`/api/jobs/${id}/pencil`, {}, { then: () => { formOpen.pencilreview = false; } });
   },
+  "pencil-fixed": (el, id) => post(`/api/jobs/${id}/pencil-fixed`, {}, { said: "Asked for signatures." }),
   "pencil-agreed": (el, id) => post(`/api/jobs/${id}/pencil-response`, { agreed: true }),
   "retainage-credit": async (el, id) => {
     const v = formValues("retcredit");
@@ -562,7 +571,7 @@ export const actions = {
     if (amount.error || amount.cents <= 0) errors.amount_cents = "Enter the payment amount in dollars, like 9,500.";
     if (!v.received_on) errors.received_on = "Enter the date received.";
     if (refuseForm("match", errors)) return;
-    await post(`/api/jobs/${id}/match-payment`, { amount_cents: amount.cents, reference: v.reference, invoice_id: v.invoice_id || "", received_on: v.received_on },
+    await postAsking(`/api/jobs/${id}/match-payment`, { amount_cents: amount.cents, reference: v.reference, invoice_id: v.invoice_id || "", received_on: v.received_on },
       { formKey: "match", close: "match" });
   },
   "import-qbo": (el, id) => post(`/api/jobs/${id}/import-qbo`),
@@ -618,7 +627,6 @@ export const actions = {
   "delete-job": async (el, id) => {
     const billed = el.dataset.drafts ? "Nothing was billed: its pay apps are deleted drafts." : "It has no pay apps, so nothing billed is lost.";
     if (!(await askConfirm(`Delete ${unesc(el.dataset.name || "this job")}? ${billed} Its record and notes go too.`, "Delete the job", true))) return;
-    const r = await post(`/api/jobs/${id}/delete`);
-    if (r && r.ok) nav("jobs");
+    await post(`/api/jobs/${id}/delete`, {}, { then: () => nav("jobs") });
   },
 };

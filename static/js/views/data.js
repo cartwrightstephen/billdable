@@ -103,7 +103,7 @@ const MAX_QTY_XLSX = 700 * 1024;   // base64 of it has to fit in a 1 MB request,
 // The PDF and the QuickBooks file of one sent pay app.
 export function sentPayAppRow(r) {
   return `<tr><td><a href="${pathFor("payapp-detail", r.job_id, r.invoice_id)}" data-action="open-payapp" data-job="${r.job_id}" data-inv="${r.invoice_id}">${r.number}</a></td>
-      <td>${r.job}</td><td>${fmtDate(sentDay(r))}</td><td class="num">${money(r.amount_cents)}</td><td>${words(r.status)}</td>
+      <td>${r.job}</td><td>${fmtDate(sentDay(r))}${r.submitted ? `<div class="sub">${r.submitted}</div>` : ""}</td><td class="num">${money(r.amount_cents)}</td><td>${words(r.status)}</td>
       <td class="row-actions"><a class="btn secondary small" href="/api/jobs/${r.job_id}/payapp/${r.invoice_id}.pdf" target="_blank" rel="noopener">PDF</a>${QBO_READY.has(r.status) ? qboCsvLink(r.job_id, r.invoice_id) : ""}</td></tr>`;
 }
 

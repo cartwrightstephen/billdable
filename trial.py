@@ -40,7 +40,8 @@ def status(state: dict[str, Any], now: datetime | None = None) -> dict[str, Any]
         return {"tracked": False}
     sent = [
         (job, inv) for job in state.get("jobs", []) for inv in job.get("invoices", [])
-        if inv.get("sent_at") and (_when(inv["sent_at"]) or begun) >= begun
+        # Submitted another way: by when that was recorded, not the day typed (domain/another_way.py).
+        if inv.get("sent_at") and (_when((inv.get("submitted") or {}).get("at") or inv["sent_at"]) or begun) >= begun
     ]
     paid = []
     for job, inv in sent:

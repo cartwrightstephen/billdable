@@ -5,7 +5,7 @@ Two kinds of item make the To Do list:
 - the rows domain.today_rows works out from the jobs (a pay app to send, a follow-up due...),
   which are not stored. Each has a stable `key` (kind:job_id:item). Who it is assigned to, and a
   due date someone set by hand, are kept in state["task_assignments"][key] =
-  {assignee_id, assignee_name, due_override, row_due, set_by, set_at}. row_due is the row's own
+  {assignee_id, assignee_name, due_override, row_due, row_waits, set_by, set_at}. row_due is the row's own
   due date when the override was set: a row that comes back under the same key (the next
   follow-up, next month's cutoff) has a new one, and the old override no longer applies.
 - tasks a person adds by hand: state["tasks"] = [{id, title, job_id, assignee_id, assignee_name,
@@ -34,17 +34,18 @@ __all__ = [
 BALL_SIDES = ("us", "client")
 # Rows that wait on the client: a pay app they approved with a date to pay, and one sent and
 # unpaid past their follow-up window (the follow-up is a nudge; the payment is theirs to make),
-# and retainage asked for, before it can be asked again.
-CLIENT_KINDS = {"approved", "follow_up", "retainage_wait"}
+# retainage asked for, before it can be asked again, and one past due by its prompt pay dates.
+CLIENT_KINDS = {"approved", "follow_up", "retainage_wait", "prompt_pay"}
 TASK_TITLE_MAX = 200
 # Done tasks stay on the list (struck through) this long; older ones are kept but not sent.
 DONE_TASKS_SHOWN_DAYS = 30
 
 
 def row_key(row: dict[str, Any]) -> str:
-    """kind:job_id:item, the same for the same row from one snapshot to the next."""
+    """kind:job_id:item, the same for the same row from one snapshot to the next. A pay app to sign
+    has a row for each approver, so whose it is comes last."""
     item = row.get("invoice_id") or row.get("co_id") or row.get("item_id") or row.get("email_id") or ""
-    return f"{row.get('kind', '')}:{row.get('job_id', '')}:{item}"
+    return f"{row.get('kind', '')}:{row.get('job_id', '')}:{item}" + (f":{row['for_user']}" if row.get("for_user") else "")
 
 
 def decorate_rows(state: dict[str, Any], rows: list[dict[str, Any]], today: date) -> list[dict[str, Any]]:
@@ -61,21 +62,24 @@ def decorate_rows(state: dict[str, Any], rows: list[dict[str, Any]], today: date
         row["ball_in_court"] = "client" if row["kind"] in CLIENT_KINDS else "us"
         a = assigned.get(row["key"]) or {}
         job = jobs.get(row.get("job_id")) or {}
-        if a.get("assignee_id"):
+        if row.get("for_user"):   # only they can sign it, whoever has the job
+            row["assignee_id"], row["assignee_name"] = row["for_user"], row.get("for_name", "")
+        elif a.get("assignee_id"):
             row["assignee_id"], row["assignee_name"] = a["assignee_id"], a.get("assignee_name", "")
         else:
             row["assignee_id"] = str(job.get("assignee_id") or "")
             row["assignee_name"] = str(job.get("assignee_name") or "") if row["assignee_id"] else ""
         own = row.get("due") or ""
         row["own_due"] = own
-        row["due"] = (a.get("due_override") if _override_holds(a, own) else "") or own
+        row["due"] = (a.get("due_override") if _override_holds(a, own, row.get("waits", "")) else "") or own
     return rows
 
 
-def _override_holds(entry: dict[str, Any], own_due: str) -> bool:
+def _override_holds(entry: dict[str, Any], own_due: str, waits: str = "") -> bool:
     """Whether a hand-set due date still belongs to the row: set while the row had the same own
-    due date (review C5). One saved before row_due was kept holds."""
-    return bool(entry.get("due_override")) and entry.get("row_due", own_due) == own_due
+    due date (review C5). One saved before row_due was kept holds. One set while a pay app waited
+    for its signatures goes once it can be sent: it put off the wait, not the sending."""
+    return bool(entry.get("due_override")) and entry.get("row_due", own_due) == own_due and entry.get("row_waits", waits) == waits
 
 
 def _prune(store: dict[str, Any], rows: dict[str, dict[str, Any]]) -> bool:
@@ -88,9 +92,10 @@ def _prune(store: dict[str, Any], rows: dict[str, dict[str, Any]]) -> bool:
         if row is None:
             del store[key]
             changed = True
-        elif entry.get("due_override") and not _override_holds(entry, row.get("own_due", "")):
+        elif entry.get("due_override") and not _override_holds(entry, row.get("own_due", ""), row.get("waits", "")):
             entry.pop("due_override", None)
             entry.pop("row_due", None)
+            entry.pop("row_waits", None)
             if not entry.get("assignee_id"):
                 del store[key]
             changed = True
@@ -268,16 +273,19 @@ def assign_row(state: dict[str, Any], key: Any, body: dict[str, Any], members: d
     said = []
     if "assignee_id" in body:
         uid, name = _assignee(members, body.get("assignee_id"))
-        if uid != entry.get("assignee_id", ""):
+        if row.get("for_user") and uid != row["for_user"]:
+            raise GateError(f"Only {row.get('for_name') or 'the person named'} can sign this one. Who approves pay apps is set in Settings, Company, or for one client in Client playbook.")
+        if not row.get("for_user") and uid != entry.get("assignee_id", ""):
             entry["assignee_id"], entry["assignee_name"] = uid, name
             said.append(f"assigned it to {_who(name)}")
     if "due" in body:
         due = _due(body.get("due"))
         if due != entry.get("due_override", ""):
             entry["due_override"] = due
-            entry["row_due"] = row.get("own_due", "")
+            entry["row_due"], entry["row_waits"] = row.get("own_due", ""), row.get("waits", "")
             if not due:
                 entry.pop("row_due", None)
+                entry.pop("row_waits", None)
             said.append(f"set it due {_when(due)}" if due else "put its due date back")
     if not said:
         if _only_cleared_due(body):

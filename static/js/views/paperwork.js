@@ -6,11 +6,12 @@ import { RECORD_KINDS, isBlocked, coBlockers, WAIVER_KINDS, waiverKindLabel, wai
 import { US_STATES } from "../validate.js";
 import { pathFor } from "../routes.js";
 import { askConfirm } from "../dom.js";
-import { draftValue, clearForm } from "../forms.js";
+import { draftValue } from "../forms.js";
 import { termText } from "../terms.js";
 import { state, me, currentJobId, currentDetailId, formOpen, onSessionEnd } from "../state.js";
-import { may, can, perms, render, toast, post, load, backButton, emptyState, nav, fileLink, mayOpenFile } from "../app-core.js";
+import { may, can, perms, render, toast, post, load, backButton, emptyState, nav, fileLink, mayOpenFile, notSaved } from "../app-core.js";
 import { docusignWaiver } from "./docusign.js";
+import { nameOf } from "../savenames.js";
 
 const DRAFT = ["draft", "awaiting_approval"];
 // What was typed in a reason box, kept when the page is drawn again under it (a signature just saved).
@@ -260,9 +261,15 @@ function periodHtml(j, inv, packet, editable, isCloseout) {
   </div>`;
 }
 
+// The email a pay app goes with, as it will read.
+export function emailTextHtml(inv) {
+  const preview = inv.email_preview;
+  return preview ? `<div class="send-email-text"><h3>The email</h3><p class="email-body">${preview.body.replace("[Your name]", (me && (me.name || me.email)) || "[Your name]")}</p></div>` : "";
+}
+
 // The paperwork part of a pay app's Review & send (M4, M5, M14): the client's rules, every file
 // the email carries with Leave out and Put back, records to add, and the waiver check.
-export function beforeYouSendHtml(j, inv) {
+export function beforeYouSendHtml(j, inv, byEmail = true) {
   const records = Object.fromEntries((j.records || []).map(r => [r.id, r]));
   const files = filesById();
   const excluded = new Set(inv.excluded_file_ids || []);
@@ -297,9 +304,8 @@ export function beforeYouSendHtml(j, inv) {
   const warned = packet.filter(p => flaggedProblems(p).length);
   const confirmed = packet.filter(p => p.present && p.confirmed_by);
   const skippedItems = packet.filter(p => !p.required && p.skipped_by);
-  const preview = inv.email_preview;
   return `<div class="send-attachments">
-      <h3>The email carries</h3>
+      <h3>${byEmail ? "The email carries" : "What goes with it"}</h3>
       <ul class="plain-list attach-list">
         <li><a href="/api/jobs/${j.id}/payapp/${inv.id}.pdf" target="_blank" rel="noopener">${termText("Pay app PDF")}</a>${inv.sov_sheet && inv.sov_sheet.length ? " with continuation sheet" : ""} and the supporting documents checklist</li>
         ${going.map(fileRow).join("")}
@@ -312,7 +318,7 @@ export function beforeYouSendHtml(j, inv) {
     ${skippedItems.length ? `<div class="send-skipped"><h3>Not needed</h3><ul class="plain-list">${skippedItems.map(p => `<li><strong>${p.label}</strong>: ${skippedHtml(p, false)}</li>`).join("")}</ul></div>` : ""}
     ${confirmed.length ? `<div class="send-confirmed"><h3>Confirmations</h3><ul class="plain-list">${confirmed.map(p => `<li><strong>${p.label}</strong>: ${confirmedText(p)}</li>`).join("")}</ul></div>` : ""}
     ${warned.length ? `<div class="send-warnings doc-warning"><h3>Warnings</h3><ul class="plain-list">${warned.map(p => `<li><strong>${p.label}</strong>: ${flaggedProblems(p).join(" ")}${p.present && p.confirmed_by ? ` Confirmed by ${p.confirmed_by}.` : ""}</li>`).join("")}</ul></div>` : ""}
-    ${preview ? `<div class="send-email-text"><h3>The email</h3><p class="email-body">${preview.body.replace("[Your name]", (me && (me.name || me.email)) || "[Your name]")}</p></div>` : ""}
+    ${byEmail ? emailTextHtml(inv) : ""}
     ${unconditional.length ? `<div class="unconditional-warning" role="alert">
       <p class="blocker">An unconditional waiver is attached: ${unconditional.map(r => r.label).join(", ")}. It gives up your lien rights before you are paid. Take it off, or send anyway with the reason.</p>
       <ul class="plain-list attach-list">${unconditional.map(r => {
@@ -323,7 +329,7 @@ export function beforeYouSendHtml(j, inv) {
         return `<li><span><strong>${r.label}</strong>${named}: ${r.why || "unconditional"}</span> ${off}</li>`;
       }).join("")}</ul>
       ${may("send") && perms().owner ? `<div class="form-inline" data-form-key="override-${inv.id}"><input id="override-reason-${inv.id}" data-field="reason" value="${typedReason(`override-${inv.id}`)}" class="grow" aria-label="Why it goes with this pay app" placeholder="Why it goes with this pay app">
-        <button class="btn small danger" data-action="send-override" data-id="${j.id}" data-inv="${inv.id}" data-reviewed="${(inv.email_preview || {}).stamp || ""}">Send anyway</button></div>` : `<p class="sub">Only an owner can send it this way${(me && me.owner_names || []).length ? `. Ask ${me.owner_names.join(" or ")}, or take the file off` : ""}.</p>`}
+        <button class="btn small danger" data-action="send-override" data-id="${j.id}" data-inv="${inv.id}" data-reviewed="${(inv.email_preview || {}).stamp || ""}">${byEmail ? "Send anyway" : "Email it anyway"}</button></div>` : `<p class="sub">Only an owner can send it this way${(me && me.owner_names || []).length ? `. Ask ${me.owner_names.join(" or ")}, or take the file off` : ""}.</p>`}
     </div>` : ""}
     ${waiverQuestionHtml(j, inv.waiver_questions)}
     <div class="client-needs-box">${clientNeedsHtml(j, "h3")}</div>`;
@@ -589,8 +595,8 @@ export const actions = {
   "resolve": async (el, id) => {
     const box = document.getElementById(`resolve-reason-${el.dataset.item}`);
     const reason = (box?.value || "").trim();   // a blank one is refused under the button
-    const r = await post(`/api/jobs/${id}/resolve/${el.dataset.item}`, { reason });
-    if (r && r.ok) { clearForm(`resolve-${el.dataset.item}`); formOpen[`resolve-${el.dataset.item}`] = false; render(); }
+    const key = `resolve-${el.dataset.item}`;
+    await post(`/api/jobs/${id}/resolve/${el.dataset.item}`, { reason }, { formKey: key, close: key });
   },
   // A flagged document's confirm is its own step, and says what didn't match (Decision 6).
   // What was on the screen goes with it: a newer file that took over asks for its own look (redrawn here).
@@ -622,6 +628,7 @@ export const actions = {
     const read = await post(`/api/jobs/${id}/packet-recheck/${item}`, { shown }, { quiet: true });
     if (!read || await changed(read) || !read.ok) return read;
     const problems = (read.data.check_problems || []).map(unesc);
+    if (read.data.check_status === "flagged" && !read.mine) { toast(notSaved(nameOf(`/api/jobs/${id}/packet-confirm/${item}`).what, ["Look at what didn't match first."], "confirmed")); return null; }
     if (read.data.check_status === "flagged" && !(el.dataset.looked && problems.every(t => onScreen.has(t)))) {
       lookAgain = { item, text: "Look at what didn't match, then confirm." };
       await load();
@@ -637,8 +644,7 @@ export const actions = {
   "packet-soft-check": (el, id) => post(`/api/jobs/${id}/packet-soft-check/${el.dataset.item}`, { answer: el.dataset.answer || "" }, { quiet: true }),
   "packet-skip": async (el, id) => {
     const reason = (document.getElementById(`skip-reason-${el.dataset.item}`)?.value || "").trim();
-    const r = await post(`/api/jobs/${id}/packet-skip/${el.dataset.item}`, { reason, ...(el.dataset.wholeClient ? { whole_client: true } : {}) });
-    if (r && r.ok) clearForm(`skip-${el.dataset.item}`);
+    await post(`/api/jobs/${id}/packet-skip/${el.dataset.item}`, { reason, ...(el.dataset.wholeClient ? { whole_client: true } : {}) }, { formKey: `skip-${el.dataset.item}` });
   },
   // A record of the period put on a missing item, or sent with the pay app as it is (M3, M4).
   "attach-from-period": async (el, id) => {
@@ -680,7 +686,6 @@ export const actions = {
     const reason = (box?.value || "").trim();
     if (!reason) { toast("Enter why it goes with this pay app."); box?.focus(); return; }
     if (!(await askConfirm("Send it with the unconditional waiver? It gives up your lien rights before you are paid.", "Send anyway", true))) return;
-    const sent = await post(`/api/jobs/${id}/send`, { unconditional_override: reason, reviewed: el.dataset.reviewed || "" });
-    if (sent && sent.ok) clearForm(`override-${el.dataset.inv}`);
+    await post(`/api/jobs/${id}/send`, { unconditional_override: reason, reviewed: el.dataset.reviewed || "" }, { formKey: `override-${el.dataset.inv}` });
   },
 };

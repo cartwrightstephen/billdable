@@ -1,8 +1,13 @@
 // Where a job stands: blocked or not, the one next step, status pills, change-order signatures and waiver kinds.
 
-import { unesc, fmtDate, fmtDateTime, sentDay, toDate, centsFrom, percentFrom, money, words, waitingForSignature } from "./format.js";
+import { unesc, fmtDate, fmtDateTime, toDate, centsFrom, percentFrom, money, words, waitingForSignature, signatureWords } from "./format.js";
+import { clientTakes, lockedAt, wentText } from "./submitted.js";
 import { termText } from "./terms.js";
 import { draftValue } from "./forms.js";
+
+// The client wanted changes and nobody has said they are made: the approvers aren't asked yet
+// (domain.ask_for_signatures).
+export const awaitsFix = (draft) => Boolean(draft && draft.pencil_status === "corrections" && !draft.pencil_fixed && waitingForSignature(draft));
 
 // The job record's kinds, as domain.RECORD_KINDS and importer.KINDS have them.
 export const RECORD_KINDS = {
@@ -43,7 +48,8 @@ export function jobStatus(j) {
   if (inv.some(i => ["draft", "awaiting_approval"].includes(i.status))) return inv.some(waitingForSignature) ? ["Waiting for signature", "copper"] : ["Ready to send", "copper"];
   if (j.waiver_due && !j.waiver_sent) return ["Waiver due", "amber"];
   if (inv.some(i => i.status === "partial")) return ["Partly paid", "amber"];
-  if (inv.some(i => i.status === "sent")) return ["Sent", "amber"];
+  const out = inv.filter(i => i.status === "sent");
+  if (out.length) return [out.every(i => i.submitted) ? "Submitted" : "Sent", "amber"];   // as format.js invoicePill
   if (inv.some(i => i.status === "approved")) return ["Approved", "green"];
   if (j.work_status !== "complete") return ["In progress", ""];
   if (j.money.unbilled_completed_cents > 0) return ["Ready to bill", "copper"];
@@ -106,10 +112,13 @@ function nextStepWords(j, now, listed = false, perms = null) {
   }
   if (draft) {
     // domain.today_rows has the same sentence for the Dashboard's row.
-    const changes = draft.pencil_status === "corrections";
-    const said = draft.pencil_status === "agreed" ? "The client agreed to it. " : changes ? `The client wants changes${draft.pencil_note ? `: ${draft.pencil_note}` : ""}. Fix it, then ` : "";
-    const email = unesc((j.payer || {}).ap_email || "").trim() ? "" : `${changes ? "add" : "Add"} the pay app email for ${(j.payer || {}).name || "the client"}, then `;
-    return `${number}${draft.amount_cents != null ? ` for ${money(draft.amount_cents)}` : ""} to ${client} is ready. ${said}${email}Review & send.`;
+    const wanted = draft.pencil_status === "corrections", changes = wanted && !draft.pencil_fixed;
+    const noted = draft.pencil_note ? `: ${draft.pencil_note}` : "";
+    const said = draft.pencil_status === "agreed" ? "The client agreed to it. " : changes ? `The client wants changes${noted}. Fix it, then ` : wanted ? `The client wanted changes${noted}. Fixed since. ` : "";
+    const email = unesc((j.payer || {}).ap_email || "").trim() || clientTakes(j.payer) !== "email" ? "" : `${changes ? "add" : "Add"} the pay app email for ${(j.payer || {}).name || "the client"}, then `;
+    const what = `${number}${draft.amount_cents != null ? ` for ${money(draft.amount_cents)}` : ""} to ${client}`;
+    if (waitingForSignature(draft)) return `${what} needs ${signatureWords(draft.approval.waiting)}. ${said}${email}Review & send once it is signed.`;
+    return `${what} is ready. ${said}${email}Review & send.`;
   }
   if (j.waiver_due && !j.waiver_sent) return "Payment received. Choose waiver and send.";
   const notBilled = j.work_status === "complete" && m.unbilled_completed_cents > 0 ? `${money(m.unbilled_completed_cents)} of finished work isn't billed. Draft pay app.` : "";
@@ -411,7 +420,7 @@ export function followUpDue(j) {
   const lastIso = unesc(sent.last_follow_up_at || sent.sent_at || "");
   const last = toDate(lastIso);
   if (!last) return null;
-  const noted = j.expected_payment_on && unesc(j.contact_noted_at || "") >= lastIso ? utcMidnight(j.expected_payment_on) : null;
+  const noted = j.expected_payment_on && unesc(j.contact_noted_at || "") >= unesc(sent.last_follow_up_at || lockedAt(sent)) ? utcMidnight(j.expected_payment_on) : null;
   if (noted) return { invoice: sent, invoices: unpaid, due: noted, day: sameDayLocal(noted), noted: true };
   const days = Number(unesc(String((j.payer || {}).follow_up_days || ""))) || 7;
   let due = new Date(last.getTime() + days * 86400000);
@@ -480,7 +489,7 @@ export function waitingText(j, now = new Date()) {
   const inv = f.invoice;
   if (f.promised && f.due > now) return `Approved by ${inv.approved_by_payer || p.approver || p.name || "the client"} ${fmtDate(inv.approved_at)}; expect payment ${fmtDate(inv.expected_payment_on)}.`;
   if (f.noted && f.due > now) return `Waiting on ${p.approver || p.name || "the client"}. Conversation ${fmtDate(j.contact_noted_at)}; check again ${fmtDate(f.day)}.`;
-  return `Waiting on ${p.approver || p.name || "the client"}. Sent ${fmtDate(sentDay(f.invoice))}; ${when}.`;
+  return `Waiting on ${p.approver || p.name || "the client"}. ${wentText(f.invoice).replace(/^s/, "S")}; ${when}.`;
 }
 
 // The job page's buttons (R3-04): one main button (or none while the client has the pay app and
@@ -489,15 +498,16 @@ export function waitingText(j, now = new Date()) {
 // Who may take a job action (S6): the permission each needs, as domain/profiles.py
 // JOB_ACTION_PERMS on the server, which refuses the same. An action not listed is anyone's.
 export const ACTION_PERM = {
-  send: "send_payapps", "waiver-answer": "send_payapps", waiver: "send_waivers", "waiver-not-needed": "send_waivers", retainage: "ask_retainage",
+  send: "send_payapps", "submit-another-way": "send_payapps", "waiver-answer": "send_payapps", waiver: "send_waivers", "waiver-not-needed": "send_waivers", retainage: "ask_retainage",
   "match-payment": "record_payments", "retainage-paid": "record_payments", "retainage-credit": "record_payments",
+  "payment-take-off": "record_payments", "payment-record-again": "record_payments",
   "overbilling-settled": "record_payments",
   "accept-short-pay": "void", "void-draft": "void", "void-sent": "void", revise: "void", delete: "void",
   close: "close_jobs", reopen: "close_jobs",
   done: "manage_jobs", "undo-done": "manage_jobs", edit: "manage_jobs", "approve-co": "manage_jobs", "withdraw-co": "manage_jobs", "include-co": "manage_jobs",
   "co-price": "manage_jobs", "payapp-approve": "approve_payapps",
   "earlier-payapps": "manage_jobs", "earlier-payapps-remove": "manage_jobs", "line-retainage": "manage_jobs", "retainage-release": "ask_retainage",
-  "record-delete": "manage_jobs",
+  "record-delete": "manage_jobs", "prompt-pay": "manage_jobs", "prompt-pay-dates": "record_payments",
 };
 
 // perms: {list: the signed-in person's permissions (me.perms)}; {owner: true} allows all.
@@ -513,7 +523,7 @@ export function mayTake(action, perms) {
 const KEY_ACTION = { send: "send", waiver: "waiver", retainage: "retainage", void: "void-draft", close: "close", match: "match-payment", retpay: "retainage-paid",
   draft: "draft", progress: "progress", done: "done", undo: "undo-done", coprice: "co-price" };
 
-const SECONDARY_ORDER = ["clear", "coprice", "send", "waiver", "match", "follow", "pencil", "pencil-ok", "pencil-no", "sentback", "packet", "closeout",
+const SECONDARY_ORDER = ["clear", "coprice", "send", "waiver", "match", "follow", "pencil", "pencil-ok", "pencil-no", "pencil-fixed", "sentback", "packet", "closeout",
   "draft", "progress", "done", "retainage", "retpay", "co", "close", "undo", "void", "qbo"];
 
 // The button for a change order still missing its price: the same words as its Dashboard row.
@@ -567,6 +577,7 @@ export function jobActions(j, { now = new Date(), demo = false, perms = null } =
   if (draft && !pencilOut) add("pencil", "Send draft for their review", `data-action="pencil-review" data-job="${j.id}" data-inv="${draft.id}"`, "bill");
   if (pencilOut) add("pencil-ok", "Client agreed to the draft", `data-action="pencil-agreed" data-id="${j.id}"`, "bill");
   if (pencilOut) add("pencil-no", "Client wants changes", `data-action="toggle-form" data-form="pencilchanges"`, "bill");
+  if (awaitsFix(draft)) add("pencil-fixed", "Fixed, ask for signatures", `data-action="pencil-fixed" data-id="${j.id}"`, "bill");
   if (isBlocked(j)) add("sentback", "Client sent pay app back", `data-action="toggle-form" data-form="sentback"`, "bill");
   if (retainageReleasable(j)) add("retpay", "Record retainage paid", `data-action="toggle-form" data-form="retpay"`, "paid");
   add("co", "New change order", `data-action="new-co"`, "bill");
@@ -594,7 +605,7 @@ export function jobActions(j, { now = new Date(), demo = false, perms = null } =
 // tasks: [{key, label, attrs, allowed}] — one this person may not take is listed without a button.
 // blockers: what the pay app is missing, listed in the banner. others: the rest, allowed only.
 export const MAIN_BUTTONS = [["co", "New Change Order"], ["progress", "Progress Pay App"], ["done", "Final Pay App"], ["match", "Record a Payment"]];
-const TASK_ORDER = ["clear", "coprice", "pencil-ok", "pencil-no", "send", "waiver", "follow", "draft", "closeout", "retainage", "close"];
+const TASK_ORDER = ["clear", "coprice", "pencil-ok", "pencil-no", "pencil-fixed", "send", "waiver", "follow", "draft", "closeout", "retainage", "close"];
 export function jobPageActions(j, { now = new Date(), demo = false, perms = null } = {}) {
   if (j.closed) return { main: [], tasks: [], blockers: [], others: [] };
   const { all } = jobActions(j, { now, demo, perms });

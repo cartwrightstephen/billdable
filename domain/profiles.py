@@ -82,13 +82,14 @@ NAME_MAX = 40
 # Every JOB_ACTIONS key must be listed here (tests/test_team.py checks), so a new action is
 # given a permission on purpose rather than left open by accident.
 JOB_ACTION_PERMS: dict[str, str | None] = {
-    "send": "send_payapps",
+    "send": "send_payapps", "submit-another-way": "send_payapps",   # the same step without the email (domain/another_way.py)
     "waiver-answer": "send_payapps",   # Is this a lien waiver? answered by someone who can send (JOB_ACTION_ALSO: on a retainage request, ask_retainage)
     "waiver": "send_waivers",
     "waiver-not-needed": "send_waivers",   # the way out of sending one (B2 of the Oct 30 review)
     "retainage": "ask_retainage",
     "match-payment": "record_payments",
     "retainage-paid": "record_payments",
+    "payment-take-off": "record_payments", "payment-record-again": "record_payments",   # a payment recorded by mistake (domain/takeoff.py)
     "retainage-credit": "record_payments",
     "overbilling-settled": "record_payments",
     "accept-short-pay": "void",
@@ -116,8 +117,10 @@ JOB_ACTION_PERMS: dict[str, str | None] = {
     "resolve": None, "packet-skip": None, "packet-soft-check": None, "follow-up": None, "note-contact": None, "paperwork": None,
     "add-co": None, "request-co-signature": None,
     "attach": None, "detach": None, "add-evidence": None, "add-record": None, "attach-record": None, "packet-confirm": None, "packet-recheck": None,
-    "edit-record": None, "record-update": None, "daily-record": None, "daily-record-edit": None, "dismiss-row": None, "pencil": None, "pencil-response": None,
+    "edit-record": None, "record-update": None, "daily-record": None, "daily-record-edit": None, "dismiss-row": None, "pencil": None, "pencil-response": None, "pencil-fixed": None,
     "learn-rejection": None, "import-qbo": None,
+    # Georgia prompt pay (prompt_pay.py): the job's and contract's answers as Edit job; the day the client was paid as a payment.
+    "prompt-pay": "manage_jobs", "prompt-pay-dates": "record_payments",
     # Added on dev by the other streams of the Oct 29 review (anyone, as they shipped).
     "waiver-type": None, "record-work": None, "co-logged": None, "co-work-started": None,
 }
@@ -125,7 +128,7 @@ JOB_ACTION_PERMS: dict[str, str | None] = {
 
 # A second permission that takes the action too: whoever asks for retainage answers the questions on
 # its request; the domain refuses it for anything that is not one (domain.Answerer).
-JOB_ACTION_ALSO: dict[str, str] = {"waiver-answer": "ask_retainage"}
+JOB_ACTION_ALSO: dict[str, str] = {"waiver-answer": "ask_retainage", "prompt-pay-dates": "manage_jobs"}
 
 
 # The job record kinds whose files take "sensitive_docs" to open (H2): wages and workers' names,

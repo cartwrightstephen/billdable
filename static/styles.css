@@ -335,6 +335,14 @@ details.card > summary { cursor: pointer; }
 .sov-paste textarea { flex: 1; font: inherit; padding: 6px 8px; border: 1px dashed var(--line); border-radius: 8px; }
 .sov-warn { background: var(--amber-soft); border-radius: 8px; padding: 8px 10px; margin: 8px 0; font-size: 13px; display: grid; gap: 2px; }
 .qbo-pick { display: block; margin-top: 4px; max-width: 100%; }
+/* What was read from a client's sheet, or what it asks (sovfile.js). */
+.sov-read { border: 1px solid var(--line); border-left: 4px solid var(--amber); border-radius: 8px; padding: 10px 12px; margin: 8px 0 12px; overflow-wrap: anywhere; }
+.sov-read.agrees { border-left-color: var(--green); }
+.sov-read p { margin: 0 0 8px; }
+.sov-read h3 { margin: 0 0 6px; }
+.sov-read .filter-bar { margin: 0 0 8px; }
+.sov-columns td, .sov-columns th { padding: 6px 8px; text-align: left; vertical-align: top; }
+.sov-columns select { min-height: 44px; max-width: 100%; padding: 6px 8px; border: 1px solid var(--field); border-radius: 6px; font: inherit; color: var(--ink); background: var(--field-bg); }
 .sov-sums { max-width: 520px; margin: 8px 0; }
 #sov-sum-diff.ok { color: var(--green); }
 .email-body { white-space: pre-wrap; max-height: 9em; overflow: auto; }
@@ -485,6 +493,7 @@ textarea { font: inherit; }
   .toast { bottom: calc(16px + env(safe-area-inset-bottom)); }
   .form-inline > input, .form-inline > select { flex: 1 1 100%; }
   .sov-paste { flex-direction: column; }
+  .sov-paste textarea { width: 100%; }
 }
 /* A schedule of values below 600 px: one card per line, each box with its own label. */
 @media (max-width: 600px) {
@@ -745,6 +754,15 @@ span.due-item { cursor: default; }
 .words-ask p { margin: 0 0 8px; }
 .words-ask .form-inline { flex-wrap: wrap; gap: 8px; margin: 0; }
 .words-ask .btn { min-height: 44px; }
+/* Typed work picked up again on this device (typedline.js). */
+.typed-line { border: 1px solid var(--copper-line); background: var(--copper-soft); border-radius: 8px; padding: 12px 14px; margin: 0 0 14px; }
+.typed-line p { margin: 0 0 8px; }
+.typed-line ul { margin: 0 0 10px; padding-left: 20px; }
+.typed-line li { margin: 0 0 4px; }
+.typed-line .btn { min-height: 44px; }
+.typed-line .btn.secondary { background: var(--field-bg); }
+.typed-loose { margin: 0 0 10px; }
+.typed-loose pre { margin: 0 0 8px; padding: 10px; max-height: 220px; overflow: auto; border: 1px solid var(--field); border-radius: 8px; background: var(--field-bg); color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; }
 .day-pages { margin-top: 10px; }
 .day-pages > .sub { margin: 6px 0 0; }
 .day-page { border-top: 1px solid var(--copper-line); margin-top: 10px; padding-top: 10px; }
@@ -1047,6 +1065,16 @@ fieldset.co-items legend, fieldset.co-backup legend { color: var(--muted); font-
 .compliance-job > summary, .compliance-add > summary { cursor: pointer; }
 .notice.compliance-legal { margin: 0 0 12px; }
 .notice.compliance-warning { margin: 10px 0; }
+/* Georgia prompt pay (views/promptpay.js) */
+.prompt-pay-job > summary { cursor: pointer; min-height: 44px; }
+.prompt-pay-job > summary h2 { display: inline; margin: 0 8px 0 0; }
+.prompt-pay details > summary { cursor: pointer; }
+.prompt-pay .btn { margin: 8px 0; }
+.prompt-pay .terms-check, .prompt-pay-job .terms-check, .prompt-pay .linkish.tall { min-height: 44px; align-items: center; }
+.prompt-pay-job .list-item > a { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
+.prompt-pay-job h3 { margin: 8px 0 0; }
+.notice.prompt-pay-legal { margin: 12px 0; }
+.prompt-pay-accept:empty { display: none; }
 /* The client's own forms (views/gcforms.js) */
 .client-forms .cf-form { display: block; }
 .cf-name { font-family: ui-monospace, Menlo, monospace; font-size: 13px; overflow-wrap: anywhere; }
@@ -1093,3 +1121,33 @@ fieldset.co-items legend, fieldset.co-backup legend { color: var(--muted); font-
 .playbook-card summary::-webkit-details-marker { display: none; }
 .playbook-card details:not(.info-pop) > summary::before, details.playbook-card > summary::before { content: "▶"; font-size: 0.7em; color: var(--ink); width: 1.2em; flex: none; align-self: center; }
 .playbook-card details[open]:not(.info-pop) > summary::before, details.playbook-card[open] > summary::before { content: "▼"; }
+
+/* Take off a payment recorded by mistake: the confirm opens under the payment it is about. */
+.payment-line { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 12px; }
+.payapp-approvals { scroll-margin-top: 76px; }   /* opened from the To Do row: clear of the iPad's top bar */
+.takeoff-confirm { flex: 1 1 100%; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+.takeoff-confirm h3 { margin: 0 0 6px; }
+.takeoff-confirm ul { margin: 0 0 10px; padding-left: 20px; }
+.takeoff-confirm li { margin: 4px 0; }
+.taken-off s { color: var(--muted); }
+.taken-off .notice, .taken-off .btn { margin-top: 8px; }
+
+/* I submitted it another way, and the figures to copy into a portal (Dec 24). */
+.send-ways, .outside-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.outside-form { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.outside-lead .outside-form { border-top: 0; padding-top: 0; }
+.outside-lead h3, .outside-form h3 { margin: 12px 0 6px; }
+.email-instead { margin-top: 16px; border-top: 1px solid var(--line); }
+.email-instead > summary, .figures-copy > summary { padding: 12px 0; min-height: 44px; box-sizing: border-box; cursor: pointer; font-weight: 600; }
+.figures-copy > summary .sub { display: inline; margin: 0; font-weight: 400; }
+.copy-tile .sub, .figures-copy .form-inline .sub { margin: 0; }
+.portal-open { display: inline-flex; align-items: center; min-height: 40px; }
+.figure-line { padding: 12px 0; border-top: 1px solid var(--line); }
+.figure-line h3 { margin: 0 0 8px; font-size: 15px; overflow-wrap: anywhere; }
+.copy-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 8px; }
+.copy-tile { display: grid; gap: 2px; align-content: start; min-height: 64px; padding: 8px 12px; text-align: left; font: inherit; color: var(--ink); background: var(--field-bg); border: 1px solid var(--field); border-radius: 8px; cursor: pointer; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.copy-tile .copy-word { color: var(--copper); font-size: 13px; text-decoration: underline; }
+.copy-tile:hover { border-color: var(--copper); }
+.copy-tile.copied { border-color: var(--green); background: var(--green-soft); }
+.copy-hidden { position: fixed; top: 0; left: 0; opacity: 0; }
+.copy-refused textarea { width: 100%; min-height: 88px; font-size: 16px; }

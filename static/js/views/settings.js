@@ -3,19 +3,21 @@
 import { esc, unesc, escDeep, fmtDate, fmtDateTime, words } from "../format.js";
 import { readJson, setNetBanner, postJson, ALREADY } from "../net.js";
 import { moreButton, askConfirm, titleWithInfo } from "../dom.js";
-import { field, formErrorLine, refuseForm, formValues, clearForm, formDraft } from "../forms.js";
+import { field, formErrorLine, refuseForm, formValues, clearForm, formDraft, stillOn } from "../forms.js";
 import { US_STATES, checkFields } from "../validate.js";
 import { actionWords } from "../terms.js";
 import { jobFilterOptions, jobFilterShown } from "../jobs.js";
 import { inviteLocked, inviteLockHtml } from "../setup.js";
 import { state, me, currentView, formOpen, setMe, clearSession, onSessionEnd, setTeamData, teamData, mailReady, billingInfo, codesByEmail, twoStepPrompt, setTwoStepPrompt, helperAdmin } from "../state.js";
-import { DEMO_COMPANY_ID, post, render, toast, patch, moreDetails, emptyState, listPage, listWaiting, renderLanding, backButton, nav, can } from "../app-core.js";
+import { DEMO_COMPANY_ID, post, render, toast, patch, moreDetails, emptyState, listPage, listWaiting, renderLanding, backButton, nav, can, saveForm } from "../app-core.js";
 import { THEMES, ACCENTS, applyAppearance, normalizeAppearance, storedAppearance } from "../theme.js";
 import { qboCardHtml } from "./payments.js";
 import { docusignCardHtml } from "./docusign.js";
 import { approverBoxes, approverIds, forgetApprovers, approverNames } from "../approvers.js";
 import { forgetImportSettings } from "./inbox.js";
 import { notificationsCardHtml, saveReminderPrefs } from "./automations.js";
+import { forgetCompanyTyped } from "../typed.js";
+import { whileSaving } from "../saving.js";
 
 let twoStepSetup = null;  // {secret, uri} while setting up two-step sign-in
 let recoveryCodes = null; // shown once, right after two-step sign-in is turned on
@@ -226,6 +228,8 @@ function companySwitchesHtml(owner) {
         "Each morning owners get one email listing what's due today, with a link to each. Nothing is sent on a day with nothing due.")}
       ${box("open_tracking", on("open_tracking", co.open_tracking === true), "Track when emails are opened",
         "Off unless you turn it on. Each address on an email gets its own copy with a tiny image; when their mail program loads it, the Outbox says Opened. Some mail programs load images for privacy or block them, so Opened can show early or never. Delivered and bounced show either way.")}
+      ${box("ga_interest_notice", on("ga_interest_notice", co.ga_interest_notice === true), "Print the interest notice on Georgia pay apps",
+        `Awaiting attorney-approved wording: ask your attorney before you turn it on. Georgia's Prompt Pay Act gives interest on a late payment only when a notice went with the pay app. It prints this line on Georgia pay apps sent from then on: "${(state.prompt_pay_words || {}).notice_line || ""}"`)}
       ${owner ? "" : `<p class="sub">Your profile doesn't include changing these.</p>`}
     </div>`;
 }
@@ -790,7 +794,8 @@ export const actions = {
     if (!current) errors.current = "Enter your current password.";
     if (next.length < 10) errors.new = "Use at least 10 characters for the new password.";
     if (refuseForm("password", errors)) return;
-    const r = await postJson("/api/auth/password", { current, new: next, ...(codesByEmail ? { code } : {}) });
+    const here = stillOn("password"), r = await postJson("/api/auth/password", { current, new: next, ...(codesByEmail ? { code } : {}) });
+    if (!here()) { toast(r.ok ? r.data.message : `Your password wasn't changed. ${r.data.error || ""}`.trim()); return; }
     if (!r.ok) { refuseForm("password", r.data.fields || { _form: r.data.error || "That didn't work." }); return; }
     clearForm("password");
     codeSentTo = "";
@@ -800,11 +805,10 @@ export const actions = {
   "team-invite": async () => {
     const v = formValues("invite");
     if (refuseForm("invite", /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v.email) ? {} : { email: "Enter their email, like pat@yourcompany.com." })) return;
-    const r = await postJson("/api/team/invite", { email: v.email, profile_id: v.profile_id || "member" });
-    if (!r.ok) { refuseForm("invite", r.data.fields || { _form: r.data.error || "That didn't work." }); return; }
+    const r = await saveForm("invite", "/api/team/invite", { email: v.email, profile_id: v.profile_id || "member" });
+    if (!r.ok) return;
     const data = r.data;
     if (data.users) setTeamData(escDeep(teamOnly(data)));
-    clearForm("invite");
     lastInvite = { link: data.invite_link || (data.invite_path ? location.origin + data.invite_path : ""), emailed: data.emailed, email_status: data.email_status, email: v.email };
     render();
   },
@@ -844,10 +848,12 @@ export const actions = {
     if (!notesDraft) return;
     const kinds = ((teamData.reminders || {}).kinds || []).map(k => unesc(k.key));
     const prefs = Object.fromEntries(kinds.map(k => [k, [...document.querySelectorAll(`input[data-team-reminder="${k}"]:checked`)].map(b => b.value)]));
-    const r = await postJson("/api/team/reminders", { user_ids: notesDraft.ids, prefs });
-    if (!r.ok) { refuseForm("teamnotes", { _form: r.data.error || "Not saved." }); return; }
+    const saved = notesDraft, was = JSON.stringify(saved);
+    const r = await saveForm("teamnotes", "/api/team/reminders", { user_ids: notesDraft.ids, prefs });
+    if (!r.ok) return;
     setTeamData(escDeep(teamOnly(r.data)));
-    notesDraft = null; clearForm("teamnotes");
+    if (!r.mine) { if (notesDraft === saved && JSON.stringify(saved) === was) { notesDraft = null; render(); } return; }   // saved after they left: closed, unless changed since
+    notesDraft = null;
     toast(r.data.repeated ? ALREADY : "Notifications saved. If they change them later, theirs apply and this list shows it.");
     render();
   },
@@ -862,10 +868,12 @@ export const actions = {
     const perms = [...document.querySelectorAll("[data-perm]")].filter(b => b.checked).map(b => b.dataset.perm);
     const name = profileDraft.id === "member" ? "" : (formValues("profile").name || "");
     if (profileDraft.id !== "member" && refuseForm("profile", name.trim() ? {} : { name: "Name the profile, like Office manager." })) return;
-    const r = await postJson(profileDraft.id ? `/api/team/profiles/${encodeURIComponent(profileDraft.id)}` : "/api/team/profiles", { name, perms }, { form: "profile" });
-    if (!r.ok) { refuseForm("profile", r.data.fields || { _form: r.data.error || "Not saved." }); return; }
+    const saved = profileDraft, was = JSON.stringify(saved);
+    const r = await saveForm("profile", profileDraft.id ? `/api/team/profiles/${encodeURIComponent(profileDraft.id)}` : "/api/team/profiles", { name, perms });
+    if (!r.ok) return;
     setTeamData(escDeep(teamOnly(r.data)));
-    profileDraft = null; clearForm("profile");
+    if (!r.mine) { if (profileDraft === saved && JSON.stringify(saved) === was && !Object.keys(formDraft.profile || {}).length) { profileDraft = null; render(); } return; }
+    profileDraft = null;
     toast(r.data.repeated ? ALREADY : "Profile saved.");
     render();
   },
@@ -890,13 +898,14 @@ export const actions = {
     if (!(await askConfirm("Delete the company, every job and file, and every user? This can't be undone here.", "Delete everything", true))) return;
     const r = await postJson("/api/account/delete", { password: document.getElementById("del-password").value, confirm: document.getElementById("del-confirm").value });
     if (!r.ok) { toast(r.data.error || "Nothing was deleted."); return; }
+    forgetCompanyTyped();
     clearSession(); setTeamData(null); lastInvite = null;
     renderLanding();
     toast(r.data.message);
   },
   "reset-confirm": async () => {
-    const r = await post("/api/reset", { confirm: document.getElementById("reset-confirm")?.value || "", password: document.getElementById("reset-password")?.value || "" });
-    if (r && r.ok) { formOpen.reset = false; render(); }
+    const r = await post("/api/reset", { confirm: document.getElementById("reset-confirm")?.value || "", password: document.getElementById("reset-password")?.value || "" }, { close: "reset" });
+    if (r && r.ok) forgetCompanyTyped();
   },
   "2fa-begin": async () => {
     const r = await postJson("/api/auth/2fa/begin", { password: document.getElementById("2fa-begin-pw")?.value || "" });
@@ -921,19 +930,17 @@ export const actions = {
   },
   // The Company page's one Save (S1): the details, the address and the switches together.
   "approvers-save": async () => {
-    const r = await post("/api/approvers", { user_ids: approverIds("company", (state.company || {}).payapp_approvers || []) }, { formKey: "approvers" });
-    if (r && r.ok) { forgetApprovers("company"); toast("Approvers saved."); }
+    await post("/api/approvers", { user_ids: approverIds("company", (state.company || {}).payapp_approvers || []) }, { formKey: "approvers", said: "Approvers saved.", then: () => forgetApprovers("company") });
   },
   "save-company": async () => {
     const { body, errors } = companyChanges(formValues("company"), state.company, switchDraft);
     if (refuseForm("company", errors)) return;
-    const r = await post("/api/company", body, { formKey: "company" });
     // Saved: the boxes show what the server kept (a phone as (404) 555-0123), not the typed copy.
-    if (r && r.ok) { switchDraft = {}; clearForm("company"); render(); }
+    await post("/api/company", body, { formKey: "company", then: () => { switchDraft = {}; } });
   },
   // My account's one Save (S1): the name, when it changed, and the appearance (G9).
-  "save-account": async () => {
-    const v = formValues("account");
+  "save-account": (el) => whileSaving("account", () => whileSaving("appearance", async () => {   // neither is typed in meanwhile
+    const v = formValues("account"), here = stillOn("account");
     // The sample company has no name box: only its appearance is saved, in this browser.
     if ("name" in v && refuseForm("account", checkFields(v, { name: "name" }, ["name"]))) return;
     if ("name" in v && v.name !== unesc(me.name)) {
@@ -961,11 +968,11 @@ export const actions = {
       applyAppearance(r.data.user.appearance);
     }
     if (!(await saveReminderPrefs())) return;
-    clearForm("account"); clearForm("appearance");
+    if (here()) { clearForm("account"); clearForm("appearance"); }
     toast(smsCodeTo ? "Saved. Enter the code we texted you to turn texts on." : "Saved");
     render();
     if (smsCodeTo) document.getElementById("my-sms-code")?.focus();
-  },
+  }), null, el),
   "billing-checkout": () => openBilling("/api/billing/checkout"),
   "billing-portal": () => openBilling("/api/billing/portal"),
 };

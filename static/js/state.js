@@ -3,6 +3,9 @@
 // value) and change them only through the setters here, so a view moved out of app.js reads and
 // writes the same state as the rest of the page.
 
+// The sample company, one account for every visitor.
+export const DEMO_COMPANY_ID = "co-hartline";
+
 export let state = null;            // the company's data from /api/state, escaped (escDeep)
 export let me = null;               // the signed-in user, escaped
 export let currentView = "dashboard";
@@ -20,12 +23,23 @@ export function setMe(user) { me = user; }
 // in in this tab never sees it, whether after Log out or a session that ran out.
 const forgetters = [];
 export function onSessionEnd(fn) { forgetters.push(fn); }
+// Which session this is, counted: a save notes it at the tap. When its answer comes after that session ended, nothing of
+// what was to follow runs, whoever is here by then: post(), postJson(), sendFile() and askConfirm() throw this, and
+// runAction() ends there quietly.
+export let session = 0;
+export class SessionEnded extends Error {}
+export function sameSession(at) { if (at !== session) throw new SessionEnded("signed out meanwhile"); }
+// Run first, while the page still knows who is signed in and what they typed (typed.js).
+const lastWords = [];
+export function beforeSessionEnd(fn) { lastWords.push(fn); }
 export function clearSession() {
+  lastWords.forEach(fn => fn());
   me = null;
   state = null;
   teamData = null;
   formOpen = {};
   twoStepPrompt = false;
+  session++;
   forgetters.forEach(fn => fn());
 }
 

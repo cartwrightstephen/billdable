@@ -74,9 +74,9 @@ def _went(e: dict[str, Any], files: set[str]) -> bool:
 
 
 def ga_waiver_clocks(state: dict[str, Any], job: dict[str, Any]) -> list[dict[str, Any]]:
-    """Each Georgia waiver Duracash sent whose money hasn't all come in: {what, invoice_id, item_id,
-    sent_on, takes_effect} (dates). what is the pay app's number, or "Retainage request"."""
-    from domain import OPEN_FOR_PAYMENT, _retainage_packet, job_money, job_state
+    """Each Georgia waiver that went to the client whose money hasn't all come in: {what, invoice_id, item_id,
+    sent_on, takes_effect (dates), went ("sent", or "submitted on paper")}. what is the pay app's number, or "Retainage request"."""
+    from domain import OPEN_FOR_PAYMENT, _retainage_packet, job_money, job_state, went_words
     if job_state(job) != "GA":
         return []
     emails = [e for e in state.get("email_log", []) if e.get("job_id") == job["id"]]
@@ -89,8 +89,14 @@ def ga_waiver_clocks(state: dict[str, Any], job: dict[str, Any]) -> list[dict[st
             continue
         files = _waiver_files(job, inv.get("packet") or [], inv.get("extra_record_ids"), inv.get("excluded_file_ids"))
         first = next((e for e in emails if e.get("kind") == "pay_app" and e.get("payapp_invoice_id") == inv["id"] and _went(e, files)), None)
-        if first:
-            out.append({"what": inv["number"], "invoice_id": inv["id"], "item_id": "", "sent_on": _sent_day(first)})
+        # Submitted another way with the waiver, this version or one before it: from that day.
+        # The first to go starts it, and says how that one went.
+        days = [(_day(v["submitted"]["on"]), went_words(v)) for v in [inv, *(inv.get("revisions") or [])]
+                if v.get("submitted") and files & set(v["submitted"].get("file_ids") or [])]
+        days += [(_sent_day(first), "sent")] if first else []
+        if any(d for d, _ in days):
+            on, went = min((d for d in days if d[0]), key=lambda d: d[0])
+            out.append({"what": inv["number"], "invoice_id": inv["id"], "item_id": "", "sent_on": on, "went": went})
     held = job_money(job)["retainage_open_cents"]
     files = _waiver_files(job, _retainage_packet(job)) if held > 0 else set()
     released = [(p.get("at") or "", int(p.get("amount_cents") or 0)) for p in job.get("retainage_payments", [])]
@@ -100,7 +106,7 @@ def ga_waiver_clocks(state: dict[str, Any], job: dict[str, Any]) -> list[dict[st
         # The first request with the waiver whose sum hasn't come in since: the clock runs from it.
         asked = int(e.get("retainage_asked_cents") or job.get("retainage_asked_cents") or held)
         if sum(cents for at, cents in released if at >= e["at"]) < asked:
-            out.append({"what": "Retainage request", "invoice_id": "", "item_id": "retainage", "sent_on": _sent_day(e)})
+            out.append({"what": "Retainage request", "invoice_id": "", "item_id": "retainage", "sent_on": _sent_day(e), "went": "sent"})
             break
     for c in out:
         c["takes_effect"] = c["sent_on"] + timedelta(days=AFFIDAVIT_DAYS) if c["sent_on"] else None
@@ -122,13 +128,13 @@ def affidavit_rows(state: dict[str, Any], job: dict[str, Any], today: date) -> l
             urgent = days >= AFFIDAVIT_URGENT_DAY
             out.append({"rank": 0.8 if urgent else 3.4, "kind": "affidavit", "label": "Affidavit of nonpayment",
                         "tone": "red" if urgent else "amber",
-                        "text": f"{c['what']}: the lien waiver sent {sent} takes effect {effect} unless you file an affidavit of nonpayment. "
+                        "text": f"{c['what']}: the lien waiver {c['went']} {sent} takes effect {effect} unless you file an affidavit of nonpayment. "
                                 "Payment hasn't come in.",
                         "note": "File it in the property's county; copy to the owner within 7 days",
                         # No due date (today, to the To Do), so This week shows it from day 60: the date is in its words.
                         "due": "", "digest_on": "", **ids})
         elif AFFIDAVIT_DAYS <= days < AFFIDAVIT_DAYS + IN_EFFECT_NOTE_DAYS:
             out.append({"rank": 6.8, "kind": "waiver_in_effect", "label": "Waiver in effect", "tone": "",
-                        "text": f"{c['what']}: the lien waiver sent {sent} is now in effect ({effect}). Payment hasn't come in.",
+                        "text": f"{c['what']}: the lien waiver {c['went']} {sent} is now in effect ({effect}). Payment hasn't come in.",
                         "note": "", "due": "", "digest_on": c["takes_effect"].isoformat(), **ids})
     return out

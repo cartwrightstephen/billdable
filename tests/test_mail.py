@@ -362,8 +362,8 @@ class MailHttpTests(unittest.TestCase):
         company_id = auth.user_by_email("daily1@pine.example")["company_id"]
         when = datetime(2026, 10, 28, 13, 0, tzinfo=timezone.utc)
         state = server.load_company(company_id)
-        rows = [r for r in domain.today_rows(state, when) if r["kind"] != "approved"]
-        self.assertEqual([r["kind"] for r in rows], ["ready"])
+        rows = [r for r in domain.rows_with_perms(domain.today_rows(state, when), None, auth.user_by_email("daily1@pine.example")["id"]) if r["kind"] != "approved"]
+        self.assertEqual([r["kind"] for r in rows], ["sign"], "the one owner signs it before it can go")
         self.assertIsNone(domain.daily_digest(server.load_company(quiet), "", when))
         self.sink.messages.clear()
         with mock.patch.dict(os.environ, {"DURACASH_URL": "https://app.duracash.example"}):
@@ -373,7 +373,7 @@ class MailHttpTests(unittest.TestCase):
         self.assertEqual(len(mine), 1, lines)
         self.assertFalse([m for m in self.sink.messages if m["to"] == ["daily2@pine.example"]], "nothing on an empty day")
         msg = parsed(mine[0])
-        self.assertEqual(msg["Subject"], "Due today in Duracash: 1 pay app to send")
+        self.assertEqual(msg["Subject"], "Due today in Duracash: 1 pay app to sign")
         body = msg.get_body(("plain",)).get_content()
         for r in rows:
             self.assertIn(r["text"], body)

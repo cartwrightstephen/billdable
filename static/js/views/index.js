@@ -18,10 +18,12 @@ import * as communications from "./communications.js";
 import * as data from "./data.js";
 import * as fieldImport from "./fieldimport.js";
 import * as payapps from "./payapps.js";
+import * as anotherWay from "./another-way.js";
 import * as paperwork from "./paperwork.js";
 import * as changeorders from "./changeorders.js";
 import * as collections from "./collections.js";
 import * as payments from "./payments.js";
+import * as takeoff from "./takeoff.js";
 import * as closeout from "./closeout.js";
 import * as financials from "./financials.js";
 import * as automations from "./automations.js";
@@ -29,13 +31,15 @@ import * as settings from "./settings.js";
 import * as auth from "./auth.js";
 import * as docusign from "./docusign.js";
 import * as compliance from "./compliance.js";
+import * as promptpay from "./promptpay.js";
+import * as typedLine from "../typedline.js";
 
 // name -> module, in the order the menu lists them. A module may export views, actions or both.
 export const MODULES = {
   dashboard, daily, jobs, job, jobCos, jobSov, jobRecord, jobPaperwork, jobPayappCore, clients, gcforms,
   inbox, communications, data, fieldImport,
-  payapps, paperwork, changeorders, collections, payments, closeout, financials,
-  automations, settings, auth, docusign, compliance,
+  payapps, anotherWay, paperwork, changeorders, collections, payments, takeoff, closeout, financials,
+  automations, settings, auth, docusign, compliance, promptpay, typedLine,
 };
 
 export const views = Object.assign({}, ...Object.values(MODULES).map(m => m.views || {}));

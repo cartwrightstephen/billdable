@@ -319,15 +319,18 @@ def _cents(amount: Any) -> int | None:
 def payment_rows(payments: list[dict[str, Any]], invoices: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """QuickBooks payments as rows for qbo_csv.propose, each carrying its QuickBooks id. The
     numbers of the invoices a payment is applied to go into the memo, so a QuickBooks invoice
-    numbered like the pay app (PA-OAK-02) matches by number."""
+    numbered like the pay app (PA-OAK-02) matches by number. How much went on each invoice is kept
+    with the row (paid_on), and the amount is the money that came in: what was a credit is not
+    (qbo_sync._money, read the same way by the sync)."""
+    from qbo_sync import _money
     numbers = {str(inv.get("Id")): str(inv.get("DocNumber") or "") for inv in invoices}
     rows = []
     for p in payments:
         amount = _cents(p.get("TotalAmt"))
         if not amount or amount <= 0:
             continue
-        linked = [numbers.get(str(t.get("TxnId")), "") for line in p.get("Line") or [] for t in line.get("LinkedTxn") or []
-                  if t.get("TxnType") == "Invoice"]
+        paid_on, _total, credit = _money(p)
+        linked = [numbers.get(txn, "") for txn in paid_on]
         rows.append({
             "line": None,
             "date": str(p.get("TxnDate") or "")[:10] or None,
@@ -340,34 +343,76 @@ def payment_rows(payments: list[dict[str, Any]], invoices: list[dict[str, Any]])
             "memo": " ".join([str(p.get("PrivateNote") or ""), *[n for n in linked if n]])[:200],
             "qbo_id": str(p.get("Id") or ""),
             "qbo_total_cents": amount,   # the whole payment, kept when it is split over pay apps
+            "paid_on": [{"invoice_id": txn, "number": numbers.get(txn, ""), "cents": cents} for txn, cents in paid_on.items()],
+            "credit_cents": credit,
         })
     return rows
 
 
-def recorded_parts(state: dict[str, Any]) -> dict[str, list[int]]:
-    """QuickBooks payment id -> the amounts recorded under it (more than one when it was split)."""
-    parts: dict[str, list[int]] = {}
+def recorded_parts(state: dict[str, Any]) -> dict[str, list[tuple[str, int]]]:
+    """QuickBooks payment id -> (pay app id, amount) recorded under it (more than one when it was split)."""
+    parts: dict[str, list[tuple[str, int]]] = {}
     for j in state.get("jobs", []):
         for p in j.get("payments", []):
             if p.get("qbo_payment_id"):
-                parts.setdefault(p["qbo_payment_id"], []).append(p["amount_cents"])
+                parts.setdefault(p["qbo_payment_id"], []).append((str(p.get("invoice_id") or ""), p["amount_cents"]))
     return parts
+
+
+def _by_pay_app(row: dict[str, Any], got: list[tuple[str, int]], apps: dict[str, dict[str, Any]]) -> list[tuple[dict[str, Any], int, bool]]:
+    """A QuickBooks payment as the rows a person records: (row, how much of it is recorded already,
+    whether that is all of it). One applied to several invoices is a row for each pay app, with
+    what QuickBooks has on it, and one more for what is on none of them."""
+    row, paid_on, credit = dict(row), row.get("paid_on") or [], row.get("credit_cents") or 0
+    row.pop("paid_on", None), row.pop("credit_cents", None)
+    had, total, ref = sum(c for _i, c in got), row["amount_cents"], row["ref"]
+    if had >= total:
+        return [(row, had, True)]
+    mine: dict[str, int] = {}
+    for x in paid_on:
+        inv = apps.get(x["invoice_id"]) or apps.get(f"number {x['number']}")
+        if inv and x["cents"] > 0:
+            mine[inv["id"]] = mine.get(inv["id"], 0) + x["cents"]
+    called = {i["id"]: i["number"] for i in apps.values()}
+    if credit and len(paid_on) > 1 and mine:
+        on = " and ".join(f"{called[i]} ({domain.money(c)})" for i, c in mine.items())
+        row["leave"] = (f"QuickBooks has it on {on}{'' if len(mine) == len(paid_on) else ' and other invoices'}, and {domain.money(credit)} of that was a credit, not money in. "
+                        "Record what came in on each with Record a payment.")
+    elif credit:
+        row["note"] = f"{domain.money(credit)} more was a credit in QuickBooks, not money in, so it isn't counted."
+    if row.get("leave") or not mine or len(mine) == 1 and sum(mine.values()) >= total:
+        if len(mine) == 1 and not row.get("leave"):
+            row["part"] = next(iter(mine))
+        if got:
+            row.update(amount_cents=total - had, ref=(ref + " (rest)" * len(got))[:60])
+        return [(row, had, False)]
+    out, left = [], total - had
+    for i, cents in mine.items():
+        here = [c for on, c in got if on == i]
+        need = min(cents - sum(here), left)
+        left -= max(0, need)
+        end = f" {called[i]}{' (rest)' * len(here)}"   # named as the sync names it (qbo_sync.apply_payments)
+        out.append(({**row, "part": i, "amount_cents": need if need > 0 else cents, "ref": f"{ref[:60 - len(end)]}{end}", "memo": called[i]}, sum(here), need <= 0))
+    if left > 0 and total > sum(mine.values()):
+        out.append(({**row, "amount_cents": left, "ref": f"{ref[:53]} (rest)", "memo": "",
+                     "leave": "The rest of this payment is on no pay app in QuickBooks. Leave it unticked, or pick the pay app it is for."}, 0, False))
+    return out
 
 
 def propose(state: dict[str, Any], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The CSV matcher, plus the QuickBooks id check that makes reading again harmless. A payment
-    recorded in part (split over pay apps) comes back as its rest, with "(rest)" after the
-    reference as the split gave it."""
+    QuickBooks applied to several pay apps comes back as its parts, and one recorded in part (split
+    over pay apps here) as its rest, with "(rest)" after the reference as the split gave it."""
     parts = recorded_parts(state)
-    left = []   # (row as proposed, cents of it already recorded, whether that is all of it)
-    for row in rows:
-        got = parts.get(row.get("qbo_id") or "", [])
-        whole = bool(got) and sum(got) >= row["amount_cents"]
-        if got and not whole:
-            row = {**row, "amount_cents": row["amount_cents"] - sum(got), "ref": (row["ref"] + " (rest)" * len(got))[:60]}
-        left.append((row, sum(got), whole))
+    apps: dict[str, dict[str, Any]] = {}   # by QuickBooks invoice id, for those sent from here, and by number
+    for j in state.get("jobs", []):
+        for inv in j.get("invoices", []):
+            apps.setdefault(f"number {inv.get('number')}", inv)
+            if (inv.get("qbo") or {}).get("invoice_id"):
+                apps[str(inv["qbo"]["invoice_id"])] = inv
+    left = [x for row in rows for x in _by_pay_app(row, parts.get(row.get("qbo_id") or "", []), apps)]
     out = []
-    for (row, recorded, whole), result in zip(left, qbo_csv.propose(state, [r for r, _, _ in left])):
+    for (row, recorded, whole), result in zip(left, qbo_csv.propose(state, [r for r, _, _ in left], {n for n, (_r, _got, whole) in enumerate(left) if whole})):
         if whole:
             result.update(status="already recorded", reason="This QuickBooks payment is already in Duracash.",
                           job_id=None, invoice_id=None, number=None)

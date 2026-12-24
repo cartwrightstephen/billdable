@@ -61,7 +61,8 @@ def summary_text(state: dict[str, Any], job: dict[str, Any]) -> str:
     for inv in job.get("invoices", []):
         if inv.get("status") == "void" and not inv.get("sent_at"):
             continue
-        lines.append(f"  {inv['number']}  {money(inv['amount_cents'])}  {inv.get('status', '')}  sent {domain.sent_day(inv) or '-'}")
+        lines.append(f"  {inv['number']}  {money(inv['amount_cents'])}  {'submitted' if inv.get('submitted') and inv.get('status') == 'sent' else inv.get('status', '')}  "
+                     + (domain.submitted_text(inv) or f"sent {domain.sent_day(inv) or '-'}"))
     lines += ["", "Payments:"]
     # Received counts retainage recorded on its own too, so it is listed with the rest.
     paid = [(_day(p.get("matched_at")), p["amount_cents"], p.get("reference") or "") for p in job.get("payments", [])]

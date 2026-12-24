@@ -86,7 +86,7 @@ GA_DEADLINES: list[dict[str, Any]] = [
      "start": "done:lien_action", "days": 30,
      "help": "With the clerk of superior court within 30 days after starting the lawsuit."},
     {"key": "affidavit_nonpayment", "label": "Affidavit of nonpayment (waiver signed, not paid)", "cite": "O.C.G.A. § 44-14-366(g)",
-     "start": "waiver_signed_on", "days": 90, "needs": "waiver_signed_on", "needs_note": "Only for a waiver signed and not paid. Waivers Duracash sent are tracked on the Dashboard.",
+     "start": "waiver_signed_on", "days": 90, "needs": "waiver_signed_on", "needs_note": "Only for a waiver signed and not paid. Waivers that went with a pay app here are tracked on the Dashboard.",
      "help": "File before 90 days after the waiver was signed, or it takes effect as if paid. Sworn before a notary; copy to the owner within 7 days."},
 ]
 

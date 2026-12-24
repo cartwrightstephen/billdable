@@ -27,6 +27,8 @@ const ACTIONS = {
   // Only unsigned change orders hold it up (the row has a co_id): to the change order, as on the job page.
   blocked: (r) => r.co_id ? `data-action="open-co" data-job="${r.job_id}" data-co="${r.co_id}"` : `data-action="open-packet" data-job="${r.job_id}"${r.invoice_id ? ` data-inv="${r.invoice_id}"` : ""}${r.packet_item_id ? ` data-item="${r.packet_item_id}"` : ""}`,
   ready: (r) => `data-action="open-payapp" data-job="${r.job_id}" data-inv="${r.invoice_id}" data-focus=".send-check"`,
+  // To the signing form on Review & send; only the approver themselves has this row.
+  sign: (r) => `data-action="open-payapp" data-job="${r.job_id}" data-inv="${r.invoice_id}" data-focus=".payapp-approvals"`,
   waiver: (r) => `data-action="open-waiver" data-id="${r.job_id}"`,
   not_billed: (r) => `data-action="draft" data-id="${r.job_id}"`,
   due_soon: (r) => `data-action="open-job" data-id="${r.job_id}" data-focus=".task-card, .job-actions"`,
@@ -42,11 +44,12 @@ const ACTIONS = {
   co_info: (r) => `data-action="open-co" data-job="${r.job_id}" data-co="${r.co_id}"`,
   // What the job records should have (Nov 26): New job record on that job, with the change order's work open.
   no_record: (r) => `data-action="daily-for-job" data-id="${r.job_id}"`,
+  prompt_pay: (r) => `data-action="open-payapp" data-job="${r.job_id}" data-inv="${r.invoice_id}" data-focus="#prompt-pay-card"`,
   co_no_work: (r) => `data-action="daily-co-work" data-id="${r.job_id}" data-co="${r.co_id}"`,
 };
 // A reminder that can be put away for the day (domain.dismiss_row).
-const DISMISSABLE = ["no_record", "co_no_work"];
-const OPENS_JOB = ["ready", "waiver", "due_soon", "new_job", "closeout", "retainage", "finish", "finish_held", "retainage_wait"];
+const DISMISSABLE = ["no_record", "co_no_work", "prompt_pay"];
+const OPENS_JOB = ["ready", "sign", "waiver", "due_soon", "new_job", "closeout", "retainage", "finish", "finish_held", "retainage_wait"];
 
 // The server's rows (already HTML-escaped on arrival, like the rest of state), most urgent first.
 export function todayQueue(state) {
@@ -75,7 +78,9 @@ export function rowButtons(r, perms) {
   const dismiss = DISMISSABLE.includes(r.kind) ? `<button class="btn small secondary" data-action="dismiss-row" data-id="${r.job_id}" data-key="${r.key}">${r.kind === "no_record" ? "Dismiss for today" : "Dismiss"}</button>` : "";
   const talked = r.kind === "follow_up" ? `<button class="btn small secondary" data-action="daily-conversation" data-id="${r.job_id}">Note a conversation</button>` : "";
   const open = OPENS_JOB.includes(r.kind) ? "" : `<button class="btn small secondary" data-action="open-job" data-id="${r.job_id}">Open</button>`;
-  return main + talked + dismiss + open;
+  // The client wanted changes: said to be made, its approvers are asked to sign.
+  const fixed = r.fix ? `<button class="btn small secondary" data-action="pencil-fixed" data-id="${r.job_id}">Fixed, ask for signatures</button>` : "";
+  return main + fixed + talked + dismiss + open;
 }
 
 // One To Do row's buttons: a row the jobs make keeps its own (rowButtons); a task added by hand
@@ -91,6 +96,7 @@ export function itemButtons(i, perms) {
 
 // Who an item is assigned to: a select of the team, "Unassigned" first. Changing it saves.
 export function assignSelect(i, people) {
+  if (i.source === "row" && i.row.for_user) return `<span class="todo-signer">${i.assignee_name || "You"}</span>`;   // nobody else can sign it
   const label = `Assignee: ${i.source === "row" ? i.row.label : i.title}${i.job ? `, ${i.job}` : ""}`;
   return `<select class="todo-assign" data-todo-assign="${i.source}" data-key="${i.key}" aria-label="${label}">`
     + `<option value="">Unassigned</option>`

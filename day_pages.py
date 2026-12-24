@@ -22,7 +22,7 @@ import importer
 import ocr
 from domain import page_words
 
-HOLD_HOURS = 24      # as long as a file uploaded for a job record waits (domain.daily._HOLD_HOURS)
+HOLD_HOURS = 24      # not the 15 days a file uploaded for a job record waits (domain.daily): that one is on the job already
 MAX_WAITING = 10     # pages one person can have waiting; the oldest goes when another comes
 READS = {".jpg", ".jpeg", ".png", ".webp", ".pdf"}
 KINDS = {"diary": "Diary page", "delivery": "Delivery ticket"}

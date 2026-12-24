@@ -12,6 +12,7 @@ import { state, me, formOpen, onSessionEnd } from "../state.js";
 import { post, render, emptyState, can, nav, moreDetails, fileLink } from "../app-core.js";
 import { approverBoxes, approverIds, approverNames, ownersLine, forgetApprovers } from "../approvers.js";
 import { clientFormsHtml } from "./gcforms.js";
+import { takesFieldsHtml, takesText } from "./another-way.js";
 import { sameCustomerBox, showSameCustomer, hideSameCustomer, keptNames, deletePayerHtml, payerJobCount, contractImportHtml, contractMark, forgetClosedContract } from "./jobs.js";
 
 // Who approves this client's pay apps before they go (Stephen, 10 Nov, decision 8): the company's
@@ -64,6 +65,7 @@ function clientReadOnlyHtml(p, key, f) {
     ${row("Client type", missing.includes("client_type") ? "" : clientTypeLabel(p))}
     ${row("Who signs off on your bills", missing.includes("approver") ? "" : p.approver)}
     ${row("Email for pay apps", p.ap_email)}
+    ${row("How they take pay apps", takesText(p))}
     ${row("Phone", p.phone)}
     ${row("Days between follow-ups", p.follow_up_days)}
     ${row("Pay apps due by", p.payapp_due_day ? `day ${p.payapp_due_day} of the month` : "")}
@@ -276,6 +278,7 @@ export const views = {
               ${f({ name: "approver", label: "Who signs off on your bills", helpKey: "approver", placeholder: "Sam Jones", value: signerDefaulted(p) ? "" : unesc(clean(p.approver)) })}
               ${f({ name: "ap_email", label: "Email for pay apps", helpKey: "ap_email", type: "email", autocomplete: "off", rule: "email", value: unesc(clean(p.ap_email)) })}
               ${f({ name: "phone", label: "Phone", helpKey: "customer_phone", type: "tel", autocomplete: "off", rule: "phone", value: unesc(clean(p.phone)) })}
+              ${takesFieldsHtml(p, f)}
               ${f({ name: "payapp_due_day", label: "Pay apps due by (day of the month)", helpKey: "payapp_due_day", inputmode: "numeric", autocomplete: "off", value: String(p.payapp_due_day || "") })}
               ${f({ name: "payment_terms_days", label: "Payment terms, days", helpKey: "payment_terms_days", inputmode: "numeric", autocomplete: "off", value: String(p.payment_terms_days || "") })}
               ${/* Money stays in this open section (Round 1, items 1 and 18). Blank: the client type's. */ ""}
@@ -316,12 +319,11 @@ export const actions = {
   "client-approvers-save": async (el, id) => {
     const p = (state.payers || []).find(x => x.id === id) || {};
     const key = `clientappr-${id}`;
-    const r = await post(`/api/payers/${id}/approvers`, { user_ids: approverIds(`client-${id}`, Array.isArray(p.payapp_approvers) ? p.payapp_approvers : []) }, { formKey: key });
-    if (r && r.ok) { forgetApprovers(`client-${id}`); formOpen[key] = false; render(); }
+    await post(`/api/payers/${id}/approvers`, { user_ids: approverIds(`client-${id}`, Array.isArray(p.payapp_approvers) ? p.payapp_approvers : []) }, { formKey: key, close: key, then: () => forgetApprovers(`client-${id}`) });
   },
   "client-approvers-company": async (el, id) => {
-    const r = await post(`/api/payers/${id}/approvers`, { same_as_company: true }, { formKey: `clientappr-${id}` });
-    if (r && r.ok) { forgetApprovers(`client-${id}`); formOpen[`clientappr-${id}`] = false; render(); }
+    const key = `clientappr-${id}`;
+    await post(`/api/payers/${id}/approvers`, { same_as_company: true }, { formKey: key, close: key, then: () => forgetApprovers(`client-${id}`) });
   },
   "use-approval-days": async (el, id) => { await post(`/api/payers/${id}/update`, { usual_approval_days: Number(el.dataset.days) }); },
   "client-waiver-needed": async (el, id) => {
@@ -364,8 +366,7 @@ export const actions = {
     // Blank goes back to the client type's (domain.update_payer).
     if (updates.retainage_pct && !(/^\d+$/.test(updates.retainage_pct) && +updates.retainage_pct <= 20)) errors.retainage_pct = "Enter a retainage from 0 to 20 percent, or leave it blank.";
     if (refuseForm(key, errors)) return;
-    const r = await post(`/api/payers/${id}/update`, updates, { formKey: key });
-    if (r && r.ok) ticks.delete(key);
+    await post(`/api/payers/${id}/update`, updates, { formKey: key, then: () => ticks.delete(key) });
   },
   "save-client-missing": async (el, id) => {
     const key = `payer-${id}`, v = formValues(key), body = {};
@@ -393,9 +394,8 @@ export const actions = {
     if (paperwork && paperwork.none) body.no_paperwork = true;
     else if (paperwork && paperwork.text) body.packet = paperwork.text;
     for (const k of ["payapp_due_day", "payment_terms_days"]) if (!body[k]) delete body[k];
-    const r = await post("/api/payers", body, { formKey: "addpayer", close: "addpayer" });
-    if (r && !r.ok) showSameCustomer("addpayer", "ap", r.data);
-    if (r && r.ok) { delete keptNames.addpayer; ticks.delete("addpayer"); }
+    const r = await post("/api/payers", body, { formKey: "addpayer", close: "addpayer", then: () => { delete keptNames.addpayer; ticks.delete("addpayer"); } });
+    if (r && !r.ok && r.mine) showSameCustomer("addpayer", "ap", r.data);
   },
   // The job page's way to what its client is missing: that client's card, opened.
   "open-client-card": (el, id) => {

@@ -6,7 +6,7 @@ import { draftValue, clearForm, formDraft } from "../forms.js";
 import { askConfirm } from "../dom.js";
 import { termText } from "../terms.js";
 import { state, onSessionEnd } from "../state.js";
-import { post, toast, render, nav, fileLink, may, HIDDEN_TEXT_WORDS } from "../app-core.js";
+import { post, toast, render, fileLink, may, HIDDEN_TEXT_WORDS } from "../app-core.js";
 
 
 // A record on the job page, with Edit for its label, kind and what a conversation or note says
@@ -161,8 +161,7 @@ export const actions = {
     const said = diary ? `Delete the job record ${unesc(rec.label)}? Its diary entry, the quantities it added and the rows it made without a file go. Files stay on the job records.${bills ? ` The open draft ${unesc(bills)} bills this work and will be updated.` : ""}`
       : `Delete ${unesc(rec.label)} from the job records?`;
     if (!(await askConfirm(said, "Delete", true))) return;
-    const r = await post(`/api/jobs/${id}/record-delete/${rec.id}`, {}, { quiet: true });
-    if (r && r.ok) sayDraftChange(id, "Deleted.", r.data.draft_change || "");
+    await post(`/api/jobs/${id}/record-delete/${rec.id}`, {}, { quiet: true, then: (d) => sayDraftChange(id, "Deleted.", d.draft_change || "") });
   },
   "record-edit": (el) => {
     if (editingRecord) clearForm(`record-${editingRecord}`);   // Cancel, or another record's Edit, drops what was typed
@@ -176,7 +175,6 @@ export const actions = {
     const kind = document.getElementById(`rec-edit-kind-${rid}`)?.value || "";
     if (!label.trim()) { toast("Enter what this is."); document.getElementById(`rec-edit-label-${rid}`)?.focus(); return; }
     const note = document.getElementById(`rec-edit-note-${rid}`);
-    const r = await post(`/api/jobs/${id}/edit-record/${rid}`, { label, kind, ...(note ? { note: note.value } : {}) });
-    if (r && r.ok) { clearForm(`record-${rid}`); editingRecord = ""; render(); }
+    await post(`/api/jobs/${id}/edit-record/${rid}`, { label, kind, ...(note ? { note: note.value } : {}) }, { formKey: `record-${rid}`, then: () => { editingRecord = ""; } });
   },
 };
