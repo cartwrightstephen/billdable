@@ -414,7 +414,7 @@ class Dashboard(unittest.TestCase):
         job["invoices"].pop()
         domain.dismiss_row(state, "j1", "prompt_pay:j1:i1", "Pat")
         self.assertEqual(self.rows(state, "2026-05-01"), [])
-        self.assertIn("a pay app paid late", state["audit"][0]["detail"] if "detail" in state["audit"][0] else json.dumps(state["audit"]))
+        self.assertIn("a pay app past due", state["audit"][0]["detail"] if "detail" in state["audit"][0] else json.dumps(state["audit"]))
         job["invoices"].append({**inv, "id": "i2", "number": "PA-02", "prompt_pay": {"paid_on": "2026-04-02"}})
         self.assertEqual(len(self.rows(state, "2026-05-01")), 1, "a newer one says so again")
 

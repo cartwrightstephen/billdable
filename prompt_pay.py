@@ -432,7 +432,7 @@ def dashboard_rows(state: dict[str, Any], job: dict[str, Any], today: date) -> l
     from domain import _pay_app_list
     first = (liens._day(pic["due"]) + timedelta(days=1)).isoformat()
     names = _pay_app_list([i for i, _ in late])
-    return [{"rank": 3.5, "kind": KIND, "label": "Paid late", "tone": "amber",
+    return [{"rank": 3.5, "kind": KIND, "label": "Past due", "tone": "amber",
              "text": f"{names} {'is' if len(late) == 1 else 'are'} past due by the dates you entered, and not paid.",
              "note": "Estimated date, not legal advice", "due": "", "invoice_id": inv["id"],
              "digest_on": max(first, str((inv.get("prompt_pay") or {}).get("entered_on") or ""))}]

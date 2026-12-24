@@ -125,7 +125,7 @@ export function promptPayJobHtml(j) {
       ${field({ form: f, name: "contract_from", id: `${f}-from`, label: "Counted from", value: unesc(s.contract_from || "payapp"), options: w.contract_from || [] })}
       <div class="field span-2"><label class="terms-check">${tickBox({ form: f, name: "no_days", id: `${f}-nodays`, label: "It sets no payment days", checked: s.pay_terms === "none" })}</label></div>
       ${field({ form: f, name: "rate", id: `${f}-rate`, label: "Late interest it sets", suffix: "%", inputmode: "decimal", value: s.rate_bp != null ? String(s.rate_bp / 100) : "", help: "Blank uses the Act's 1% a month." })}
-      ${field({ form: f, name: "rate_per", id: `${f}-per`, label: "Interest is", value: unesc(s.rate_per || "month"), options: w.rate_per || [] })}
+      ${field({ form: f, name: "rate_per", id: `${f}-per`, label: "That rate is for", value: unesc(s.rate_per || "month"), options: w.rate_per || [] })}
       ${field({ form: f, name: "pay_clause", id: `${f}-clause`, label: "Pay when paid, or pay if paid", value: unesc(s.pay_clause || ""), options: [["", "Neither, or not sure"], ...(w.pay_clause || [])] })}
       <div class="field span-2"><label class="terms-check">${tickBox({ form: f, name: "replaces_act", id: `${f}-replaces`, label: "It says it replaces Georgia's Prompt Pay Act", checked: !!s.replaces_act })}</label></div>
       <div class="field span-2"><label class="terms-check">${tickBox({ form: f, name: "before_1995", id: `${f}-old`, label: "It was made before January 1, 1995", checked: !!s.before_1995 })}</label></div>

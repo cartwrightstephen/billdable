@@ -545,7 +545,7 @@ flowchart TD
     D2 --> E2["'When did (client) receive it?'; 'Save'"]
     E --> F["Payment due, Days late, Interest (an estimate, $0 without the notice), 'What this rests on', the not-legal-advice note"]
     E2 --> F
-    F -->|"Really late"| G["One Dashboard row for the job, 'Paid late': 'See the dates' or 'Dismiss'; in the daily email once"]
+    F -->|"Really late"| G["One Dashboard row for the job, 'Past due': 'See the dates' or 'Dismiss'; in the daily email once"]
     F --> H["'Copy a polite reminder': copied, never sent"]
     F -->|"A payment comes in"| I["Record a payment says 'Accepting a payment on PA-x may end your right to interest on it.' and never stops it"]
 ```
@@ -743,6 +743,7 @@ flowchart TD
     D -->|"'Not billed' or 'Not billed yet'"| K["Tap 'Draft pay app' or 'Progress pay app'"]
     D -->|"'Closeout', 'Retainage', 'Before you finish' or 'Ready to finish'"| RF["Tap 'Open closeout documents', 'Ask for retainage', 'Record retainage paid', 'Open job' or 'Finish job': the job's Next step"]
     D -->|"'Follow up'"| J["Tap 'Send follow-up', or 'Note a conversation' (New job record)"]
+    D -->|"'Past due' (Georgia prompt pay, by the dates entered)"| PP["Tap 'See the dates' (section 9a), or 'Dismiss'"]
     D -->|"'No job record' (none yesterday on a job being worked)"| NR["Tap 'New job record', or 'Dismiss for today'"]
     D -->|"'Change order' (signed, no work recorded)"| CW["Tap 'New job record': its change order work open; red when the pay app is due within 3 days. Or 'Dismiss'"]
     D -->|"'Approved'"| J2["No button: waiting for the date the client gave"]
@@ -759,6 +760,7 @@ flowchart TD
     L --> M
     RF --> M
     RM --> M
+    PP --> M
     M -->|"Yes"| C
     M -->|"No"| N["'Nothing is waiting on you.'"]
 ```

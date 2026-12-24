@@ -3684,7 +3684,7 @@ def dismiss_row(state: dict[str, Any], job_id: str, key: str, actor: str = "owne
     for k in [k for k, v in kept.items() if str((v or {}).get("at") or "") < cutoff]:
         kept.pop(k, None)
     kept[str(key)[:120]] = {"by": actor, "at": utcnow()}
-    audit(state, job_id, "row_dismissed", f"{actor} dismissed the reminder on {job['name']}: " + ("no job record that day." if kind == "no_record" else "a pay app paid late." if kind == prompt_pay.KIND else "change order with no work recorded."), actor)
+    audit(state, job_id, "row_dismissed", f"{actor} dismissed the reminder on {job['name']}: " + ("no job record that day." if kind == "no_record" else "a pay app past due." if kind == prompt_pay.KIND else "change order with no work recorded."), actor)
     return job
 
 
@@ -3697,7 +3697,7 @@ DIGEST_NOUNS = {
     "finish": ("job ready to finish", "jobs ready to finish"), "finish_held": ("job held up before finishing", "jobs held up before finishing"),
     "co_info": ("change order to price", "change orders to price"),
     "affidavit": ("lien waiver near its 90 days, unpaid", "lien waivers near their 90 days, unpaid"),
-    "prompt_pay": ("job with a pay app paid late", "jobs with a pay app paid late"),
+    "prompt_pay": ("job with a pay app past due", "jobs with a pay app past due"),
     "waiver_in_effect": ("lien waiver now in effect, unpaid", "lien waivers now in effect, unpaid"),
 }
 # Finishing is never urgent: these rows stay on the Dashboard, and the email names them once a week.

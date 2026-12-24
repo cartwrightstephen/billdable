@@ -1052,6 +1052,8 @@ fieldset.co-items legend, fieldset.co-backup legend { color: var(--muted); font-
 .prompt-pay-job > summary h2 { display: inline; margin: 0 8px 0 0; }
 .prompt-pay details > summary { cursor: pointer; }
 .prompt-pay .btn { margin: 8px 0; }
+.prompt-pay .terms-check, .prompt-pay-job .terms-check, .prompt-pay .linkish.tall { min-height: 44px; align-items: center; }
+.prompt-pay-job .list-item > a { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
 .prompt-pay-job h3 { margin: 8px 0 0; }
 .notice.prompt-pay-legal { margin: 12px 0; }
 .prompt-pay-accept:empty { display: none; }
