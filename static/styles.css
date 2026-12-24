@@ -342,7 +342,7 @@ details.card > summary { cursor: pointer; }
 .sov-read h3 { margin: 0 0 6px; }
 .sov-read .filter-bar { margin: 0 0 8px; }
 .sov-columns td, .sov-columns th { padding: 6px 8px; text-align: left; vertical-align: top; }
-.sov-columns select { min-height: 44px; max-width: 100%; }
+.sov-columns select { min-height: 44px; max-width: 100%; padding: 6px 8px; border: 1px solid var(--field); border-radius: 6px; font: inherit; color: var(--ink); background: var(--field-bg); }
 .sov-sums { max-width: 520px; margin: 8px 0; }
 #sov-sum-diff.ok { color: var(--green); }
 .email-body { white-space: pre-wrap; max-height: 9em; overflow: auto; }
@@ -493,6 +493,7 @@ textarea { font: inherit; }
   .toast { bottom: calc(16px + env(safe-area-inset-bottom)); }
   .form-inline > input, .form-inline > select { flex: 1 1 100%; }
   .sov-paste { flex-direction: column; }
+  .sov-paste textarea { width: 100%; }
 }
 /* A schedule of values below 600 px: one card per line, each box with its own label. */
 @media (max-width: 600px) {

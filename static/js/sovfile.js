@@ -56,7 +56,7 @@ function columnsHtml(s) {
     const now = s.choice && c.n in s.choice ? s.choice[c.n] : c.field || "";
     return `<select id="sov-col-${c.n}" data-sov-col="${c.n}" aria-label="Column ${c.letter}">${COLUMN_FIELDS.map(([v, words]) => `<option value="${v}"${v === now ? " selected" : ""}>${words}</option>`).join("")}</select>`;
   };
-  return `<div class="table-wrap sov-wrap"><table class="sov-columns"><tr><th>Column</th><th>Its heading</th><th>First figures</th><th>What it is</th></tr>
+  return `<div class="table-wrap sov-wrap"><table class="sov-table sov-columns"><tr><th>Column</th><th>Its heading</th><th>First figures</th><th>What it is</th></tr>
       ${(d.columns || []).map(c => `<tr><td>${c.letter}</td><td>${esc(c.heading) || `<span class="sub">None</span>`}</td><td class="sub">${c.samples.map(esc).join("<br>")}</td><td>${pick(c)}</td></tr>`).join("")}</table></div>
     <div class="form-inline"><button class="btn small" data-action="sov-columns-read">Read with these columns</button>${d.ask ? "" : `<button class="btn small secondary" data-action="sov-columns">Cancel</button>`}</div>`;
 }

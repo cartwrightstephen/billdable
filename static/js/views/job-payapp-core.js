@@ -97,7 +97,7 @@ function earlierFormHtml(j) {
     <div class="form-grid">
       ${field({ form, name: "number_1", id: "ep-number", label: summary ? "Last pay app number" : "Pay app number", inputmode: "numeric", value: next, required: true })}
       ${field({ form, name: "period_to_1", id: "ep-period", label: "Period to", type: "date", required: true, attrs: `max="${todayIso()}"` })}
-      ${moneyField({ form, name: "retainage_1", id: "ep-ret", label: summary ? "Retainage held to date ($)" : "Retainage held on it ($)", help: "Blank: the job's and lines' percents." })}
+      ${moneyField({ form, name: "retainage_1", id: "ep-ret", label: summary ? "Retainage held to date ($)" : "Retainage held on it ($)", help: carriedOn(j.id) ? "" : "Blank: the job's and lines' percents." })}
       ${moneyField({ form, name: "paid_1", id: "ep-paid", label: summary ? "Total paid ($)" : "Amount paid ($)" })}
       ${field({ form, name: "paid_on_1", id: "ep-paid-on", label: "Date paid", type: "date", attrs: `max="${todayIso()}"` })}
     </div>
