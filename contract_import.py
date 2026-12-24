@@ -574,8 +574,8 @@ def suggest(text: str, company_name: str = "") -> dict[str, Any]:
     if m and 1 <= int(m.group(1)) <= 31:
         fields["payapp_due_day"] = int(m.group(1))
 
-    terms, after_paid = _payment_days(flat)
-    if terms:
+    terms, after_paid, unclear = _payment_days(flat)
+    if terms and not unclear:
         fields["payment_terms_days"] = terms
 
     m = _first(r"(?:invoices?|pay(?:ment)?\s+app(?:lication)?s?|billing|accounts\s+payable|a/?p)[^@\n]{0,80}?(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})", flat)
@@ -592,6 +592,9 @@ def suggest(text: str, company_name: str = "") -> dict[str, Any]:
     if after_paid:
         notes.append(f"The contract says you are paid within {after_paid} day{'s' if after_paid != 1 else ''} after your client is paid. "
                      "Payment terms count from the day you send a pay app, so they weren't filled from that.")
+    if unclear:
+        notes.append(f"The contract counts {unclear} day{'s' if unclear != 1 else ''} from something about your client's money, in words Duracash can't read for sure. "
+                     "Payment terms were left blank: read that part, and fill them in if the days count from your pay app.")
     if schedule:
         n = len(schedule["lines"])
         notes.append(f"A schedule of values with {n} line{'s' if n != 1 else ''}, {_dollars(schedule['total_cents'])} in all.")
@@ -607,14 +610,27 @@ def suggest(text: str, company_name: str = "") -> dict[str, Any]:
 _PAID = (r"(?:receipt\s+(?:by\s+(?:the\s+)?\w+\s+)?of\s+(?:such\s+|the\s+|each\s+|progress\s+|corresponding\s+)*payments?(?!\s+(?:app|req))"
          r"|receiv(?:es?|ed|ing)\s+(?:such\s+|the\s+|each\s+|progress\s+|corresponding\s+)*payments?(?!\s+(?:app|req))"
          r"|(?:is|are|was|being|been|gets?)\s+paid(?:\s+by)?|payment\s+(?:to\s+(?:the\s+)?contractor\s+)?(?:by|from)\s+(?:the\s+)?(?:owner|client|customer))")
-_PAID_BEFORE = re.compile(r"\b(?:upon|after|following|on|once|when)\b[^.;\n]{0,40}?" + _PAID.replace(r"(?:is|are", r"(?<!sub)(?<!sub-)contractor\s+(?:is|are"), re.I)
-_PAID_AFTER = re.compile(r"\s*(?:after|of|from|following)\b[^.;\n]{0,60}?" + _PAID, re.I)
+_CLIENT = r"(?:owner|client|customer)"
+# The client named as the one paying: "after Owner pays Contractor", "receipt of the Owner's payment", "payment has
+# been received", "receipt of funds from the Owner", "receipt from Owner of payment".
+_CLIENT_PAYS = (rf"(?:{_CLIENT}(?:\s+has|\s+have)?\s+(?:pays?|paid|makes?\s+(?:such\s+|the\s+|each\s+)?payments?|made\s+(?:such\s+|the\s+)?payments?)\b|{_CLIENT}['\u2019]?s?['\u2019]?\s+payments?\b(?!\s+(?:app|req))"
+                r"|payments?\s+(?:is|are|was|were|has\s+been|have\s+been)\s+(?:actually\s+)?received"
+                rf"|receipt\s+of\s+(?:such\s+|the\s+|any\s+)*(?:funds|sums|mon(?:ey|ies))\s+from\s+(?:the\s+)?{_CLIENT}|receipt\s+from\s+(?:the\s+)?{_CLIENT}\s+of\s+(?:such\s+|the\s+)?payments?\b(?!\s+(?:app|req)))")
+_PAID_BEFORE = re.compile(r"\b(?:upon|after|following|on|once|when)\b[^.;\n]{0,40}?" + _PAID.replace(r"(?:is|are", r"(?<!sub)(?<!sub-)contractor\s+(?:is|are")
+                          + rf"|\b(?:after|once|when)\s+(?:the\s+)?{_CLIENT}\s+(?:has\s+)?(?:pays|paid)\b", re.I)
+_PAID_AFTER = re.compile(rf"\s*(?:after|of|from|following)\b[^.;\n]{{0,60}}?(?:{_PAID}|{_CLIENT_PAYS})", re.I)
+# Words about the client and money in what the days are counted from, once the papers a bill is made on are
+# set aside: not a wording known above, so the days are left for the person to read, never guessed.
+_COUNTED_FROM = re.compile(r"\s*(?:after|of|from|following|upon|once|when)\b[^.;\n]{0,160}", re.I)
+_BILL_PAPERS = re.compile(r"\b(?:applications?|requests?|requisitions?|invoices?|certificates?)\s+for\s+(?:progress\s+|final\s+)*payments?|\b(?:pay|payment)s?\s+(?:app\w*|req\w*|certificates?)", re.I)
+_CLIENT_WORD, _MONEY_WORD = re.compile(rf"\b{_CLIENT}\b", re.I), re.compile(r"\b(?:pays?|paid|paying|payments?|funds?|funding|money|monies|sums?|remit\w*|wires?|checks?|draws?|disburs\w*)\b", re.I)
 _DAYS = re.compile(r"\bnet\s*(?P<net>\d{1,3})\b(?:\s+(?:calendar\s+)?days)?|(?:pa(?:y|id)|payment|due)[^.\n]{0,80}?within\s+(?:[a-z-]+\s*\()?(?P<n>\d{1,3})\)?\s+(?:calendar\s+)?days", re.I)
 
 
-def _payment_days(flat: str) -> tuple[int, int]:
-    """(days to pay from the bill, days to pay from when the client is paid), 0 for one not said."""
-    terms = after = 0
+def _payment_days(flat: str) -> tuple[int, int, int]:
+    """(days to pay from the bill, days to pay from when the client is paid, days that count from
+    something about the client's money we can't read), 0 for one not said."""
+    terms = after = unclear = 0
     for m in _DAYS.finditer(flat):
         n = int(m.group("net") or m.group("n"))
         if not 1 <= n <= 365:
@@ -622,9 +638,14 @@ def _payment_days(flat: str) -> tuple[int, int]:
         sentence = flat[max(flat.rfind(".", 0, m.start()), flat.rfind("\n", 0, m.start())) + 1:m.end()]
         if _PAID_AFTER.match(flat, m.end()) or _PAID_BEFORE.search(sentence):
             after = after or n
+            continue
+        since = _COUNTED_FROM.match(flat, m.end())
+        since_words = _BILL_PAPERS.sub(" ", since.group(0)) if since else ""
+        if _CLIENT_WORD.search(since_words) and _MONEY_WORD.search(since_words):
+            unclear = unclear or n
         else:
             terms = terms or n
-    return terms, after
+    return terms, after, unclear
 
 
 def _words_date(iso: str) -> str:
