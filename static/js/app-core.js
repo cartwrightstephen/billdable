@@ -358,7 +358,7 @@ const failedListsAgain = () => Object.values(listPages).forEach(p => { p.failed 
 // A refusal (409) changes nothing, so the page is not redrawn: its reasons show in a card under the button that was tapped
 // (opts.anchor, else the one being handled), not in a toast. opts.ownRefusal: the caller tells it, where the answer's mine is true.
 // check_only: only asks. When they have gone on it answers not ok, so what was to be asked isn't; opts.looks: nothing is said of that.
-// opts.quiet: no "Saved". opts.mark, opts.mine, opts.ended: a save that saving.js holds already (job record, new job, schedule).
+// opts.gone(data): what is said when they have gone on, where only the answer tells. opts.quiet: no "Saved". opts.mark, opts.mine, opts.ended: a save that saving.js holds already (job record, new job, schedule).
 // Each save goes with a one-time id (sends.js), the same one until it is known to have saved: when no
 // answer comes the page says so, and saving again doesn't record it twice.
 export async function post(path, body = {}, opts = {}) {
@@ -438,7 +438,7 @@ async function postOne(path, body, opts, anchor, words) {
   } else {
     send.saved();
     if (data.repeated) toast(mine ? ALREADY : about(what, ALREADY));
-    else if (!mine) { if (!opts.what) toast(named.done); else if (!opts.quiet) toast(`Saved: ${what}.`); }
+    else if (!mine) { if (opts.gone || !opts.what) toast(opts.gone ? opts.gone(data) : named.done); else if (!opts.quiet) toast(`Saved: ${what}.`); }
     else if (opts.said) toast(typeof opts.said === "function" ? opts.said(data) : opts.said);
     else if (!opts.quiet) toast("Saved");
     if (key && mine) clearForm(key);

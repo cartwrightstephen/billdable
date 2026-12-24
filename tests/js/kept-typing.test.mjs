@@ -99,13 +99,13 @@ test("only what is on the list is kept: no notes with a gate code, no payroll, n
   daily.files.other_0 = [{ name: "payroll-week-9.pdf", size: 9 }];
   type("daily", { notes: "Framed", other_kind_0: "payroll", other_label_0: "Week 9", other_note_0: "Ben 480.00", other_label_1: "Site plan" });
   const kept = JSON.stringify(all());
-  assert.doesNotMatch(kept, /Week 9|480|payroll/);
+  assert.doesNotMatch(kept, /Week 9|Ben|480\.00|payroll/);
   assert.match(kept, /Site plan/);
   signIn();
   assert.match(draw(), /isn't kept on this device\. Type it again\./);
   signIn(); page.formOpen.newjob = true; draw("jobs");
   type("newjob", { name: "Elm", note: "Gate 4411" });
-  assert.doesNotMatch(JSON.stringify(all()), /4411/);
+  assert.doesNotMatch(JSON.stringify(all()), /Gate|"[^"]*\b4411\b/);
   signIn();
   assert.match(draw("jobs"), /Notes aren't kept on this device, since they can hold a gate code/);
 });

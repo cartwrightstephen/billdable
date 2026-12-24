@@ -208,3 +208,39 @@ test("an answer about the retainage's waiver has its job in its form's name", as
   assert.match(card("j1"), /data-form="waiver-said-retainage-j1-new"/);
   assert.match(card("j2"), /data-form="waiver-said-retainage-j2-new"/);
 });
+
+// The last check of Dec 25: an id kept after a lost answer is only for the same thing added again, while it is still there.
+const lose = async (path, body, opts = {}) => { const go = hold(), done = core.post(path, body, opts); go("lost"); await done; leave(); };
+const save = async (path, body, opts = {}) => { const go = hold(), done = core.post(path, body, opts); go(); await done; leave(); };
+const ids = (path) => sent.filter(s => s.path === path).map(s => s.id);
+
+test("no answer, a setting changed, and changed back: each is its own save", async () => {
+  for (const [path, a, b] of [["/api/company", { license: "A1" }, { license: "B2" }], ["/api/compliance/settings", { remind_days: "40" }, { remind_days: "45" }],
+    ["/api/tasks/assign", { id: "t", to: "bo" }, { id: "t", to: "maria" }], ["/api/jobs/j1/revise/i1", { reason: "Wrong" }, { reason: "Other" }]]) {
+    await lose(path, a, { formKey: "x" }); await save(path, b, { formKey: "x" }); await save(path, a, { formKey: "x" });
+    assert.equal(new Set(ids(path)).size, 3, path);
+  }
+});
+
+test("no answer, another payment, and the first again: still the first one", async () => {
+  const path = "/api/jobs/j1/match-payment";
+  await lose(path, { amount_cents: 25000 }, { formKey: "match" }); await save(path, { amount_cents: 10000 }, { formKey: "match" });
+  await save("/api/jobs/j2/payment-take-off", { payment_id: "p9" });   // another job's
+  await save("/api/jobs/j1/revise/i1", { reason: "x" });   // of the same job, and nothing to do with it
+  await save(path, { amount_cents: 25000 }, { formKey: "match" });
+  const [a, b, c] = ids(path);
+  assert.equal(c, a); assert.notEqual(b, a);
+});
+
+test("no answer, taken back, and added again: a new one, the form left or not", async () => {
+  for (const [path, body, back] of [["/api/jobs/j1/match-payment", { amount_cents: 25000 }, "/api/jobs/j1/payment-take-off"], ["/api/jobs/j1/add-co", { title: "Extra" }, "/api/jobs/j1/withdraw-co/c1"],
+    ["/api/tasks", { title: "Call" }, "/api/tasks/t1/delete"], ["/api/compliance/docs", { number: "1" }, "/api/compliance/docs/d1/delete"], ["/api/team/invite", { email: "a@b.example" }, "/api/team/invites/i1/revoke"]]) {
+    await lose(path, body, { formKey: "x" }); await save(back, {}); await save(path, body, { formKey: "x" });
+    assert.equal(new Set(ids(path)).size, 2, path);
+  }
+  sent = [];
+  let go = hold(), done = pay(); go("lost"); await done;
+  go = hold(); done = core.post("/api/jobs/j1/payment-take-off", { payment_id: "p1" }); go(); await done;
+  go = hold(); done = pay(); go(); await done;
+  assert.equal(new Set(ids("/api/jobs/j1/match-payment")).size, 2);
+});
