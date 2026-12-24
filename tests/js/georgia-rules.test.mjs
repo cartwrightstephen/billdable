@@ -91,3 +91,24 @@ test("a DBE certification nobody has confirmed says Needs checking, there and un
   assert.match(done, /Confirmed with the certifier Dec 20, 2026, Pat/);
   assert.doesNotMatch(done, /Still certified/);
 });
+
+const S = await import("../../static/js/submitted.js");
+const { sheetHtml } = await import("../../static/js/views/another-way.js");
+const line = (over = {}) => ({ item: "1", description: "Duct", scheduled: 1000000, previous: 0, this_period: 0, stored: 0, to_date: 0, pct: 0, balance: 0, retainage: 0, stored_change: 0, stored_received: 0, stored_installed: 0, ...over });
+const sums = { original: 1, net_co: 0, unsigned_co: 0, contract_to_date: 1, completed: 1, retainage: 0, stored: 30000, earned: 1, previous: 0, due: 1, balance: 1 };
+
+test("Figures to copy says stored materials is a balance, with what came in and went out where known", () => {
+  const known = line({ stored: 50000, stored_change: 50000, stored_received: 50000 });
+  const html = sheetHtml({ rows: [known, line()], totals: known, summary: sums }, "i1");
+  assert.match(html, /Copy Stored materials, balance now: \$500\.00/);
+  assert.match(html, /Copy Stored materials received this period: \$500\.00/);
+  assert.match(html, /Stored materials is a balance/);
+  assert.doesNotMatch(html, /from your own records/);
+  const mixed = line({ stored: 30000, stored_change: -20000, stored_received: null, stored_installed: null });
+  const half = sheetHtml({ rows: [mixed], totals: mixed, summary: sums }, "i1");
+  assert.match(half, /Copy Stored materials, change this period: -?\$?-?200\.00/);
+  assert.doesNotMatch(half, /Copy Stored materials received/);
+  assert.match(half, /from your own records/);
+  assert.match(S.sheetTsv({ rows: [mixed], totals: mixed }).split("\n")[0], /Stored materials, balance now\t.*Stored materials, change this period\tStored materials received this period\tStored materials installed this period$/);
+  assert.doesNotMatch(sheetHtml({ rows: [line()], totals: line(), summary: { ...sums, stored: 0 } }, "i1"), /Stored materials is a balance/);
+});

@@ -12,7 +12,7 @@ import { localDay } from "../tasks.js";
 import { unconditionalAttached } from "./paperwork.js";
 import { waiverSaidFields, waiverSaidBody, lastSaid } from "./waiversigned.js";
 import { sendRefused } from "./payapps.js";
-import { HOWS, SHEET_COLUMNS, clientTakes, plainFigure, portalLinkHtml, proofsOf, sheetTsv, submittedText } from "../submitted.js";
+import { HOWS, SHEET_COLUMNS, STORED_COLUMNS, hasStored, clientTakes, plainFigure, portalLinkHtml, proofsOf, sheetTsv, submittedText } from "../submitted.js";
 
 const DRAFT = ["draft", "awaiting_approval"];
 const PROOF_TYPES = ".pdf,.png,.jpg,.jpeg,.heic,.eml,.doc,.docx";
@@ -169,7 +169,9 @@ function tile(label, shown, copy) {
   return `<button type="button" class="copy-tile" data-action="copy-figure" data-copy="${esc(copy)}" aria-label="${esc(`Copy ${label}: ${shown}`)}">
     <span class="sub">${esc(label)}</span><strong>${esc(shown)}</strong><span class="copy-word" aria-hidden="true">Copy</span></button>`;
 }
-const figureTiles = (r) => SHEET_COLUMNS.map(([k, label]) => tile(label, r[k] == null ? "" : k === "pct" ? `${r[k]}%` : money(r[k]), plainFigure(k, r[k]))).join("");
+const figureTiles = (r) => [...SHEET_COLUMNS, ...(r.stored || r.stored_change ? STORED_COLUMNS : [])]
+  .map(([k, label]) => tile(label, r[k] == null ? "" : k === "pct" ? `${r[k]}%` : money(r[k]), plainFigure(k, r[k]))).join("");
+const STORED_NOTE = "Stored materials is a balance: everything stored and not yet installed as of this pay app. If the portal's box asks for materials stored this period, or for what was received and what was installed, don't put the balance there.";
 
 export function sheetHtml(sheet, invId) {
   const s = sheet.summary, priced = sheet.rows.every(r => r.scheduled != null);
@@ -178,9 +180,10 @@ export function sheetHtml(sheet, invId) {
       <span class="sub">Every line and the totals, for a spreadsheet.</span></div>
     <div class="figure-line"><h3>${termText("The whole pay app")}</h3><div class="copy-tiles">
       ${sum("Contract sum", s.original)}${sum("Change orders", s.net_co + (s.unsigned_co || 0))}${sum("Contract sum to date", s.contract_to_date)}
-      ${sum("Completed and stored to date", s.completed)}${s.stored ? sum("Stored materials", s.stored) : ""}${sum("Retainage held", s.retainage)}
+      ${sum("Completed and stored to date", s.completed)}${s.stored ? sum("Stored materials, balance now", s.stored) : ""}${sum("Retainage held", s.retainage)}
       ${sum("Earned less retainage", s.earned)}${sum(termText("Less previous pay apps"), s.previous)}${sum("Current amount due", s.due)}${sum("Balance to finish, including retainage", s.balance)}
     </div></div>
+    ${hasStored(sheet) ? `<p class="notice stored-note" role="note">${STORED_NOTE}${sheet.rows.some(r => r.stored_change != null && r.stored_received == null) ? " Where a line had materials stored before and still does, Duracash knows only the change, so enter received and installed from your own records." : ""}</p>` : ""}
     ${sheet.rows.map((r, n) => `<div class="figure-line"><h3>${esc([r.item, r.description].filter(Boolean).join(" · ") || `Line ${n + 1}`)}</h3><div class="copy-tiles">
       ${tile("Item", r.item, r.item)}${tile("Description", r.description, r.description)}
       ${priced ? figureTiles(r) : tile("Amount", money(r.this_period), plainFigure("this_period", r.this_period))}</div></div>`).join("")}

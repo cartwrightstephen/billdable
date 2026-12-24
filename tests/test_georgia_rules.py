@@ -493,5 +493,36 @@ class DbeRecheck(unittest.TestCase):
         self.assertEqual(self.status(state)[0], "needs_check", "another certificate is checked again")
 
 
+class StoredMaterialsToCopy(unittest.TestCase):
+    """Item 10: stored materials on a pay app is a balance; what came in and what was installed this
+    period are other figures, shown only where they are known."""
+
+    def sheet(self, *lines):
+        """One line each: (stored on the pay app before, stored on this one, work this period)."""
+        line = lambda n, stored, prev, this: {"line_id": f"l{n}", "item": str(n), "description": f"Line {n}", "scheduled_cents": 1_000_000, "prev_work_cents": prev,
+                                              "work_this_cents": this, "amount_cents": this, "stored_cents": stored, "to_date_cents": prev + this + stored}
+        job = {"id": "j1", "name": "Oak", "retainage_pct": 0, "contract_cents": 5_000_000, "change_orders": [], "payments": [], "invoices": [
+            {"id": "i1", "number": "PA-1", "status": "sent", "amount_cents": 1, "lines": [], "sov_sheet": [line(n, b, 0, 0) for n, (b, _, _) in enumerate(lines)]},
+            {"id": "i2", "number": "PA-2", "status": "draft", "amount_cents": 1, "lines": [], "sov_sheet": [line(n, s, 0, w) for n, (_, s, w) in enumerate(lines)]}]}
+        return domain.payapp_sheet(job, job["invoices"][1])
+
+    def stored(self, row):
+        return tuple(row[k] for k in ("stored", "stored_change", "stored_received", "stored_installed"))
+
+    def test_by_line(self):
+        rows = self.sheet((0, 50_000, 0), (50_000, 0, 60_000), (50_000, 30_000, 0), (50_000, 50_000, 0), (50_000, 0, 10_000), (0, 0, 5_000))["rows"]
+        self.assertEqual([self.stored(r) for r in rows], [
+            (50_000, 50_000, 50_000, 0),      # nothing was stored before: all of it came in
+            (0, -50_000, 0, 50_000),          # all of it used, and the work billed covers it
+            (30_000, -20_000, None, None),    # some in and some out can't be told apart
+            (50_000, 0, None, None),
+            (0, -50_000, None, None),         # gone, but the work billed is less than it: not known to be installed
+            (0, 0, 0, 0)])
+
+    def test_the_totals(self):
+        self.assertEqual(self.stored(self.sheet((0, 50_000, 0), (40_000, 0, 40_000))["totals"]), (50_000, 10_000, 50_000, 40_000))
+        self.assertEqual(self.stored(self.sheet((0, 50_000, 0), (40_000, 10_000, 0))["totals"]), (60_000, 20_000, None, None))
+
+
 if __name__ == "__main__":
     unittest.main()
