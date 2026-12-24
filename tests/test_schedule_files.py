@@ -663,7 +663,7 @@ class OrdinarySheetsTests(unittest.TestCase):
             out = sov_sheet.read_file("sov.csv", (f"#,Budget Code,{first},Scheduled Value\n1,03-300.S,Concrete.Subcontract,Curb and gutter,\"$39,000.00\"\n"
                                                   "2,03-300.S,Concrete.Subcontract,Sidewalk 4 in.,\"$28,050.00\"\n3,01-500.O,General.Other,Mobilization,\"$7,500.00\"\n,,,Total,\"$74,550.00\"\n").encode())
             self.assertEqual([(l["description"], l["rate"]) for l in out["lines"]], [("Curb and gutter", "39000.00"), ("Sidewalk 4 in.", "28050.00"), ("Mobilization", "7500.00")])
-            self.assertIn(f"Not read: {first.split(',')[0]}, column C.", out["used"])
+            self.assertIn(f"Not read: Budget Code, column B; {first.split(',')[0]}, column C.", out["used"])
             self.assertEqual(out["check"]["status"], "match")
 
     def test_a_buildertrend_style_export(self):
@@ -820,6 +820,70 @@ class SecondReviewDec24Tests(unittest.TestCase):
             self.assertTrue(out["columns"], "with the way to change it")
 
 
+def nothing_unsaid(test, grid, out, where):
+    """What has to hold for any sheet that loads, worked out here from the sheet itself: "agrees" is arithmetic
+    on what was loaded, and every column and every row with a figure is a line, read, or named."""
+    billed = out.get("billed") or {}
+    said = [*out["warnings"], *out["notes"], out["check"]["message"], out["used"], billed.get("problem", ""), billed.get("previous_problem", ""), billed.get("retainage_note", "")]
+    whole = " ".join(said)
+    dollars = lambda x: round(float(x.replace("$", "").replace(",", "")) * 100)
+    cents = sum(sov.extend(sov.to_milli(l["quantity"]), sov.to_cents(l["rate"])) for l in out["lines"] if l["rate"])
+    cents += sov.markup(cents, sov.to_bp(out["op_pct"])) if out["op_pct"] else 0
+    test.assertEqual(out["total_cents"], cents, where)
+    if out["check"]["status"] == "match" and "sheet's total" in out["check"]["message"]:
+        left = sum(dollars(x) for x in re.findall(r"(?:change orders|other rows) of (-?\$[\d,.]+\d)", out["check"]["message"]))
+        test.assertEqual(cents + left, out["check"]["sheet_cents"], where)
+    figure = lambda x: bool(re.fullmatch(r"[-($\s]*[\d,.]*[1-9][\d,.]*[)%\s-]*", str(x)))
+    start = next((k for k, r in enumerate(grid) if sum(figure(x) for x in r) > 1 and any(re.search(r"[A-Za-z]{3}", str(x)) for x in r) and not any("PAGE" in str(x) or "APPLICATION" in str(x) for x in r)), len(grid))
+    start = max([start, *(int(n) for n in re.findall(r"Row (\d+) \([^)]*\) skipped: text above|headings read are on row (\d+)", whole) for n in n if n)])
+    end = next((int(m[1]) - 1 for m in [re.search(r"Row (\d+) starts a second table", whole)] if m), len(grid))
+    letters = set(re.findall(r"column ([A-Z]{1,2})\b", whole)) | set(re.findall(r"\b([A-Z]{1,2}) \(“", whole))
+    fields = {c["n"]: c["field"] for c in out["columns"]}
+    for c in range(max(map(len, grid))):
+        field = fields.get(c, "")
+        beside = next((k for k in range(c - 1, -1, -1) if any(c["n"] == k and c["heading"] for c in out["columns"])), None)
+        if fields.get(beside) and not any(x["n"] == c and x["heading"] for x in out["columns"]) and not any(c < len(r) and figure(r[c]) and r[beside] for r in grid[start:end]):
+            continue           # a merged heading, over a figure that stands beside it
+        if (not field or field in ("previous", "this", "stored", "to_date") and not billed) and any(c < len(r) and figure(r[c]) for r in grid[start:end]):
+            test.assertIn(sov_sheet.column_letter(c), letters, (where, "a column with figures that nothing speaks of"))
+    rows = set()
+    for m in re.finditer(r"\bRows? (\d+(?:(?:, | and | to )\d+)*)(?! more)", whole):
+        for a, b in re.findall(r"(\d+)(?: to (\d+))?", m[1]):
+            rows |= set(range(int(a), int(b or a) + 1))
+    lines = [l["description"] for l in out["lines"]]
+    items = [c for c, f in fields.items() if f == "item"]
+    for k in range(start, end):
+        words = [" ".join(str(x).split()) for x in grid[k] if re.search(r"[A-Za-z]{2}", str(x)) and not re.fullmatch(r"#\S+", str(x))]
+        lost = any(re.fullmatch(r"#(?!DIV)\S+", str(x)) for x in grid[k])
+        if not lost and not any(figure(x) for c, x in enumerate(grid[k]) if c not in items) or k + 1 in rows:
+            continue
+        if words and not lost and any(w[:200] in d for w in words for d in lines) or not lost and any(re.search(r"total|forward", w, re.I) for w in words):
+            continue
+        if out["op_pct"] and any("rofit" in w or "verhead" in w for w in words):
+            continue
+        test.fail((where, f"row {k + 1} isn't a line and nothing speaks of it"))
+    if billed.get("retainage_cents"):
+        for c, h in enumerate(grid[next((k for k, r in enumerate(grid) if any("etain" in str(x) for x in r)), 0)]):
+            if re.search(r"Retainage (?:Released|Paid|Balance)|Net Retainage", str(h)) and any(c < len(r) and figure(r[c]) for r in grid[start:end]):
+                test.assertRegex(out["used"], r"Retainage from (?:Net Retainage|Retainage Balance)", where)
+
+
+def made_worse(rng, grid, lines):
+    """The sheet with one more column, or a row, of the kinds that were once passed over in silence; lines
+    are the names of the rows that are lines."""
+    grid, width = [list(r) for r in grid], max(map(len, grid))
+    top = next((k for k, r in enumerate(grid) if sum(1 for x in r if x) > 1 and not any(re.search("PAGE|APPLICATION NO", str(x)) for x in r)), 0)
+    is_line = lambda r: any(str(x) in lines for x in r)
+    what = rng.choice(["Retainage Released", "Net Retainage", "Retainage Paid", "CO #", "Quantity Installed to Date", "Total Installed", "Override", "Cost Code", "Notes", "Net Billed to Date", "lookup", "lookup", "words"])
+    if what in ("lookup", "words"):
+        at = next((k for k in range(len(grid) - 1, 0, -1) if is_line(grid[k])), None)
+        if at is not None:
+            grid.insert(at + 1, [("#N/A" if what == "lookup" else "see addendum" if c == width - 1 else "") for c in range(width)])
+        return grid
+    cell = {"CO #": lambda: "", "Cost Code": lambda: f"{rng.randint(1, 32):02d}-{rng.randint(100, 900)}", "Notes": lambda: rng.choice(["", "by others", "see plans"])}.get(what, lambda: rng.choice(["", "0.00", f"{rng.randint(1, 900000) / 100:.2f}"]))
+    return [[*r, *[""] * (width - len(r)), what if k == top else cell() if is_line(r) else ""] for k, r in enumerate(grid)]
+
+
 class NeverSilentlyWrongTests(unittest.TestCase):
     """Generated G703s: whatever the layout, each line read is the sheet's own value, and anything that
     isn't loaded or doesn't add up is said."""
@@ -869,13 +933,24 @@ class NeverSilentlyWrongTests(unittest.TestCase):
                 rows.append(("head", None))
             if rng.random() < 0.3:
                 rows.append(("blank", {}))
+        self.credit = self.markup = None
+        if rng.random() < 0.12:   # a deduct above the total, and a percent taken on what is left
+            f = {**dict.fromkeys(figures(0), 0), "amount": -min(sum(f["amount"] for _, f in truth) // 2, rng.randint(1, 500_000))}
+            self.credit = {**f, "balance": f["amount"]}
+            put("line", "", "Deduct per bid", self.credit)
+        if rng.random() < 0.15:
+            pct = rng.choice([5, 10, 15])
+            value = sov.markup(sum(f["amount"] for _, f in truth) + (self.credit or {"amount": 0})["amount"], pct * 100)
+            self.markup = {**dict.fromkeys(figures(0), 0), "amount": value, "balance": value}
+            shown = rng.random() < 0.8
+            put("op", "", f"Overhead and Profit {pct}%", self.markup if shown else {})
         extra = []
         if rng.random() < 0.3:
             f = figures(rng.choice([-1, 1]) * rng.randint(100, 500_000)) if rng.random() < 0.5 else {**figures(0), "amount": 125_000, "balance": 125_000}
             f = {**dict.fromkeys(f, 0), "amount": f["amount"], "balance": f["amount"]}
             extra.append(f)
             put("co", rng.choice(["CO-1", "", "PCO 4"]), rng.choice(["Change Order 1", "CO #1 added outlets", "Change order #3"]), f)
-        everything = [f for _, f in truth] + extra
+        everything = [f for _, f in truth] + extra + [f for f in (self.credit, self.markup) if f]
         wrong_total = rng.random() < 0.15
         if rng.random() < 0.7:
             total = {k: sum(f[k] for f in everything) for k in everything[0]}
@@ -906,6 +981,8 @@ class NeverSilentlyWrongTests(unittest.TestCase):
         for seed in SEEDS:
             rng = random.Random(seed)
             grid, truth, extra, _ = self.sheet(rng)
+            if rng.random() < 0.25:
+                grid = made_worse(rng, grid, {name for name, _ in truth})
             how = rng.choice(["tab", "xlsx", "csv"])
             if how == "tab":
                 out = sov_sheet.read_text("\n".join("\t".join(r) for r in grid))
@@ -924,18 +1001,25 @@ class NeverSilentlyWrongTests(unittest.TestCase):
                 asked += 1
                 continue
             read += 1
+            nothing_unsaid(self, grid, out, where)
             names = {name: f for name, f in truth}
             # Words in a column with no heading may follow the description; a figure there never does.
             worth = {re.sub(r"( see plans)+$", "", l["description"]): sov.extend(sov.to_milli(l["quantity"]), sov.to_cents(l["rate"])) for l in out["lines"]}
             self.assertEqual(len(worth), len(out["lines"]), where)
+            priced = [worth.pop(name) for name in list(worth) if name.startswith("Overhead and Profit")]   # the percent's own row, at its dollars
+            if set(worth) == set(names) and self.markup and (priced or out["op_pct"]):
+                self.assertEqual(out["total_cents"] - sum(worth.values()), self.markup["amount"], where)
             for name, cents in worth.items():
                 self.assertIn(name, names, where)   # no subtotal, title or change order comes in as a line
                 self.assertEqual(cents, names[name]["amount"], where)
-            self.assertEqual(out["total_cents"], sum(worth.values()), where)
+            if not out["op_pct"]:
+                self.assertEqual(out["total_cents"], sum(worth.values()) + sum(priced), where)
+            if self.credit and not any("load them on their own" in w for w in out["warnings"]):
+                self.assertTrue(any("(Deduct per bid)" in w for w in out["warnings"]), where)
             for name in set(names) - set(worth):
                 self.assertTrue(any(f"({name})" in w for w in out["warnings"]), where)
             if out["check"]["status"] == "match":
-                lines = sum(f["amount"] for f in names.values())   # its total is of the lines, or of the lines and the change orders
+                lines = sum(f["amount"] for f in [*names.values(), *(x for x in (self.credit, self.markup) if x)])   # its total is of the lines, or of the lines and the change orders
                 self.assertIn(out["check"]["sheet_cents"], (lines, lines + sum(f["amount"] for f in extra)), where)
                 self.assertEqual(set(worth), set(names), where)
             if extra and extra[0]["amount"]:
@@ -1072,6 +1156,8 @@ class NeverSilentlyWrongTests(unittest.TestCase):
         for seed in SEEDS:
             rng = random.Random(f"hard {seed}")
             sheets, lines, orders, first_only = self.hard_sheet(rng)
+            if len(sheets) == 1 and rng.random() < 0.2:
+                sheets = [made_worse(rng, sheets[0], {*lines, *orders})]
             how = rng.choice(["tab", "xlsx", "xlsx", "csv", "semi"]) if len(sheets) == 1 else "xlsx"
             if how == "tab":
                 out = sov_sheet.read_text(tabs(sheets[0]))
@@ -1090,6 +1176,8 @@ class NeverSilentlyWrongTests(unittest.TestCase):
                 asked += 1
                 continue
             read += 1
+            if len(sheets) == 1:
+                nothing_unsaid(self, sheets[0], out, where)
             self.assertTrue(out["used"].startswith(("Amount from ", "Quantity from ", "Unit price from ")), where)
             for heading, letter in re.findall(r"(?:from|\+|read:|;) ([^.;]*?), column ([A-Z])", out["used"]):   # the sheet's own words, over that column
                 col = ord(letter) - 65
