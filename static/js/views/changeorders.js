@@ -2,7 +2,7 @@
 // job's page; New change order here asks for the job and opens that form (Stephen's Oct 29
 // review, G10).
 import { esc, unesc, money, fmtDate, fmtDateTime } from "../format.js";
-import { coSignature, coStatusWords, defaultJobId, openJobs as jobsOpen, RECORD_KINDS } from "../jobs.js";
+import { coSignature, coStatusWords, coOnPayApp, defaultJobId, openJobs as jobsOpen, RECORD_KINDS } from "../jobs.js";
 import { pathFor } from "../routes.js";
 import { askConfirm, focusAfterDraw } from "../dom.js";
 import { field, formErrorLine, refuseForm, formValues } from "../forms.js";
@@ -127,7 +127,7 @@ export const views = {
         <div class="money-row"><span class="label">Schedule</span><span>${co.schedule_days ? days(co.schedule_days) : "No change"}</span></div>
         <div class="money-row"><span class="label">Work started</span><span>${co.work_started_on ? fmtDate(co.work_started_on) : "Not recorded"}</span></div>
         <div class="money-row"><span class="label">Waiting on</span><span>${waitingOn(co)}</span></div>
-        <div class="money-row"><span class="label">${termText("On a pay app")}</span><span>${co.included_in_billing ? "Yes" : "No"}</span></div>
+        <div class="money-row"><span class="label">${termText("On a pay app")}</span><span>${!co.included_in_billing ? "No" : coOnPayApp(j, co) ? "Yes" : "On the next one"}</span></div>
         ${coSignature(co)}
         ${co.status === "approved" && !j.closed ? `<div class="form-inline co-logged">${co.client_logged_at
           ? `<span>Client logged it on their end (${co.client_logged_by || ""}, ${fmtDate(co.client_logged_at)})</span> <button class="btn small secondary" data-action="co-logged" data-id="${j.id}" data-co="${co.id}" data-logged="0">Undo</button>`

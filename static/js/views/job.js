@@ -4,7 +4,7 @@
 import { esc, unesc, money, centsFrom, percentFrom, dollarsText, fmtDate, fmtDateTime, words, INVOICE_WORDS, invoicePill, emailStatusHtml } from "../format.js";
 import { activityAlsoHtml } from "../activity.js";
 import { deleteDraftText } from "../payapp-text.js";
-import { unpaidPayApps, payAppNames, shortDay, jobPageActions, oneLumpLine, lumpDollars, closeBlockerActions, finalPayAppConfirm, closeoutMissing as closeoutMissingCount, closeoutShown, statusPill, coStatusWords, dollarBasis, progressFigures, shortPayable, shortPayLabel, shortPayAttrs, clientTypeLabel, waiverKindLabel } from "../jobs.js";
+import { unpaidPayApps, payAppNames, shortDay, jobPageActions, oneLumpLine, lumpDollars, closeBlockerActions, finalPayAppConfirm, closeoutMissing as closeoutMissingCount, closeoutShown, statusPill, coStatusWords, coOnPayApp, dollarBasis, progressFigures, shortPayable, shortPayLabel, shortPayAttrs, clientTypeLabel, waiverKindLabel } from "../jobs.js";
 import { sovProgressHtml } from "../sov.js";
 import { pathFor } from "../routes.js";
 import { moreButton, askConfirm, focusAfterDraw } from "../dom.js";
@@ -194,7 +194,7 @@ function archiveHtml(j) {
         ${row("Contract total", money(m.contract_total_cents))}
         ${row("Billed", money(m.billed_cents))}
         ${row("Received", money(m.collected_cents))}
-        ${row("Retainage released", money(m.retainage_released_cents))}
+        ${row("Retainage released", money(m.retainage_received_cents))}
         ${row("Started", `${j.started_on ? fmtDate(j.started_on) : "—"} ${may("edit") ? `<button class="linkish" data-action="toggle-form" data-form="editstart" aria-expanded="${!!formOpen.editstart}">${formOpen.editstart ? "Cancel" : "Change"}</button>` : ""}`)}
         ${formOpen.editstart && may("edit") ? `<div class="form-row" data-form-key="editstart">${formErrorLine("editstart")}${jobFields("editstart", "es", j).started_on}
           <button class="btn small" data-action="save-start" data-id="${j.id}">Save start date</button></div>` : ""}
@@ -429,7 +429,7 @@ export const views = {
           ${closeout.length ? `<div class="list-item row-link"><div><a href="${pathFor("packet-detail", j.id, "closeout")}" data-action="open-packet" data-job="${j.id}" data-inv="closeout"><strong>Closeout documents</strong></a> <span class="sub">${m.retainage_open_cents > 0 ? "needed before held-back money is paid · " : ""}${closeoutMissing ? closeoutMissing + " missing" : "complete"}</span></div></div>` : ""}
           <h2 class="h2-gap">Change orders</h2>
           ${j.change_orders.length ? j.change_orders.map(co => `
-            <div class="list-item">CO ${co.number} · ${co.title} · ${coAmountText(co)} <span class="pill ${co.status === "approved" ? "green" : co.status === "withdrawn" ? "" : "amber"}">${coStatusWords(co.status)}</span>${co.included_in_billing ? ` <span class="sub">${termText("on a pay app")}</span>` : ""}
+            <div class="list-item">CO ${co.number} · ${co.title} · ${coAmountText(co)} <span class="pill ${co.status === "approved" ? "green" : co.status === "withdrawn" ? "" : "amber"}">${coStatusWords(co.status)}</span>${co.included_in_billing ? ` <span class="sub">${termText(coOnPayApp(j, co) ? "on a pay app" : "on the next pay app")}</span>` : ""}
               ${coSignControls(j, co, !co.included_in_billing && !(openDraft && openDraft.pencil_status === "sent") && co.amount_cents > 0 && may("include-co") ? `<button class="btn small secondary" data-action="include-co" data-id="${j.id}" data-co="${co.id}">Bill now (send waits for signature)</button>` : "")}
             </div>`).join("") : `<p class="sub">None.</p>`}
         </div>

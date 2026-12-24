@@ -433,7 +433,9 @@ def blocker_items(job: dict[str, Any]) -> list[dict[str, Any]]:
     items = [{"kind": "paperwork", "text": _blocker_text(job, item), "co_id": "", "number": 0, "item_id": item.get("id", ""),
               "waiting": not sov.name_only(job, item) and any(a.get("unconfirmed") for a in item.get("attachments", []))}
              for item in missing_packet(job)]
-    for co in unsigned_cos_in_billing(job):
+    # A retainage release bills no work: a change order put on the bill waits for the next progress pay app.
+    release = any(inv["status"] in DRAFT_STATUSES and inv.get("retainage_release") for inv in job["invoices"])
+    for co in [] if release else unsigned_cos_in_billing(job):
         items.append({
             "kind": "co",
             "text": f"Change Order {co['number']} is included in the billing amount but has not been signed.",
@@ -2184,7 +2186,8 @@ def still_open(job: dict[str, Any], invoice: dict[str, Any] | None = None, count
     own_owed = own_draft = own_held = 0
     drafting = False
     if invoice is not None and invoice.get("status") in DRAFT_STATUSES:
-        own_draft, own_held, drafting = invoice["amount_cents"], int(invoice.get("retainage_cents") or 0), True
+        own_draft, own_held = invoice["amount_cents"], int(invoice.get("retainage_cents") or 0)
+        drafting = not invoice.get("retainage_release")   # a release carries no change order
     elif invoice is not None and invoice.get("status") in OPEN_FOR_PAYMENT:
         own_owed = _owed_on(job, invoice)
     out = []
@@ -4891,7 +4894,7 @@ def withdraw_change_order(state: dict[str, Any], job_id: str, co_id: str, actor:
     if co["status"] != "pending":
         raise GateError(f"CO {co['number']} is {co['status']}; only a pending CO can be withdrawn.")
     open_draft = next((inv for inv in job["invoices"] if inv["status"] in DRAFT_STATUSES), None)
-    if co.get("included_in_billing") and open_draft:
+    if co.get("included_in_billing") and open_draft and not open_draft.get("retainage_release"):
         raise GateError(f"CO {co['number']} is on {open_draft['number']}. Delete that draft first, then withdraw the CO.")
     co["status"] = "withdrawn"
     co["included_in_billing"] = False
@@ -5094,6 +5097,9 @@ def include_change_order(state: dict[str, Any], job_id: str, co_id: str, actor: 
     co["included_in_billing"] = True
     co["included_at"] = co_event(co, "included", actor)
     co["included_by"] = actor
+    if open_draft and open_draft.get("retainage_release"):
+        audit(state, job_id, "include_co", f"{actor} put unsigned CO {co['number']} on the next progress pay app. {open_draft['number']} is a retainage release, which bills no work, so it isn't on it.", actor)
+        return job
     if open_draft:
         # The draft is only here: it is drafted again with the CO on it (B6 of the Oct 30 review).
         audit(state, job_id, "include_co", f"{actor} put unsigned CO {co['number']} on {open_draft['number']}.", actor)
@@ -6837,7 +6843,11 @@ def edit_job(state: dict[str, Any], job_id: str, updates: dict[str, Any], actor:
         else:
             changes.append(f"retainage from {job.get('retainage_pct', 0)}% to {pct}%" + (" from the next pay app" if has_pay_apps else ""))
             job["retainage_pct"] = pct
-            redraft = open_draft
+            if open_draft and open_draft.get("retainage_release"):
+                # A release bills retainage already held, not new work, so the percent doesn't change it (_redraft).
+                changes.append(f"{open_draft['number']}, a retainage release, left as it was")
+            else:
+                redraft = open_draft
 
     _refuse("The job was not changed.", problems)
     if redraft:
