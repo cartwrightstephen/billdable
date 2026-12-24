@@ -2796,20 +2796,22 @@ class Handler(BaseHTTPRequestHandler):
         picks = ctx.body.get("payments")
         if not isinstance(picks, list) or not picks or len(picks) > 500:
             raise BadRequest("Send the payments to record.")
-        results = []
+        results, parts = [], []   # parts: recorded here from lines that name their own pay app
         for pick in picks:
             if not isinstance(pick, dict):
                 continue
+            named = pick.get("named") is True
             ref = str(pick.get("reference") or "")[:60]
             # The page's row number comes back with its result, so a refused row stays on the page (R5-03).
             key = pick.get("key") if isinstance(pick.get("key"), (int, str)) else None
             try:
-                domain.match_payment(state, str(pick.get("job_id") or ""), pick.get("amount_cents"), ref,
+                paid_on = domain.match_payment(state, str(pick.get("job_id") or ""), pick.get("amount_cents"), ref,
                                      ctx.actor, invoice_id=str(pick.get("invoice_id") or "") or None,
                                      received_on=str(pick.get("date") or "") or None,
                                      qbo_payment_id=str(pick.get("qbo_id") or "") or None,
                                      qbo_total_cents=pick.get("qbo_total_cents"), separate=pick.get("separate") is True,
-                                     path="apply")
+                                     path="apply", parts=parts if named else ())
+                parts += paid_on["payments"][-1:] if named else []
                 if pick.get("qbo_id") and pick.get("chosen") is True:
                     # Picked by a person, whatever pay app QuickBooks has it on (qbo_sync._changed).
                     job = next(j for j in state["jobs"] if j["id"] == str(pick.get("job_id")))

@@ -417,6 +417,27 @@ class FifthReviewTests(Ledger):
         self.assertNotIn("Untick", rows[1]["reason"])
 
 
+class LastReviewTests(Ledger):
+    def test_a_row_that_is_too_much_or_names_two_says_where_the_other_one_is(self):
+        note = "$3,600.00 (ACH) of Oct 6, 2026 is already recorded on {}. Leave this one out if it is the same money."
+        for how, status in (("file", "too much"), ("read", "too much"), ("two", "pick one")):
+            with self.subTest(how=how, status=status):
+                self.start(2, 2)
+                self.type(2, FULL, "ACH", "2026-10-06")   # the client's other job, by mistake
+                if status == "too much":
+                    self.type(0, 100_000, "9911", "2026-09-01")
+                memo = self.number(0) + (f" {self.number(1)}" if how == "two" else "")
+                (row,) = self.read(self.qb("1", "2207", "2026-10-06", (0, FULL))) if how == "read" else self.rows(("2026-10-06", "2207", FULL, memo))
+                self.assertEqual((row["status"], row.get("also")), (status, note.format(self.number(2))), row["reason"])
+
+    def test_with_nothing_like_it_there_is_no_note(self):
+        self.start(2, 2)
+        self.type(0, 100_000, "9911", "2026-09-01")
+        for memo in (self.number(0), f"{self.number(0)} {self.number(1)}"):
+            (row,) = self.rows(("2026-10-06", "2207", FULL, memo))
+            self.assertFalse(row.get("also"), row)
+
+
 class LedgerHistoryTests(Ledger):
     """Random months, against what really came in."""
 
