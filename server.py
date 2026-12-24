@@ -2807,10 +2807,14 @@ class Handler(BaseHTTPRequestHandler):
                                      ctx.actor, invoice_id=str(pick.get("invoice_id") or "") or None,
                                      received_on=str(pick.get("date") or "") or None,
                                      qbo_payment_id=str(pick.get("qbo_id") or "") or None,
-                                     qbo_total_cents=pick.get("qbo_total_cents"))
+                                     qbo_total_cents=pick.get("qbo_total_cents"), separate=pick.get("separate") is True)
+                if pick.get("qbo_id") and pick.get("chosen") is True:
+                    # Picked by a person, whatever pay app QuickBooks has it on (qbo_sync._changed).
+                    job = next(j for j in state["jobs"] if j["id"] == str(pick.get("job_id")))
+                    job["payments"][-1]["qbo_chosen"] = True
                 results.append({"key": key, "reference": ref, "ok": True})
             except domain.GateError as exc:
-                results.append({"key": key, "reference": ref, "ok": False, "error": str(exc)})
+                results.append({"key": key, "reference": ref, "ok": False, "error": str(exc), **exc.extra})
         ctx.reply["import_results"] = results
 
     def _p_two_step(self, m, ctx: "Ctx") -> None:
@@ -5073,9 +5077,10 @@ JOB_ACTIONS = {
     "submit-another-way": (False, _submit_another_way),
     "follow-up": (False, _sends("the follow-up", lambda h, st, j, i, c: domain.record_follow_up(st, j, c.actor, early=c.body.get("early") is True, **_co_args(c)))),
     "match-payment": (False, lambda h, st, j, i, c: domain.match_payment(st, j, _number(c.body, "amount_cents", "the payment amount"), _text(c.body, "reference"), c.actor,
-                                                                         invoice_id=_text(c.body, "invoice_id") or None, received_on=_received_on(c.body))),
+                                                                         invoice_id=_text(c.body, "invoice_id") or None, received_on=_received_on(c.body),
+                                                                         separate=c.body.get("separate") is True)),
     "payment-take-off": (False, lambda h, st, j, i, c: _take_payment_off(st, j, c)),
-    "payment-record-again": (False, lambda h, st, j, i, c: domain.record_payment_again(st, j, _text(c.body, "payment_id"), c.actor)),
+    "payment-record-again": (False, lambda h, st, j, i, c: domain.record_payment_again(st, j, _text(c.body, "payment_id"), c.actor, separate=c.body.get("separate") is True)),
     "waiver": (False, _sends("the waiver", lambda h, st, j, i, c: domain.send_waiver(st, j, c.actor, invoice_id=_text(c.body, "invoice_id") or None, kind=_text(c.body, "kind") or None,
                                                                                     release_id=_text(c.body, "release_id") or None, confirm_final=c.body.get("confirm_final") is True,
                                                                                     looked_at=_text(c.body, "looked_at"), check_only=c.body.get("check_only") is True,
@@ -5104,12 +5109,12 @@ JOB_ACTIONS = {
     "void-draft": (False, lambda h, st, j, i, c: domain.void_draft(st, j, c.actor)),
     "pencil": (False, _sends("the draft", lambda h, st, j, i, c: domain.send_pencil(st, j, c.actor))),
     "pencil-response": (False, lambda h, st, j, i, c: domain.record_pencil_response(st, j, c.body.get("agreed") is True, _text(c.body, "note"), c.actor)),
+    "pencil-fixed": (False, lambda h, st, j, i, c: domain.ask_for_signatures(st, j, c.actor)),
     "add-evidence": (False, lambda h, st, j, i, c: domain.add_evidence(st, j, _filled(c.body, "label", "Enter what this evidence is."), _text(c.body, "kind", "note"), c.actor)),
     "add-record": (False, lambda h, st, j, i, c: _stays_private(c, st, lambda: domain.add_job_record(st, j, _text(c.body, "label"), _text(c.body, "kind", "note"), _text(c.body, "note"), c.actor))),
     "edit-record": (True, lambda h, st, j, i, c: _stays_private(c, st, lambda: domain.edit_record(st, j, i, _text(c.body, "label"), _text(c.body, "kind"), c.actor, _text(c.body, "note") if "note" in c.body else None,
                                                                           answerer=_answerer(c, st), hidden=profiles.hidden_records(c.user, st)))),
     "attach-record": (True, lambda h, st, j, i, c: domain.attach_record_to_packet(st, j, i, _text(c.body, "record_id"), c.actor, read_file=_file_reader(c.company_id, c.read_ahead),
-    "pencil-fixed": (False, lambda h, st, j, i, c: domain.ask_for_signatures(st, j, c.actor)),
                                                                                    looked=c.body.get("looked") is True, answer=_text(c.body, "answer"), answerer=_answerer(c, st))),
     "packet-confirm": (True, lambda h, st, j, i, c: domain.confirm_packet_item(st, j, i, c.actor, looked=c.body.get("looked") is True, read_file=_file_reader(c.company_id, c.read_ahead),
                                                                                 shown=_shown(c.body), answer=_text(c.body, "answer"), answerer=_answerer(c, st))),

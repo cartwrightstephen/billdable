@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import csv
 import io
+import itertools
 import re
 import zipfile
 import zlib
@@ -604,28 +605,27 @@ def _same(cust: str, payer: str) -> bool:
     return bool(cust and payer) and (f" {payer} " in f" {cust} " or f" {cust} " in f" {payer} ")
 
 
-NEAR_DAYS = 7   # a payment with no number keyed in this many days from the books' date is the same one
+NEAR_DAYS = domain.NEAR_DAYS   # a payment with no number keyed in this many days from the books' date is the same one
 
 
 def _day(payment: dict[str, Any]) -> str:
     return str(payment.get("matched_at") or "")[:10]
 
 
-def _apart(a: str, b: str) -> int | None:
-    try:
-        return abs((datetime.strptime(a, "%Y-%m-%d") - datetime.strptime(b, "%Y-%m-%d")).days)
-    except ValueError:
-        return None
+_apart = domain.days_apart
+
+
+def _facts(row: dict[str, Any]) -> dict[str, Any]:
+    return domain.pay_facts(ref="" if row.get("no_number") else row["ref"], cents=row["amount_cents"], day=row["date"], qbo_id=row.get("qbo_id"))
 
 
 def _made_up(payment: dict[str, Any]) -> bool:
-    """Recorded with no number: Duracash's manual-N, or a QuickBooks payment's "QBO <id>"."""
-    ref, qid = payment["reference"], payment.get("qbo_payment_id")
-    return ref.startswith("manual-") or bool(qid and ref.split(" (rest)")[0] == f"QBO {qid}")
+    """Recorded with no number or word: Duracash's manual-N, or a QuickBooks payment's "QBO <id>"."""
+    return not domain.pay_facts(payment)["ref"]
 
 
-def _already(row: dict[str, Any], recorded: list, used: set[int], stage: str) -> tuple[dict[str, Any], str] | None:
-    """(job, day) of the recorded payment (or the parts of a split one) this row already is, or
+def _already(row: dict[str, Any], recorded: list, used: set[int], stage: str) -> tuple[dict[str, Any], str, int] | None:
+    """(job, day, cents) of the recorded payment (or the parts of a split one) this row already is, or
     None; what it finds is marked used. `day` is "" when it is surely this row. Stage "one" looks
     for a single payment, "split" also for the parts of a split one, and "near" for a payment of
     the same amount dated a few days apart, which may be this one, and `day` is its date."""
@@ -637,11 +637,11 @@ def _already(row: dict[str, Any], recorded: list, used: set[int], stage: str) ->
         # A QuickBooks payment's own parts are counted by its id (qbo.propose), another's are not this one.
         return id(p) not in used and not (qid and p.get("qbo_payment_id"))
 
-    def take(found: list, when: str = "") -> tuple[dict[str, Any], str]:
+    def take(found: list, when: str = "") -> tuple[dict[str, Any], str, int]:
         used.update(id(p) for _, p in found)
-        return found[0][0], when
+        return found[0][0], when, sum(p["amount_cents"] for _, p in found)
 
-    def nearest(found: list) -> tuple[dict[str, Any], str] | None:
+    def nearest(found: list) -> tuple[dict[str, Any], str, int] | None:
         close = sorted(((gap, n, j, p) for n, (j, p) in enumerate(found) if p["amount_cents"] == amount
                         for gap in [_apart(_day(p), day)] if gap is not None and gap <= NEAR_DAYS), key=lambda t: t[:2])
         return take([close[0][2:]], _day(close[0][3])) if close else None
@@ -652,24 +652,36 @@ def _already(row: dict[str, Any], recorded: list, used: set[int], stage: str) ->
         # Without a customer column the number alone decides, to stay on the safe side. One check
         # can pay two jobs, so the amount must agree too (the parts of a split add up to it, its
         # rest on any job), and a word used for every payment, like ACH, needs the same day.
-        word = not any(c.isdigit() for c in number)
-        same = [(j, p) for j, p, name in recorded if free(p) and p["reference"] == number and (not cust or _same(cust, name))]
+        # The number is read as everywhere (domain/samepay.py): "CHK 2207" and 002207 are check 2207.
+        mine = _facts(row)
+        word = not mine["numbers"]
+        reads = {id(p): domain.pay_facts(p) for _, p, _ in recorded}
+
+        def the_same(p: dict[str, Any]) -> bool:
+            return reads[id(p)]["ref"] == mine["ref"] if word else reads[id(p)]["numbers"] == mine["numbers"]
+
+        same = [(j, p) for j, p, name in recorded if free(p) and the_same(p) and (not cust or _same(cust, name))]
         # The same check keyed in here with no number typed (manual-N): its customer, amount and
         # day stand in for the number, once the rows with no number have taken theirs (stage one).
         typed_none = None if stage == "one" or not day or not cust else _unnumbered(recorded, free, take, nearest, cust, amount, day, "one" if stage == "split" else stage)
         if near:
-            return (nearest(same) if word and day else None) or typed_none
+            # Not surely this one, so it is named: a word days apart, the number with another amount
+            # or a far day, or numbers that agree in part.
+            like = [(j, p) for j, p, name in recorded if free(p) and (not cust or _same(cust, name))
+                    and (domain.same_payment(mine, reads[id(p)]) in ("maybe", "amount") or not day and not word and the_same(p))]
+            return (nearest(same) if word and day else take(like[:1], _day(like[0][1])) if like else None) or typed_none
         if word and day:
             same = [(j, p) for j, p in same if _day(p) == day]
-        one = next(((j, p) for j, p in same if p["amount_cents"] == amount), None)
+        # Written the same way it is that check whatever the day; else days apart at most.
+        one = next(((j, p) for j, p in same if p["amount_cents"] == amount and (word or p["reference"] == number or domain.same_payment(mine, reads[id(p)]) == "number")), None)
         if one:
             return take([one])
         if stage == "one":
             return None
-        rest = [(j, p) for j, p, _ in recorded if free(p) and p["reference"].startswith(f"{number} (rest)")
+        rest = [(j, p) for j, p, _ in recorded if free(p) and the_same(p) and reads[id(p)]["rest"] and not any(p is q for _, q in same)
                 and (not word or not day or _day(p) == day)]
         parts = same + rest
-        return take(parts) if same and sum(p["amount_cents"] for _, p in parts) == amount else typed_none
+        return take(parts) if same and len(parts) > 1 and sum(p["amount_cents"] for _, p in parts) == amount else typed_none
     if not day:
         return None
     # No number (an ACH, say): recorded with a made-up reference, so the same customer, amount and
@@ -677,7 +689,7 @@ def _already(row: dict[str, Any], recorded: list, used: set[int], stage: str) ->
     return _unnumbered(recorded, free, take, nearest, cust, amount, day, stage)
 
 
-def _unnumbered(recorded: list, free, take, nearest, cust: str, amount: int, day: str, stage: str) -> tuple[dict[str, Any], str] | None:
+def _unnumbered(recorded: list, free, take, nearest, cust: str, amount: int, day: str, stage: str) -> tuple[dict[str, Any], str, int] | None:
     near = stage == "near"
     loose = [(j, p, name) for j, p, name in recorded if free(p) and _made_up(p)]
     mine = [(j, p) for j, p, name in loose if not cust or _same(cust, name)]
@@ -696,19 +708,32 @@ def _unnumbered(recorded: list, free, take, nearest, cust: str, amount: int, day
 
 
 def _off_by_number(row: dict[str, Any], gone: list, live: list) -> dict[str, Any] | None:
-    """The payment taken off that a row is by its check number (the digits: "CHK 2207" is 2207),
-    amount and client, unless one still recorded has that number."""
-    digits = "" if row.get("no_number") else re.sub(r"\D", "", row["ref"])
-    if not digits or not row["date"]:
+    """The payment taken off that a row is, by its check number and amount, unless one still recorded
+    is that check. A check split over pay apps is all its parts, recorded and taken off."""
+    mine, cust = _facts(row), _norm(row["customer"])
+    if not mine["numbers"] or not mine["day"]:
         return None
-    cust, qid = _norm(row["customer"]), row.get("qbo_id") or ""
 
-    def same(among: list) -> list[dict[str, Any]]:
-        return [p for _j, p, name in among if not _made_up(p) and re.sub(r"\D", "", p["reference"]) == digits and p["amount_cents"] == row["amount_cents"]
-                and not (qid and p.get("qbo_payment_id")) and (not cust or _same(cust, name)) and (_apart(_day(p), row["date"]) or 0) <= NEAR_DAYS]
-    if same(live):
+    def parts(among: list) -> list[dict[str, Any]]:
+        out = []
+        for _j, p, name in among:
+            theirs = domain.pay_facts(p)
+            if theirs["numbers"] == mine["numbers"] and not (mine["id"] and theirs["id"]) and (theirs["rest"] or not cust or _same(cust, name)) \
+                    and (domain.days_apart(theirs["day"], mine["day"]) or 0) <= NEAR_DAYS:
+                out.append(p)
+        return out
+
+    def adds_up(among: list[dict[str, Any]], must: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """One of `must` in some of `among` that come to the row's amount, the fewest first."""
+        for size in range(1, len(among) + 1):
+            for some in itertools.combinations(among, size):
+                found = next((p for p in some if any(p is m for m in must)), None)
+                if found and sum(p["amount_cents"] for p in some) == mine["cents"]:
+                    return found
         return None
-    return next(iter(same(gone)), None)
+
+    on, off = parts(live)[:6], parts(gone)[:6]
+    return None if adds_up(on, on) else adds_up(on + off, off)
 
 
 def propose(state: dict[str, Any], rows: list[dict[str, Any]], here: Any = ()) -> list[dict[str, Any]]:
@@ -724,34 +749,47 @@ def propose(state: dict[str, Any], rows: list[dict[str, Any]], here: Any = ()) -
                 paid = sum(p["amount_cents"] for p in job.get("payments", []) if p.get("invoice_id") == inv["id"])
                 open_apps.append((job, inv, inv["amount_cents"] - paid))
     recorded = [(j, p, _norm(payers.get(j.get("payer_id"), {}).get("name", "")))
-                for j in state.get("jobs", []) for p in j.get("payments", []) if p.get("reference")]
+                for j in state.get("jobs", []) for q in j.get("payments", []) if q.get("reference") for p in domain.as_now(q)]
     def choice(job: dict[str, Any], inv: dict[str, Any], owed: int) -> dict[str, Any]:
         return {"job_id": job["id"], "job": job["name"], "invoice_id": inv["id"], "number": inv["number"], "owed_cents": owed}
 
     # A payment a person took off (domain/takeoff.py) and the books still show: never ticked for them.
     # By its QuickBooks id or its check number it is known before any row is taken for a payment
     # still recorded: the check that bounced isn't the one that replaced it.
-    gone = [(j, p, _norm(payers.get(j.get("payer_id"), {}).get("name", ""))) for j, p in domain.taken_off(state) if p.get("reference")]
+    gone = [(j, p, _norm(payers.get(j.get("payer_id"), {}).get("name", ""))) for j, q in domain.taken_off(state) if q.get("reference") for p in domain.as_now(q)]
     by_id = {p["qbo_payment_id"]: p for _j, p, _name in gone if p.get("qbo_payment_id")}
-    taken_as: list[dict[str, Any] | None] = [None if n in here else by_id.get(row.get("qbo_id") or "") or _off_by_number(row, gone, recorded) for n, row in enumerate(rows)]
+    taken_as: list[dict[str, Any] | None] = [None if n in here else _off_by_number(row, gone, recorded) for n, row in enumerate(rows)]
+    numbered = {id(p) for p in taken_as if p}
+    for n, row in enumerate(rows):   # one only guessed to be this payment (qbo_by_day) may be another row's by its number
+        off = by_id.get(row.get("qbo_id") or "")
+        if off and n not in here and not (off.get("qbo_by_day") and id(off) in numbered):
+            taken_as[n] = off
 
     # Which recorded payment each row already is: each one stands for one row only, the same day
     # first and then a few days apart, so one payment keyed in by hand doesn't hide a second.
     # Every row takes its own payment before any row takes two as a split, whatever the row order.
     used: set[int] = set()
-    seen_as: list[tuple[dict[str, Any], str] | None] = [None] * len(rows)
-    for stage in ("one", "split", "near"):
+    seen_as: list[tuple[dict[str, Any], str, int] | None] = [None] * len(rows)
+    # A payment on the pay app the row names comes before one on another.
+    on_app = {i["id"]: i.get("number") for j in state.get("jobs", []) for i in j.get("invoices", [])}
+    names = [set(PAYAPP_RE.findall(f"{row['memo']} {row['ref']}")) for row in rows]
+
+    def of(among: list, n: int, own: bool) -> list:
+        return [x for x in among if on_app.get(x[1].get("invoice_id")) in names[n]] if own else among
+
+    turns = [(stage, own) for stage in ("one", "split", "near") for own in (True, False)]
+    for stage, own in turns:
         for n, row in enumerate(rows):
             if seen_as[n] is None and not taken_as[n] and n not in here:
-                seen_as[n] = _already(row, recorded, used, stage)
+                seen_as[n] = _already(row, of(recorded, n, own), used, stage)
 
     # The rest of what was taken off is found the way a recorded one is; the pay apps stay to pick from.
     used_off: set[int] = {id(p) for p in taken_as if p}
-    for stage in ("one", "near") if gone else ():
+    for stage, own in turns if gone else ():
         for n, row in enumerate(rows):
             if not seen_as[n] and not taken_as[n] and n not in here:
                 before = set(used_off)
-                if _already(row, gone, used_off, stage):
+                if _already(row, of(gone, n, own), used_off, stage):
                     taken_as[n] = next(p for _j, p, _name in gone if id(p) in used_off - before)
 
     out = []
@@ -759,7 +797,7 @@ def propose(state: dict[str, Any], rows: list[dict[str, Any]], here: Any = ()) -
         result = {**row, "status": "no match", "reason": "No open pay app has this number, or this client and amount.",
                   "job_id": None, "invoice_id": None, "number": None, "candidates": []}
         cust = _norm(row["customer"])
-        seen, maybe = seen_as[n] or (None, "")
+        seen, maybe, like_cents = seen_as[n] or (None, "", 0)
         who = f" from {row['customer']}" if row["customer"] else ""
         if seen and not maybe:
             if row["ref"] and not row.get("no_number"):
@@ -782,11 +820,12 @@ def propose(state: dict[str, Any], rows: list[dict[str, Any]], here: Any = ()) -
                 hit, reason = same[0], f"Same client and exactly the {domain.money(row['amount_cents'])} still owed."
             elif len(same) > 1:
                 result.update(status="pick one", reason=f"{len(same)} open pay apps for this client are for this amount. Pick one.")
+        result["told"] = bool(seen or taken_as[n])   # a payment named: picking a pay app says it is another one
         if maybe:
             # Recorded a few days from this date (keyed in by hand, say): likely this payment, so
             # nothing is ticked, and the pay apps stay to pick from if it is another one.
             hit, same = None, []
-            result.update(status="no match", reason=f"A payment{who} for {domain.money(row['amount_cents'])} dated {maybe} is already "
+            result.update(status="no match", reason=f"A payment{who} for {domain.money(like_cents)} dated {maybe} is already "
                                                     f"recorded on {seen['name']}. If this is a different payment, pick its pay app.")
         if taken_as[n]:
             off, hit, same = taken_as[n], None, []

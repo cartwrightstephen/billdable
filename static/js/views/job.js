@@ -17,7 +17,7 @@ import { jobFields, jobFieldErrors, savedJobFields, assigneeField } from "./jobs
 import { coSignControls, newCoCardHtml, coAmountText } from "./job-cos.js";
 import { sovCardHtml, progressDone } from "./job-sov.js";
 import { recordCardHtml } from "./job-record.js";
-import { retainageReceivedHtml } from "./takeoff.js";
+import { retainageReceivedHtml, postAsking } from "./takeoff.js";
 import { moneyCardHtml } from "./job-money.js";
 import { promptPayJobHtml, acceptingHtml, acceptingLine } from "./promptpay.js";
 import { playbookMissingHtml, jobPaperworkHtml } from "./job-paperwork.js";
@@ -528,6 +528,7 @@ export const actions = {
     const r = await post(`/api/jobs/${id}/pencil`);
     if (r && r.ok) { formOpen.pencilreview = false; render(); }
   },
+  "pencil-fixed": (el, id) => post(`/api/jobs/${id}/pencil-fixed`, {}, { quiet: true }).then(r => { if (r && r.ok) toast("Asked for signatures."); }),
   "pencil-agreed": (el, id) => post(`/api/jobs/${id}/pencil-response`, { agreed: true }),
   "retainage-credit": async (el, id) => {
     const v = formValues("retcredit");
@@ -570,7 +571,7 @@ export const actions = {
     if (amount.error || amount.cents <= 0) errors.amount_cents = "Enter the payment amount in dollars, like 9,500.";
     if (!v.received_on) errors.received_on = "Enter the date received.";
     if (refuseForm("match", errors)) return;
-    await post(`/api/jobs/${id}/match-payment`, { amount_cents: amount.cents, reference: v.reference, invoice_id: v.invoice_id || "", received_on: v.received_on },
+    await postAsking(`/api/jobs/${id}/match-payment`, { amount_cents: amount.cents, reference: v.reference, invoice_id: v.invoice_id || "", received_on: v.received_on },
       { formKey: "match", close: "match" });
   },
   "import-qbo": (el, id) => post(`/api/jobs/${id}/import-qbo`),

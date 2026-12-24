@@ -92,3 +92,50 @@ test("the job page and its status wait for the signature too", () => {
   assert.match(nextStep(j), /is ready\. Review & send\.$/);
   assert.deepEqual([["A"], ["A", "B"], ["A", "B", "C"]].map(signatureWords), ["A's signature", "A's and B's signatures", "3 signatures"]);
 });
+
+// askConfirm's dialog, answered with the button whose words these are.
+function answering(label, run) {
+  const real = document.createElement, said = [];
+  document.createElement = (tag) => {
+    const el = real(tag), on = {};
+    el.addEventListener = (name, fn) => { on[name] = fn; };
+    el.showModal = el.close = el.remove = () => {};
+    if (tag === "p") setTimeout(() => said.push(el.textContent), 0);
+    if (tag === "button") setTimeout(() => { if (el.textContent === label) on.click(); }, 0);
+    return el;
+  };
+  return Promise.resolve(run()).then(() => said).finally(() => { document.createElement = real; });
+}
+
+test("a payment that may be recorded already is asked about, and sent again only when it is another", async () => {
+  signIn();
+  const state = { company: { name: "Pine" }, jobs: [job()], payers: [], inbox: [], email_log: [] };
+  for (const [label, times] of [["Cancel", 1], ["It's another payment", 2]]) {
+    core.setState(state);
+    const sent = [];
+    dom.answers = Array(4).fill((p, o) => {
+      if (!p.endsWith("/match-payment")) return undefined;
+      sent.push(JSON.parse(o.body));
+      return sent.at(-1).separate ? { status: 200, body: state } : { status: 409, body: { error: "$900.00 (88) is already recorded.", same_payment: true } };
+    });
+    const said = await answering(label, () => off.postAsking("/api/jobs/j1/match-payment", { amount_cents: 90000 }));
+    assert.deepEqual([said[0], sent.length, sent.at(-1).separate], ["$900.00 (88) is already recorded.", times, times === 2 ? true : undefined]);
+  }
+  dom.answers = [];
+});
+
+test("the client's changes said to be fixed: a button on the To Do row and the pay app while it waits", async () => {
+  signIn();
+  const { awaitsFix } = await import("../../static/js/jobs.js");
+  const { approvalHtml } = await import("../../static/js/views/payapps.js");
+  const draft = { id: "i1", job_id: "j1", number: "PA-1", status: "awaiting_approval", pencil_status: "corrections", pencil_note: "The address", amount_cents: 1,
+    approval: { required: [{ id: "u2", name: "Ana", approved_at: "" }], waiting: ["Ana"] } };
+  assert.equal(awaitsFix(draft), true);
+  assert.match(approvalHtml(draft, "u1", true), /The client wants changes: The address\..*data-action="pencil-fixed" data-id="j1">Fixed, ask for signatures/s);
+  assert.match(rowButtons({ kind: "ready", job_id: "j1", invoice_id: "i1", button: "Review & send", fix: "1" }), /data-action="pencil-fixed" data-id="j1"/);
+  for (const over of [{ pencil_fixed: true }, { pencil_status: "agreed" }, { approval: { required: [], waiting: [] } }]) {
+    assert.equal(awaitsFix({ ...draft, ...over }), false);
+    assert.doesNotMatch(approvalHtml({ ...draft, ...over }, "u1", true), /pencil-fixed/);
+  }
+  assert.doesNotMatch(rowButtons({ kind: "ready", job_id: "j1", invoice_id: "i1", button: "Review & send" }), /pencil-fixed/);
+});

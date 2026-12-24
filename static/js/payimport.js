@@ -40,6 +40,9 @@ export function splitTooMuch(rows, n) {
 export function picksFrom(rows, raw = (v) => v) {
   return rows.map((row, n) => ({ row, n })).filter(({ row }) => canRecord(row) && row.ticked !== false)
     .map(({ row, n }) => ({ key: n, job_id: row.job_id, invoice_id: row.invoice_id, amount_cents: row.amount_cents,
+      // Told it may be a payment already recorded, and a pay app picked all the same: another one.
+      separate: Boolean(row.told && row.picked) || undefined,
+      chosen: Boolean(row.qbo_id && row.picked) || undefined,   // a pay app QuickBooks may not have it on
       reference: raw(row.ref), date: row.date, qbo_id: row.qbo_id ? raw(row.qbo_id) : undefined,
       // The whole QuickBooks payment: both lines of a split keep the id, and the server records up to this.
       qbo_total_cents: row.qbo_id ? row.qbo_total_cents : undefined }));
@@ -53,7 +56,7 @@ export function afterRecord(rows, results) {
   rows.forEach((row, n) => {
     const r = byKey.get(String(n));
     if (r && r.ok) return;
-    if (r) left.push({ ...row, status: "not recorded", reason: r.error || "Not recorded.", ticked: false, picked: "",
+    if (r) left.push({ ...row, status: "not recorded", reason: r.error || "Not recorded.", ticked: false, picked: "", told: Boolean(row.told || r.same_payment),
       job_id: null, invoice_id: null, number: null, job: undefined });
     else left.push(row);
   });

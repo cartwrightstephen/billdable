@@ -841,6 +841,10 @@ def draft_invoice(
             invoice["revisions"], invoice["revised_at"] = deepcopy(replaces["revisions"]), replaces.get("revised_at")
         if replaces.get("qbo"):   # its QuickBooks invoice moves with it, so sending it there again updates that one (qbo_sync.push)
             invoice["qbo"] = replaces.pop("qbo")
+        # So do the payments taken off it: they stay off, and can be recorded again (takeoff.py).
+        for gone in job.get("payments_taken_off") or []:
+            if gone.get("invoice_id") == replaces["id"]:
+                gone["invoice_id"] = invoice["id"]
     job.pop("sov_replaced_draft", None)
     if period and period.get("kept"):
         invoice["sov_overrides"] = period["kept"]
@@ -1094,11 +1098,11 @@ def record_pencil_response(state: dict[str, Any], job_id: str, agreed: bool, not
     draft["pencil_status"] = "agreed" if agreed else "corrections"
     draft["pencil_note"] = (note or "").strip()[:2000]
     draft["pencil_answered_at"] = utcnow()
+    draft.pop("pencil_fixed_at", None), draft.pop("pencil_fixed_by", None)   # said of an earlier answer
     draft["pencil_answer_stamp"] = approval_stamp(state, job, draft)   # the version they answered (pencil_fixed)
     job["external_status"] = None
     if not agreed and draft["pencil_note"]:
         suggest_packet_item(state, job["payer_id"], draft["pencil_note"], "pencil-copy changes", job["name"])
-    draft.pop("pencil_fixed_at", None), draft.pop("pencil_fixed_by", None)   # said of an earlier answer
     what = "agreed to" if agreed else "asked for corrections on"
     audit(state, job_id, "pencil_response", f"{actor} recorded that the client {what} the draft of {draft['number']} sent for their review. {draft['pencil_note']}".strip(), actor)
     return job
@@ -1951,13 +1955,15 @@ def match_payment(
     qbo_payment_id: str | None = None,
     qbo_total_cents: int | None = None,
     again_of: dict[str, Any] | None = None,
+    separate: bool | None = None,
 ) -> dict[str, Any]:
     """Record money received against a pay app. `received_on` (YYYY-MM-DD) is the date the books
     show, for imports; without it the payment is dated now. `qbo_payment_id` is QuickBooks' id
     for the payment (qbo.py) and `qbo_total_cents` its whole amount: one QuickBooks payment is
     recorded no more than its amount in the whole company, in parts when it was split over pay
     apps (R5-03), and once when its amount isn't given. again_of: the payment taken off that this
-    records again (takeoff.py)."""
+    records again (takeoff.py). separate: False asks first when a payment already recorded may be
+    this one (samepay.py), naming it; True is a person's answer that they are two; None doesn't ask."""
     job = _open_job(state, job_id)
     qbo_payment_id = str(qbo_payment_id or "").strip()[:40] or None
     if qbo_payment_id:
@@ -1999,9 +2005,22 @@ def match_payment(
     if amount_cents > remaining:
         _refuse("", {"amount_cents": f"Enter no more than the {money(remaining)} still owed on {invoice['number']}. You entered {money(amount_cents)}."})
     reference = reference.strip() if isinstance(reference, str) else ""
+    if separate is False:
+        facts = pay_facts(ref=reference, cents=amount_cents, day=received_on or utcnow(), qbo_id=qbo_payment_id, pay_app=invoice["number"])
+        # The rest of a split check (payimport.js) is a part of it by its own words.
+        like = recorded_like(state, job, invoice["id"], facts, skip=("id", "number", "amount", "maybe") if facts["rest"] else ("id",))
+        twin = next((p for p in job["payments"] if reference and p.get("reference") == reference and not (qbo_payment_id and p.get("qbo_payment_id"))), None)
+        if like or twin:
+            ask_same_payment(like or ("ref", job, next((i for i in job["invoices"] if i["id"] == twin.get("invoice_id")), {}), twin))
     # Two QuickBooks payments with different ids are two payments, even with one reference ("ACH").
-    if reference and any(p.get("reference") == reference and not (qbo_payment_id and p.get("qbo_payment_id") and p["qbo_payment_id"] != qbo_payment_id)
-                         for p in job["payments"]):
+    def used_here(ref: str) -> bool:
+        return any(p.get("reference") == ref and not (qbo_payment_id and p.get("qbo_payment_id") and p["qbo_payment_id"] != qbo_payment_id) for p in job["payments"])
+
+    if reference and separate and used_here(reference):
+        # One check paying two pay apps, say: named as the sync names it.
+        named = [f"{reference[:60 - len(end)]}{end}" for end in [f" {invoice['number']}", *(f" {invoice['number']} ({n})" for n in range(2, 100))]]
+        reference = next((ref for ref in named if not used_here(ref)), reference)
+    if reference and used_here(reference):
         _refuse("", {"reference": f"Use another reference: {reference} is already recorded on this job."})
     if not reference:
         used = {p.get("reference") for p in job["payments"] + (job.get("payments_taken_off") or [])}
@@ -3600,7 +3619,7 @@ def today_rows(state: dict[str, Any], now: datetime | None = None, today: date |
             fixed = pencil_fixed(state, job, draft)
             changes = draft.get("pencil_status") == "corrections" and not fixed
             noted = f": {draft['pencil_note']}" if draft.get("pencil_note") else ""
-            said = {"agreed": "The client agreed to it. ", "corrections": f"The client wanted changes{noted}. The draft has changed since. " if fixed
+            said = {"agreed": "The client agreed to it. ", "corrections": f"The client wanted changes{noted}. Fixed since. " if fixed
                     else f"The client wants changes{noted}. Fix it, then "}.get(draft.get("pencil_status"), "")
             email = "" if str(payer.get("ap_email") or "").strip() or client_takes(payer) != "email" else f"{'add' if changes else 'Add'} the pay app email for {payer.get('name', 'the client')}, then "
             what, to = f"{draft['number']} for {money(draft['amount_cents'])}", payer.get("approver") or payer.get("name", "")
@@ -8203,5 +8222,6 @@ from .gawaivers import *  # noqa: E402,F401,F403
 from .paydate import *  # noqa: E402,F401,F403
 from .revise import *  # noqa: E402,F401,F403
 from .payapp_core import *  # noqa: E402,F401,F403
+from .samepay import *  # noqa: E402,F401,F403
 from .takeoff import *  # noqa: E402,F401,F403
 from .another_way import *  # noqa: E402,F401,F403
