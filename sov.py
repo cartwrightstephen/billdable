@@ -780,6 +780,10 @@ def parse_rows(text: str) -> dict[str, Any]:
     return headed if headed is not None else read_plain(_split_rows(text or ""))
 
 
+# A word or a mark where a figure goes: a dash, or "NIC". It says there is none, which an empty cell doesn't.
+NO_FIGURE_RE = re.compile(r"\$?\s*-+\s*\$?|n/?a|nil|none|included|incl\.?|n\.?i\.?c\.?", re.I)
+
+
 def read_plain(rows: list[list[str]]) -> dict[str, Any]:
     """parse_rows for rows with no heading row: each row is read on its own."""
     lines_out: list[dict[str, str]] = []
@@ -838,6 +842,10 @@ def read_plain(rows: list[list[str]]) -> dict[str, Any]:
                 warnings.append(f"Row {n} ({description}) read as overhead and profit of {op_hint}%; check it below.")
             else:
                 warnings.append(f"Row {n} ({description}) looks like a total or markup row and was skipped.")
+            continue
+        mark = next((c for c in row[at_numbers[-1] + 1:] if NO_FIGURE_RE.fullmatch(c)), "") if numbers else ""
+        if mark and (len(numbers) == 2 or re.search(r"[A-Za-z]", mark)):   # "20 CY, 45, NIC": priced, and not in the contract
+            warnings.append(f"Row {n} ({description}) says “{mark}” where its amount goes, so it was left out. If it is in the contract, add it with its price.")
             continue
         try:
             if qty and rate:

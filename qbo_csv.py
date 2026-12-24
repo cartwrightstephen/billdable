@@ -312,6 +312,7 @@ class _SheetRows:
         self.line = 1                              # the line of the text the next row starts on
         self.hidden: set[int] = set()              # the lines of rows Excel hides
         self.row_hidden = False
+        self.wide = False                          # something stands past the last column kept
         self.cells: dict[int, str] | None = None   # the row being read
         self.cell: dict[str, str] | None = None    # the cell being read: its attributes
         self.value: list[str] | None = None        # its <v>, the first if there are more
@@ -345,6 +346,8 @@ class _SheetRows:
             value = self._cell_value()
             if col < MAX_COLS and self.cells is not None:
                 self.cells[col] = value.strip()
+            elif col >= MAX_COLS and value.strip():
+                self.wide = True
             self.cell = None
         elif tag == _XL + "row" and self.cells is not None:
             if self.cells:
@@ -489,7 +492,7 @@ def read_grids(data: bytes, sheet: int | None = None) -> dict[str, Any] | None:
                     _read_part(z, part, grid, left)
                 except ValueError:
                     continue
-                out["sheets"].append({"at": at, "rows": grid.grid, "unsaved": grid.unsaved, "hidden": grid.hidden_rows, "more": grid.more})
+                out["sheets"].append({"at": at, "rows": grid.grid, "unsaved": grid.unsaved, "hidden": grid.hidden_rows, "more": grid.more, "wide": grid.wide})
             return out
     except (zipfile.BadZipFile, KeyError, ValueError, OSError, EOFError, zlib.error, NotImplementedError, RuntimeError):
         return None
