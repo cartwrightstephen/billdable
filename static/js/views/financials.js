@@ -4,7 +4,7 @@
 import { escDeep, money, fmtDate } from "../format.js";
 import { readJson } from "../net.js";
 import { state, currentView, onSessionEnd } from "../state.js";
-import { render, can } from "../app-core.js";
+import { render, can, dayHeader } from "../app-core.js";
 import { pathFor } from "../routes.js";
 
 let finData = null;     // the escaped answer from /api/financials
@@ -18,7 +18,7 @@ export async function loadFinancials() {
   finAsking = true;
   const asked = state;
   try {
-    const res = await fetch("/api/financials");
+    const res = await fetch("/api/financials", { headers: dayHeader() });
     const data = await readJson(res);
     if (!res.ok) throw new Error(data.error || "Couldn't load the financials.");
     finData = escDeep(data);
@@ -155,7 +155,7 @@ export const views = {
     return `
       <div class="page-head"><h1>Financials</h1>
         <div class="head-actions">
-          <a class="btn secondary small" href="/api/financials.csv" download>Download CSV</a>
+          <a class="btn secondary small" href="/api/financials.csv?today=${dayHeader()["X-Duracash-Today"]}" download>Download CSV</a>
           <button class="btn secondary small" data-action="fin-print"${f ? "" : " disabled"}>Print or save as PDF</button>
         </div>
       </div>

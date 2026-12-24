@@ -103,7 +103,7 @@ def month_summary(state: dict[str, Any], year: int, month: int) -> tuple[str, st
     sent, paid, days, follow = [], [], [], 0
     for job in state.get("jobs", []):
         for inv in job.get("invoices", []):
-            d = _day(inv.get("sent_at"))
+            d = _day(domain.sent_day(inv))   # the sender's own day, as Financials' months count it
             # A pay app billed before Duracash (payapp_core) wasn't sent from here, nor was its payment recorded here.
             if inv.get("status") in LIVE and d and first <= d < nxt and not inv.get("imported"):
                 sent.append(inv)

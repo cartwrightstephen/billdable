@@ -2041,12 +2041,12 @@ class Handler(BaseHTTPRequestHandler):
         """Money > Financials: the company's picture as a bank asks for it (financials.py)."""
         with company_lock(user["company_id"]):
             state = load_company(user["company_id"])
-        self._json(200, financials.compute(state))
+        self._json(200, financials.compute(state, today=self._viewer_today()))
 
     def _g_financials_csv(self, m, user) -> None:
         with company_lock(user["company_id"]):
             state = load_company(user["company_id"])
-        f = financials.compute(state)
+        f = financials.compute(state, today=self._viewer_today())
         self._send(200, financials.to_csv(f).encode("utf-8"), "text/csv; charset=utf-8",
                    {"Content-Disposition": f'attachment; filename="financials-{f["as_of"]}.csv"'})
 
@@ -2421,7 +2421,7 @@ class Handler(BaseHTTPRequestHandler):
         with company_lock(ctx.company_id):
             state = load_company(ctx.company_id)
         try:
-            reply = helper.answer(_text(ctx.body, "q"), state, ctx.company_id, ctx.user["id"], _text(ctx.body, "view"), _text(ctx.body, "job_id"), user=ctx.user)
+            reply = helper.answer(_text(ctx.body, "q"), state, ctx.company_id, ctx.user["id"], _text(ctx.body, "view"), _text(ctx.body, "job_id"), user=ctx.user, today=self._page_day())
         except domain.GateError as exc:
             self._json(409, {"error": str(exc)})
             return

@@ -4,7 +4,7 @@ import { routeFromPath } from "../routes.js";
 import { readJson } from "../net.js";
 import { formDraft } from "../forms.js";
 import { state, me, currentView, currentJobId, clearSession, onSessionEnd } from "../state.js";
-import { render, renderLanding, nav, toast } from "../app-core.js";
+import { render, renderLanding, nav, toast, dayHeader } from "../app-core.js";
 import { openSupportingDocs } from "./paperwork.js";
 import { startPayApp } from "./payapps.js";
 
@@ -83,7 +83,7 @@ async function helperAsk(q, jobId = "", label = "") {
   try {
     const res = await fetch("/api/helper/ask", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...dayHeader() },
       body: JSON.stringify(helperAskBody(q, jobId)),
     });
     reply = await readJson(res);

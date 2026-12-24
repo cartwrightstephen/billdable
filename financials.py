@@ -61,7 +61,7 @@ def _job_aging(job: dict[str, Any], owed: int, today: date) -> list[tuple[str, i
     for inv in sent:
         paid = sum(p["amount_cents"] for p in job.get("payments", []) if p.get("invoice_id") == inv["id"])
         left = inv["amount_cents"] - paid - int(inv.get("short_pay_cents") or 0)
-        d = _day(inv.get("sent_at"))
+        d = _day(domain.sent_day(inv))
         rows.append([inv.get("number", ""), (today - d).days if d else 0, max(0, left)])
     loose = sum(p["amount_cents"] for p in job.get("payments", []) if not p.get("invoice_id"))
     for r in rows:
@@ -132,7 +132,7 @@ def compute(state: dict[str, Any], today: date | None = None) -> dict[str, Any]:
             # money, so it is listed by number rather than as $0.
             unpriced_cos += sum(1 for co in job.get("change_orders", []) if co.get("status") == "pending" and co.get("unpriced"))
         for inv in job.get("invoices", []):
-            d = _day(inv.get("sent_at"))
+            d = _day(domain.sent_day(inv))
             if inv.get("status") in BILLED and d and d >= first_month:
                 gross = int(inv.get("gross_cents", inv["amount_cents"] + inv.get("retainage_cents", 0)))
                 key = f"{d.year:04d}-{d.month:02d}"
