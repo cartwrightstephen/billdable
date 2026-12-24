@@ -181,6 +181,94 @@ export default async function ({ BASE, step, browser, errors, signedInPage, sign
     await p.context().close();
   });
 
+  await step("Georgia: the retainage's final waiver stays out when it is taken off the closeout documents, and when the retainage is billed", async () => {
+    const p = await signedInPage({ width: 390, height: 844 });
+    const { id, inv } = await submitted(p, `Retainage waiver ${Date.now()}`, { contract_cents: 1_000_000 });
+    ok(await api(p, `/api/jobs/${id}/match-payment`, { amount_cents: inv.amount_cents, reference: "first", invoice_id: inv.id }));
+    const line = (await read(p, id)).sov.lines[0].id;
+    ok(await api(p, `/api/jobs/${id}/sov-progress`, { done: { [line]: "1" } }));
+    const last = (await read(p, id)).invoices.at(-1);
+    for (const item of last.packet) await api(p, `/api/jobs/${id}/resolve/${item.id}`, { reason: "On file" });
+    await signFirst(p, id);
+    await onPaper(p, id, last.id);
+    ok(await api(p, `/api/jobs/${id}/match-payment`, { amount_cents: last.amount_cents, reference: "second", invoice_id: last.id }));
+    ok(await api(p, `/api/jobs/${id}/done`, { notes: "", today: day() }));
+    const closeout = (await read(p, id)).closeout_packet, final = closeout.find((i) => i.waiver_kind || /waiver/i.test(i.label));
+    for (const item of closeout) if (item !== final) await api(p, `/api/jobs/${id}/resolve/${item.id}`, { reason: "On file" });
+    const up = await p.evaluate(async ([id, item]) => (await fetch(`/api/import/file?job=${id}&file=1&kind=waiver&attach=${item}`,
+      { method: "POST", headers: { "Content-Type": "application/pdf", "X-Filename": "Final waiver.pdf" }, body: "%PDF-1.4 smoke" })).status, [id, final.id]);
+    assert.equal(up, 200);
+    ok(await api(p, `/api/jobs/${id}/packet-confirm/${final.id}`, { answer: "conditional", looked: true }));
+    // This server sends no email, so a request here is marked not sent: the waiver was handed over on paper.
+    ok(await api(p, `/api/jobs/${id}/waiver-signed/retainage`, { waiver_answer: "yes", waiver_kind: "final", waiver_dated_on: day(4) }));
+    const clocks = async () => (ok(await api(p, "/api/compliance")).jobs.find((x) => x.job_id === id)).waiver_clocks.length;
+    assert.equal(await clocks(), 1);
+    // Off the closeout documents, by its own button there.
+    const card = p.locator("#waiver-said-card");
+    await p.goto(`${BASE}/money/packet/${id}/closeout`);
+    await card.locator('[data-what="returned"]').waitFor();
+    await p.locator(`[data-action="packet-detach"][data-item="${final.id}"]`).click();
+    await p.locator(`[data-action="packet-detach"][data-item="${final.id}"]`).waitFor({ state: "detached" });
+    await card.locator('[data-what="returned"]').waitFor();
+    assert.equal(await clocks(), 1, "it is still out");
+    // Billed on a pay app: nothing is held any more, and the waiver is still out.
+    ok(await api(p, `/api/jobs/${id}/resolve/${final.id}`, { reason: "On file" }));
+    ok(await api(p, `/api/jobs/${id}/retainage-release`, { stage: "final" }));
+    const rel = (await read(p, id)).invoices.at(-1);
+    for (const item of rel.packet) if (!item.present) await api(p, `/api/jobs/${id}/resolve/${item.id}`, { reason: "On file" });
+    await signFirst(p, id);
+    await onPaper(p, id, rel.id);
+    assert.equal((await read(p, id)).money.retainage_open_cents, 0);
+    await p.goto(`${BASE}/money/packet/${id}/closeout`);
+    await card.locator('[data-what="returned"]').waitFor();
+    assert.equal(await card.locator('[data-what="settled"]').count(), 0, "the release pay app isn't paid");
+    assert.equal(await clocks(), 1);
+    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "no sideways scroll on a phone");
+    ok(await api(p, `/api/jobs/${id}/match-payment`, { amount_cents: rel.amount_cents, reference: "retainage", invoice_id: rel.id }));
+    assert.equal(await clocks(), 0, "paid in full");
+    await p.context().close();
+  });
+
+  await step("Georgia: lien dates saved from a page opened earlier leave a typed waiver alone, and leaving Georgia or deleting asks first", async () => {
+    const p = await signedInPage({ width: 1024, height: 800 });
+    const j = await job(p, `Two tabs ${Date.now()}`);
+    const old = await openCard(p, j.id);   // opened before any waiver was typed
+    const q = await p.context().newPage();
+    const now = await openCard(q, j.id);
+    await now.locator('[data-field="waiver_signed_on"]').fill(day(20));
+    await now.locator('[data-action="compliance-lien-save"]').click();
+    await affidavits(now).first().waitFor();
+    const typed = async () => (ok(await api(q, "/api/compliance")).jobs.find((x) => x.job_id === j.id)).waiver_clocks.map((c) => c.sent_on || c.starts || c.dated_on || "one").length;
+    await old.locator('[data-field="last_furnished_on"]').fill(day(2));
+    const saved = p.waitForResponse((r) => r.url().includes("/api/compliance/liens/"));
+    await old.locator('[data-action="compliance-lien-save"]').click();
+    assert.equal((await saved).status(), 200);
+    assert.equal(await typed(), 1, "the other page's waiver is still there");
+    // The box changed on a page that shows another date than the one saved: refused beside it.
+    ok(await api(q, `/api/compliance/liens/${j.id}`, { waiver_signed_on: day(21), waiver_was: day(20) }));
+    const box = p.locator(`[data-form-key="lien-${j.id}"] [data-field="waiver_signed_on"]`);
+    await box.fill(day(5));
+    await old.locator('[data-action="compliance-lien-save"]').click();
+    await old.getByText("has changed since this page was opened").first().waitFor();
+    assert.equal(await typed(), 1);
+    // Another state on the lien dates: said first. No leaves it, yes saves it.
+    const fresh = await openCard(q, j.id);
+    await fresh.locator('[data-field="state"]').fill("NY");
+    await fresh.locator('[data-action="compliance-lien-save"]').click();
+    await confirmDialog(q).getByText("still holds a lien waiver").waitFor();
+    await confirmDialog(q).locator(".confirm-actions .btn.secondary").click();
+    assert.equal(await typed(), 1);
+    // Deleting the job: the usual question, then this one.
+    await q.goto(`${BASE}/jobs/${j.id}`);
+    await q.locator('[data-action="toggle-form"][data-form="editjob"]').click();
+    await q.locator('[data-action="delete-job"]').click();
+    await confirmDialog(q).locator(".confirm-actions .btn:not(.secondary)").click();
+    await confirmDialog(q).getByText("If the job is deleted").waitFor();
+    await confirmDialog(q).locator(".confirm-actions .btn:not(.secondary)").click();
+    await q.waitForFunction(async (id) => !(await (await fetch("/api/state")).json()).jobs.some((x) => x.id === id), j.id);
+    await p.context().close();
+  });
+
   await step("Georgia: pulling back before the waiver question is answered asks it there, and a No can be corrected", async () => {
     const p = await signedInPage({ width: 1024, height: 800 });
     const { id, inv } = await submitted(p, `Pulled first ${Date.now()}`);

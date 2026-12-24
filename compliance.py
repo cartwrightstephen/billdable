@@ -449,6 +449,21 @@ def _loose_affidavit(state: dict[str, Any], job_id: str) -> dict[str, Any]:
     return {"filed_on": "" if any(t.get("filed") for t in mine) else done, "skipped": AFFIDAVIT in (saved.get("skipped") or []) and not mine}
 
 
+def _stale_box(saved: str, body: dict[str, Any], on: str, settled: bool) -> bool:
+    """Whether the waiver date box is to be left alone: the person didn't change it, or the page sent no
+    waiver_was (what the box was showing) with a blank. One changed on a page that showed another date than the
+    one saved now is refused: it would delete or change a waiver the person hasn't seen."""
+    if body.get("waiver_another") is True:
+        return not on
+    was = _text(body, "waiver_was") if "waiver_was" in body else None
+    if on == saved or on == was or not on and was is None:
+        return True
+    if saved and was != saved and not (was is None and settled):
+        message = "The waiver date saved here has changed since this page was opened. Open the page again, then enter it."
+        raise _gate(message, {"waiver_signed_on": message})
+    return False
+
+
 def _keep_typed(state: dict[str, Any], job_id: str, on: str, another: bool) -> list[dict[str, Any]]:
     """The typed waivers with the box's date saved. A changed date corrects the last one, unless it is
     another waiver, or that one's affidavit is done with or it has ended: then it is a new one beside it."""
@@ -534,8 +549,14 @@ def set_job_liens(state: dict[str, Any], job_id: str, body: dict[str, Any], acto
     out["skipped"] = [k for k in out["skipped"] if k != AFFIDAVIT] + ([AFFIDAVIT] if was_loose["skipped"] else [])
     if was_loose["filed_on"]:
         done[AFFIDAVIT] = was_loose["filed_on"]
-    out["waivers"] = _keep_typed(state, job_id, out["waiver_signed_on"] if "waiver_signed_on" in body else str(saved.get("waiver_signed_on") or ""), body.get("waiver_another") is True)
-    out["waiver_signed_on"] = out["waivers"][-1]["dated_on"] if out["waivers"] and (out["waiver_signed_on"] or "waiver_signed_on" not in body) else ""
+    boxed = str(saved.get("waiver_signed_on") or "")
+    typed_now = typed_waivers(state, job_id)
+    leave = "waiver_signed_on" not in body or _stale_box(boxed, body, out["waiver_signed_on"], bool(typed_now) and any(typed_now[-1].get(k) for k in ("filed", "skipped", "ended")))
+    if leave:
+        out["waivers"], out["waiver_signed_on"] = [dict(t) for t in typed_now], boxed
+    else:
+        out["waivers"] = _keep_typed(state, job_id, out["waiver_signed_on"], body.get("waiver_another") is True)
+        out["waiver_signed_on"] = out["waivers"][-1]["dated_on"] if out["waivers"] and out["waiver_signed_on"] else ""
     change = body["affidavit"] if isinstance(body.get("affidavit"), dict) else None
     if change is None:   # a page open since before sends the job's one mark: taken only where one waiver can be meant
         had = (saved.get("done") or {}).get(AFFIDAVIT, ""), AFFIDAVIT in (saved.get("skipped") or [])
@@ -564,6 +585,8 @@ def set_job_liens(state: dict[str, Any], job_id: str, body: dict[str, Any], acto
         out["later_work"] = later
     out["updated_at"], out["updated_by"] = _now(), actor
     import prompt_pay
+    from domain import job_state, stop_waivers
+    gone = stop_waivers(state, job, body.get("waivers_stop_ok") is True, "the job is no longer in Georgia") if (code or job_state(job)) != "GA" else ""
     late_before = prompt_pay.late_now(state, job, today)   # who owns it is a prompt pay answer too
     if change:
         _set_affidavit(state, job, out, change, actor, today)
@@ -573,7 +596,7 @@ def set_job_liens(state: dict[str, Any], job_id: str, body: dict[str, Any], acto
     if "owner" in body:
         jobowner.keep(job, owner=said)
     prompt_pay.mark_newly_late(state, job, late_before, today)
-    _audit(state, job_id, "lien_dates_update", f"{actor} updated the lien dates.", actor)
+    _audit(state, job_id, "lien_dates_update", f"{actor} updated the lien dates.{gone}", actor)
     return out
 
 
@@ -648,7 +671,7 @@ def job_liens(state: dict[str, Any], job: dict[str, Any], today: date) -> dict[s
     inputs["last_furnished_on"] = saved.get("last_furnished_on") or last
     m = job_money(job)
     owed = (m["outstanding_cents"] + m["retainage_open_cents"] + m["unbilled_completed_cents"]) > 0
-    out = {"job_id": job["id"], "job": job.get("name", ""), "payer_id": job.get("payer_id", ""), "state": code, "state_name": rules["name"] if rules else "",
+    out = {"job_id": job["id"], "closed": bool(job.get("closed")), "job": job.get("name", ""), "payer_id": job.get("payer_id", ""), "state": code, "state_name": rules["name"] if rules else "",
            "supported": bool(rules), "statute": rules["statute"] if rules else "", "counting": rules["counting"] if rules else "",
            "tier": tier, "tier_from": tier_from, "owner": who["owner"], "public": who["public"], "ask_owner": bool(rules) and not who["owner"],
            "bond": liens.bond_steps(tier, saved.get("bond")) if rules and who["public"] else [], "bond_note": liens.BOND_NOTE + (" " + liens.BOND_PRIME if tier == "owner" else ""),
@@ -707,6 +730,11 @@ def _affidavit_rows(state: dict[str, Any], job: dict[str, Any], rules: dict[str,
     return rows or liens.deadlines(alone, {**inputs, "waiver_signed_on": "", "done": {}, "skipped": []}, today, remind)
 
 
+def _finished_with_a_waiver_out(state: dict[str, Any]) -> list[dict[str, Any]]:
+    from domain import ga_waiver_clocks
+    return [j for j in state.get("jobs", []) if j.get("closed") and any(not c["filed_on"] for c in ga_waiver_clocks(state, j))]
+
+
 # ---------- the page ----------
 
 def view(state: dict[str, Any], today: date | None = None) -> dict[str, Any]:
@@ -731,7 +759,7 @@ def view(state: dict[str, Any], today: date | None = None) -> dict[str, Any]:
     open_jobs = [j for j in state.get("jobs", []) if not j.get("closed")]
     return {"types": [{"key": k, "label": v["label"], "sensitive": v["sensitive"], "expires": v["expires"], "no_number": bool(v.get("no_number"))} for k, v in DOC_TYPES.items()],
             "tiers": [[k, v] for k, v in liens.TIERS.items()], "owners": [[k, v] for k, v in jobowner.OWNERS.items()], "states": sorted(liens.STATE_RULES), "remind_days": days,
-            "docs": docs, "requirements": reqs, "jobs": [job_liens(state, j, today) for j in open_jobs],
+            "docs": docs, "requirements": reqs, "jobs": [job_liens(state, j, today) for j in [*open_jobs, *_finished_with_a_waiver_out(state)]],
             "warnings": {j["id"]: w for j in open_jobs for w in [payapp_warnings(state, j, today)] if w},
             "not_legal_advice": liens.NOT_LEGAL_ADVICE, "today": today.isoformat()}
 
@@ -798,9 +826,12 @@ def reminder_items(state: dict[str, Any], today: date, jobs: dict[str, dict[str,
             named = " naming them as additional insured" if r.get("additional_insured") else ""
             item(f"req:{r['id']}:{status}", f"{_payer_name(state, r['payer_id'])} needs a {DOC_TYPES[r['type']]['label']}{named}; "
                  f"{'the one on file has expired' if status == 'expired' else 'none is on file'}.", job)
-    for job in jobs.values():
+    finished = _finished_with_a_waiver_out(state)   # only their waivers are reminded of
+    for job in [*jobs.values(), *finished]:
         picture = job_liens(state, job, today)
         for row in picture["deadlines"]:
+            if job in finished and not row.get("typed"):
+                continue
             if row["key"] == AFFIDAVIT and not row.get("typed"):
                 continue   # the To Do and the daily email carry a pay app's own waiver (domain/gawaivers.py)
             # An optional step (the preliminary notice) shows on the page but doesn't nag.

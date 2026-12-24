@@ -8,6 +8,7 @@
 // client needs a certificate of insurance and the one on file has expired. It never blocks.
 import { unesc, escDeep, fmtDate } from "../format.js";
 import { askConfirm } from "../dom.js";
+import { postUnlessWaiverOut } from "./waiversigned.js";
 import { field, formErrorLine, formValues, clearForm, tickBox, keptFileInput, chosenFile } from "../forms.js";
 import { readJson, sendFile, setNetBanner, ALREADY } from "../net.js";
 import { state, me, currentView, onSessionEnd } from "../state.js";
@@ -261,7 +262,7 @@ export function jobLienCard(j, edit) {
       ${shown.length ? `<div class="table-wrap"><table class="compliance-table"><tr><th>Deadline</th><th>File by</th><th>Status</th><th></th></tr>
       ${shown.map(r => deadlineRow(j, r, edit)).join("")}</table></div>` : ""}${ended}`;
   return `<details class="card compliance-job" data-more="lien-${j.job_id}"${moreDetails[`lien-${j.job_id}`] ? " open" : ""}>
-    <summary><strong>${j.job}</strong> ${j.state ? `<span class="sub">${j.state}</span>` : ""} ${dueSoon ? `<span class="pill amber">${dueSoon} due soon</span>` : ""}</summary>
+    <summary><strong>${j.job}</strong> ${j.closed ? `<span class="sub">Finished, with a waiver still out.</span> ` : ""}${j.state ? `<span class="sub">${j.state}</span>` : ""} ${dueSoon ? `<span class="pill amber">${dueSoon} due soon</span>` : ""}</summary>
     ${body}${form}</details>`;
 }
 
@@ -284,26 +285,33 @@ export const views = {
 
 // ---------- actions ----------
 
+// The waiver date box, sent only when it was changed or is another waiver, with the date it was showing: a
+// page opened before someone else's save can't delete or change a waiver it never showed (set_job_liens).
+export function waiverBox(typed, shown) {
+  if (!("waiver_signed_on" in typed) || (typed.waiver_signed_on === shown && !typed.waiver_another)) return {};
+  return { waiver_signed_on: typed.waiver_signed_on, waiver_was: shown, ...(typed.waiver_another ? { waiver_another: true } : {}) };
+}
+
 function liensBody(jobId, change) {
   const j = (data.jobs || []).find(x => x.job_id === jobId);
   const saved = (j && j.saved) || {};
   const typed = document.querySelector(`[data-form-key="lien-${jobId}"]`) ? formValues(`lien-${jobId}`) : {};
-  const body = { state: "", tier: "", owner: "", first_furnished_on: "", last_furnished_on: "", noc_filed_on: "", contest_received_on: "", waiver_signed_on: "" };
+  const body = { state: "", tier: "", owner: "", first_furnished_on: "", last_furnished_on: "", noc_filed_on: "", contest_received_on: "" };
   for (const k of Object.keys(body)) body[k] = k in typed ? typed[k] : unesc(saved[k] || "");
   body.done = Object.fromEntries(Object.entries(saved.done || {}).map(([k, v]) => [unesc(k), unesc(v)]));
   body.skipped = (saved.skipped || []).map(unesc);
-  if (typed.waiver_another) body.waiver_another = true;
-  if (change) change(body);
+  if (change) change(body);   // a button on one row: the waiver date box stays out of it
+  else Object.assign(body, waiverBox(typed, unesc(saved.waiver_signed_on || "")));
   return body;
 }
 
-// One waiver's affidavit, or its end: nothing typed in the date box goes with it as another waiver.
-const markWaiver = (el, change) => (b) => { delete b.waiver_another; b.affidavit = { waiver: unesc(el.dataset.waiver), ...change }; };
+// One waiver's affidavit, or its end.
+const markWaiver = (el, change) => (b) => { b.affidavit = { waiver: unesc(el.dataset.waiver), ...change }; };
 
 async function saveLiens(el, change) {
   const jobId = unesc(el.dataset.job);
   const key = `lien-${jobId}`;
-  const r = await post(`/api/compliance/liens/${encodeURIComponent(jobId)}`, liensBody(jobId, change), { formKey: key });
+  const r = await postUnlessWaiverOut(`/api/compliance/liens/${encodeURIComponent(jobId)}`, liensBody(jobId, change), { formKey: key });
   if (r && r.ok) { took(r.data); render(); }
 }
 

@@ -1758,6 +1758,7 @@ def approve_and_send(
     if went:
         # Nobody is emailed, and no link to a client page is made: one is if a follow-up is sent.
         invoice["submitted"] = {**went, "at": utcnow(), "by": actor, "file_ids": _packet_file_ids(state, job, invoice)}
+        invoice["submitted"]["waivers"] = waivers_going(job, invoice["submitted"]["file_ids"], invoice.get("packet"), invoice.get("extra_record_ids"), invoice.get("excluded_file_ids"))
         job["external_status"] = went_status(invoice, payer)
         audit(state, job_id, "submitted_another_way",
               f"{actor} recorded {invoice['number']} for {money(invoice['amount_cents'])}: {submitted_text(invoice)}. Duracash emailed nobody.", actor)
@@ -1767,7 +1768,8 @@ def approve_and_send(
     files = _packet_file_ids(state, job, invoice)
     body = _pay_app_email(state, job, invoice, payer, files, actor, payer_link(invoice, link_base, company_id))
     _record_email(state, job_id, "pay_app", to, subject, body, actor, attachments=files, cc=_copy_list(payer),
-                  payapp_invoice_id=invoice["id"], extra={"day": own_day(today)} if own_day(today) else None)
+                  payapp_invoice_id=invoice["id"], extra={"waivers": waivers_going(job, files, invoice.get("packet"), invoice.get("extra_record_ids"), invoice.get("excluded_file_ids")),
+                                                                **({"day": own_day(today)} if own_day(today) else {})})
     audit(
         state,
         job_id,
@@ -2883,7 +2885,7 @@ def chase_retainage(state: dict[str, Any], job_id: str, actor: str = "duracash",
     )
     # What it asked for stays on the email: a Georgia waiver going with it waits for that sum (ga_waivers).
     _record_email(state, job_id, "retainage", to, subject, body, actor, attachments=files,
-                  payapp_invoice_id=newest["id"] if newest else None, extra={"retainage_asked_cents": amount, **({"day": own_day(today)} if own_day(today) else {})})
+                  payapp_invoice_id=newest["id"] if newest else None, extra={"retainage_asked_cents": amount, "waivers": waivers_going(job, files, closeout), **({"day": own_day(today)} if own_day(today) else {})})
     if override:
         job.setdefault("retainage_overrides", []).append({"by": actor, "at": utcnow(), "reason": override, "record_ids": [r["id"] for r in unconditional]})
         audit(state, job_id, "unconditional_override",
@@ -3737,6 +3739,11 @@ def today_rows(state: dict[str, Any], now: datetime | None = None, today: date |
                 if profiles.sensitive_item(item) else item.get("text")
             add(6, "inbox", job, "Inbox", "", (item.get("subject") or named or "An item").split("\n")[0][:100], "Add to This Job",
                 "/communications", item_id=item.get("id", ""), note=item.get("match_reason") or "", item_kind=item.get("kind") or "note")
+    # A finished job's waivers still out with the client: their 90 days go on (domain/gawaivers.py).
+    for job in state.get("jobs", []):
+        if job.get("closed"):
+            for row in affidavit_rows(state, job, today):
+                add(row.pop("rank"), row.pop("kind"), job, row.pop("label"), row.pop("tone"), row.pop("text"), "", perm=AFFIDAVIT_PERM, **{"path": "/jobs/compliance", **row})
     # What the job records should have and don't (Stephen, Nov 26): a business day with no job
     # record on a job being worked, and a signed change order with no work recorded against it.
     dismissed = state.get("dismissed_rows") or {}
@@ -6988,7 +6995,7 @@ def _new_job_schedule(raw_lines: Any, op_pct: Any, contract_cents: Any) -> tuple
     return schedule, ""
 
 
-def edit_job(state: dict[str, Any], job_id: str, updates: dict[str, Any], actor: str = "owner") -> dict[str, Any]:
+def edit_job(state: dict[str, Any], job_id: str, updates: dict[str, Any], actor: str = "owner", waivers_stop_ok: bool = False) -> dict[str, Any]:
     """Fix a job's name, address or contract number at any time. The contract amount can change
     only before the first pay app, and only without a schedule of values (change that schedule
     instead); a job on its one automatic lump-sum line can change it until a pay app is sent, and
@@ -7006,6 +7013,7 @@ def edit_job(state: dict[str, Any], job_id: str, updates: dict[str, Any], actor:
     has_pay_apps = any(i.get("status") != "void" for i in job.get("invoices", []))
     changes: list[str] = []
     problems: dict[str, str] = {}
+    lived = {k: job[k] for k in ("address", "address_parts") if k in job}
 
     for key, label in (("name", "Job name"), ("address", "Job address"), ("contract_number", "Contract number")):
         if key not in updates or (key == "address" and any(k in updates for k in ("street", "city", "state", "zip"))):
@@ -7136,6 +7144,15 @@ def edit_job(state: dict[str, Any], job_id: str, updates: dict[str, Any], actor:
                 redraft = open_draft
 
     _refuse("The job was not changed.", problems)
+    # A new address outside Georgia, with a waiver still out: said first (stop_waivers).
+    if {k: job[k] for k in ("address", "address_parts") if k in job} != lived and job_law(state, job) != "GA":
+        moved = {k: job.pop(k) for k in ("address", "address_parts") if k in job}
+        job.update(lived)
+        gone = stop_waivers(state, job, waivers_stop_ok, "the job is no longer in Georgia")
+        job.pop("address_parts", None)
+        job.update(moved)
+        if gone:
+            changes[-1] += f".{gone[:-1]}"
     if redraft:
         # The open draft is the next pay app: drafted again at the new percent, keeping its number and paperwork.
         redraft["status"] = "void"
@@ -7154,20 +7171,21 @@ def _signed_cos(job: dict[str, Any]) -> int:
     return sum(co["amount_cents"] for co in job["change_orders"] if co["status"] == "approved")
 
 
-def delete_job(state: dict[str, Any], job_id: str, actor: str = "owner") -> None:
+def delete_job(state: dict[str, Any], job_id: str, actor: str = "owner", waivers_stop_ok: bool = False) -> None:
     """Delete a job created by mistake. A job can go while nothing was billed on it: no
     payments, and no pay apps other than drafts deleted before they went out (R3-09);
     anything billed stays on the record and the job is finished instead."""
     job = _job(state, job_id)
     if not can_delete_job(job):
         raise GateError(f"{job['name']} has a pay app that went out or a payment, even if it was taken back since, so it can't be deleted. Finish it instead.")
+    gone = stop_waivers(state, job, waivers_stop_ok, "the job is deleted")
     drafts = len(job.get("invoices") or [])
     from . import profiles
     profiles.keep_closed(state, job)
     state["jobs"] = [j for j in state["jobs"] if j["id"] != job_id]
     state["daily_records"] = [r for r in state.get("daily_records", []) if r.get("job_id") != job_id]
     had = f"{drafts} deleted draft{'s' if drafts != 1 else ''}" if drafts else "no pay apps"
-    audit(state, job_id, "delete_job", f"{actor} deleted {job['name']} ({job['code']}), which had {had}.", actor)
+    audit(state, job_id, "delete_job", f"{actor} deleted {job['name']} ({job['code']}), which had {had}.{gone}", actor)
 
 
 def can_delete_job(job: dict[str, Any]) -> bool:

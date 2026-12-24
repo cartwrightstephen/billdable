@@ -222,7 +222,7 @@ class ItsOwnAffidavit(unittest.TestCase):
 
     def test_a_second_typed_waiver_and_one_paid_or_given_back(self):
         state, job, _ = on_paper(answer="no")
-        put = lambda on, **more: compliance.set_job_liens(state, job["id"], {"waiver_signed_on": on, **more}, "Pat", D("2026-12-01"))
+        put = lambda on, **more: compliance.set_job_liens(state, job["id"], {"waiver_signed_on": on, "waiver_was": compliance.job_liens(state, job, D("2026-12-01"))["saved"].get("waiver_signed_on", ""), **more}, "Pat", D("2026-12-01"))
         dates = lambda: [r["from_on"] for r in table(state, job, "2026-12-01")]
         put("2026-10-01")
         put("2026-10-02")
@@ -303,6 +303,7 @@ class FromBefore(unittest.TestCase):
         approve_help.sign_all(state, job["id"])
         domain.submit_another_way(state, job["id"], {"how": "portal", "name": "Textura", "on": domain.local_today()}, "Pat")
         inv.update(sent_on="2026-10-05", sent_at="2026-10-05T15:00:00+00:00")
+        inv["submitted"]["at"] = inv["sent_at"]
         inv["waiver_signed"]["said"].append({**self.YES, "dated_on": "2026-10-04", "at": "2026-10-06T10:00:00+00:00"})
         self.assertEqual([c[0] for c in clock(state, job)], ["2026-09-10", "2026-10-04"])
         inv["waiver_signed"]["settled"] = {"what": "replaced", "by": "Pat", "at": "2026-10-07T10:00:00+00:00"}
@@ -431,9 +432,9 @@ class History:
 
     def step(self):
         app, status = self.inv["id"], self.inv["status"]
-        does = ["typed", "affidavit", "undo", "end_typed"]
+        does = ["typed", "affidavit", "undo", "end_typed", "elsewhere"]
         if status in domain.DRAFT_STATUSES:
-            does += ["send"] * 5
+            does += ["send"] * 5 + ["remake"] * 2
         elif status in {"sent", "approved"}:
             does += ["revise"] * 3 + ["pull_back", "pay", "part"]
         elif status == "partial":
@@ -444,6 +445,38 @@ class History:
             does += ["next"] * 4
         what = self.r.choice(does)
         self.log.append((what, getattr(self, what)()))
+
+    def remake(self):
+        """The draft is made again (the retainage percent changes): another pay app under the same number."""
+        before = self.inv["id"]
+        domain.edit_job(self.state, self.job["id"], {"retainage_pct": 1 - int(self.job.get("retainage_pct") or 0)}, "Pat")
+        self.inv = draft(self.job)
+        for w in self.live(before):
+            w["app"] = self.inv["id"]
+
+    def elsewhere(self):
+        """Done to the job, not to a waiver: nothing about the waivers may move."""
+        what = self.r.choice(["records", "owner", "client", "stale", "leave", "delete"])
+        if what == "records":
+            for rec in [x for x in self.job.get("records", []) if x["kind"] == "waiver"][-1:]:
+                domain.edit_record(self.state, self.job["id"], rec["id"], "Not that", "photo", "Owner")
+        elif what == "owner":
+            compliance.set_job_liens(self.state, self.job["id"], {"owner": self.r.choice(["public", "private", "federal"]), "tier": "contractor"}, "Pat")
+        elif what == "client":
+            domain.update_payer(self.state, self.job["payer_id"], {"name": f"Client {len(self.log)}"}, "Pat")
+        elif what == "stale":   # a page opened before any was typed
+            compliance.set_job_liens(self.state, self.job["id"], {"waiver_signed_on": "", "last_furnished_on": "2026-06-01"}, "Pat")
+        elif self.live():
+            still = json.dumps(self.state)
+            try:
+                domain.edit_job(self.state, self.job["id"], {"address": "12 Main St, Rochester, NY 14604"}, "Pat") if what == "leave" else domain.delete_job(self.state, self.job["id"], "Pat")
+                assert not [w for w in self.live() if not w["filed"]], "gone without a word"
+            except domain.GateError:
+                pass
+            self.state = json.loads(still)
+            self.job = self.state["jobs"][0]
+            self.inv = next(i for i in self.job["invoices"] if i["id"] == self.inv["id"])
+        return what
 
     def revise(self):
         domain.revise_sent_pay_app(self.state, self.job["id"], self.inv["id"], "Wrong quantity", "Pat")
@@ -500,7 +533,7 @@ class History:
         w["start"] = min(dated, D(domain.local_today()) if w["id"][0] == "x" or self.replaced_id(w) else self.went)
 
     def replaced_id(self, w):
-        return next((r.get("replaces") for r in self.inv["waiver_signed"]["waivers"] if r["id"] == w["id"]), "")
+        return next((r.get("replaces") for r in (self.inv.get("waiver_signed") or {}).get("waivers", []) if r["id"] == w["id"]), "")
 
     def typed(self):
         on = self.day().isoformat()

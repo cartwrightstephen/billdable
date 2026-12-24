@@ -4943,7 +4943,7 @@ def _edit_job(h, st, j, i, c):
         updates["contract_cents"] = _number(body, "contract_cents", "the contract amount", 0)
     if "retainage_pct" in body:
         updates["retainage_pct"] = _number(body, "retainage_pct", "the retainage percent", 0)
-    domain.edit_job(st, j, updates, c.actor)
+    domain.edit_job(st, j, updates, c.actor, waivers_stop_ok=body.get("waivers_stop_ok") is True)
     if any(k in body for k in ("street", "city", "state", "zip", "address")):
         _zip_warning(c)
 
@@ -5199,7 +5199,7 @@ JOB_ACTIONS = {
     "dismiss-row": (False, _dismiss_row),
     "paperwork": (False, lambda h, st, j, i, c: domain.set_job_paperwork(st, j, c.body, c.actor,
                                                                          may_override=profiles.has_perm(c.user, "send_payapps", st))),
-    "delete": (False, lambda h, st, j, i, c: domain.delete_job(st, j, c.actor)),
+    "delete": (False, lambda h, st, j, i, c: domain.delete_job(st, j, c.actor, waivers_stop_ok=c.body.get("waivers_stop_ok") is True)),
     # The New job record form: the Diary and the day's details, and each document section (T11, T12, M1).
     # A quantity past what its line has left asks first (gate_over; over_ok records it anyway, Nov 26).
     # A New job record can re-file an upload still waiting for its form, so it is held to the same rule.

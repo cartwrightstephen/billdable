@@ -5,7 +5,8 @@
 import { unesc, fmtDate } from "../format.js";
 import { field, formErrorLine, refuseForm, formValues, draftValue } from "../forms.js";
 import { formOpen } from "../state.js";
-import { may, can, post } from "../app-core.js";
+import { may, can, post, showRefused } from "../app-core.js";
+import { askConfirm } from "../dom.js";
 
 const KINDS = [["interim", "Interim waiver (progress payment)"], ["final", "Final waiver"]];
 const mayUse = () => may("waiver-signed") || can("send_waivers");   // profiles.JOB_ACTION_ALSO
@@ -37,12 +38,21 @@ function replacedFields(key, others) {
     ${dateFields(key, {}, "", "the first waiver's date, the safest day").map(html => `<div data-waiver-new${now ? " hidden" : ""}>${html}</div>`).join("")}`;
 }
 
+// A save that would stop the 90 days of a waiver still out showing (the job leaves Georgia, or is deleted;
+// gawaivers.stop_waivers): the server names it, and it goes only with a yes.
+export async function postUnlessWaiverOut(path, body, opts = {}, yes = "Save anyway") {
+  const r = await post(path, body, { ...opts, ownRefusal: true });
+  if (!r || r.status !== 409) return r;
+  if (!r.data.waivers_stop) { if (!Object.keys(r.data.fields || {}).length || !opts.formKey) showRefused(r.data); return r; }
+  return (await askConfirm(r.data.error, yes, true)) ? post(path, { ...body, waivers_stop_ok: true }, opts) : r;
+}
+
 // On a pay app that went (inv), or on the closeout documents for the retainage (inv null): each waiver by
 // itself, with what became of it, and a question for each version nobody has answered for.
 export function waiverSignedCardHtml(j, inv) {
   const out = inv ? inv.waiver_out : j.retainage_waiver_out, list = (inv ? inv.waiver_list : j.retainage_waiver_list) || [], asks = (inv && inv.waiver_asks) || [];
-  if (!j.waiver_georgia || !mayUse() || j.closed) return "";
-  if (inv ? inv.waiver_out === undefined : !(j.money && j.money.retainage_open_cents > 0)) return "";
+  if (!j.waiver_georgia || !mayUse() || (j.closed && !out)) return "";
+  if (inv ? inv.waiver_out === undefined : !(j.money && j.money.retainage_open_cents > 0) && !out && !list.some(w => w.ended && w.ended.what === "settled")) return "";
   const which = inv ? inv.id : "retainage";
   const back = !!inv && ["void", "draft", "awaiting_approval"].includes(inv.status);
   const attrs = (id) => `data-id="${j.id}" data-which="${which}" data-waiver="${id}"`;
@@ -58,7 +68,7 @@ export function waiverSignedCardHtml(j, inv) {
   const questions = asks.map((a, n) => ask(a.id, `Was a${many ? " new" : ""} lien waiver signed for ${many ? `the version ${a.words}` : "this pay app"}, on paper or in their portal? ${n ? "" : "In Georgia a signed waiver can take effect 90 days after its date even if you aren't paid."}`, n === 0));
   const one = (w) => {
     const change = `waiver-said-${which}-${w.id}`, swap = `waiver-replace-${which}-${w.id}`, others = list.filter(o => o.live && o.id !== w.id);
-    const line = w.ended ? `${w.label}: ${w.ended.what === "returned" ? "the client gave it back" : `the client took another in its place${w.ended.replaced_by ? ` (${w.ended.replaced_by})` : ""}`}, recorded by ${w.ended.by} ${fmtDate(w.ended.at)}.`
+    const line = w.ended ? `${w.label}: ${w.ended.what === "returned" ? "the client gave it back" : w.ended.what === "settled" ? "nothing more is owed on it" : `the client took another in its place${w.ended.replaced_by ? ` (${w.ended.replaced_by})` : ""}`}, recorded by ${w.ended.by} ${fmtDate(w.ended.at)}.`
       : w.answer === "no" && !w.live ? `No lien waiver was signed, recorded by ${w.by} ${fmtDate(w.at)}.`
       : `${w.label}${w.filed_on ? `, affidavit of nonpayment filed ${fmtDate(w.filed_on)}` : ""}.${w.assumed ? " Its own date isn't known, so its days are counted from the first one's: enter it if you can."
         : !w.date_known ? " If the date on the waiver is earlier, enter it: the 90 days may count from it." : ""}`;
@@ -66,7 +76,7 @@ export function waiverSignedCardHtml(j, inv) {
       ${w.old ? `<p class="sub">Duracash used to keep one answer for the pay app, and worked this out from it. Check it, and change it if it isn't right.</p>` : ""}
       ${formOpen[change] ? form(change, w.id, "waiver-said-save", waiverSaidFields(change, w, { answer: w.live ? "yes" : "" }))
       : formOpen[swap] ? form(swap, w.id, "waiver-replaced-save", replacedFields(swap, others))
-      : `<div class="form-inline">${toggle(change, "Change")}${w.ended ? settle(w.id, "", "It is still with the client") : ""}${w.live ? settle(w.id, "returned", "The client gave it back") + toggle(swap, "Another waiver replaced it") : ""}</div>`}</div>`;
+      : `<div class="form-inline">${toggle(change, "Change")}${w.ended ? settle(w.id, "", "It is still with the client") : ""}${w.live ? settle(w.id, "returned", "The client gave it back") + toggle(swap, "Another waiver replaced it") + (!inv && !j.retainage_waiver_owed ? settle(w.id, "settled", "Nothing more is owed on it") : "") : ""}</div>`}</div>`;
   };
   const shown = list.filter(w => w.went || w.answer);
   const retKey = `waiver-said-${which}-new`;

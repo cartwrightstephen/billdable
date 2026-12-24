@@ -81,6 +81,25 @@ test("the affidavit rows are each waiver's own", async () => {
   assert.match(html, /This is another waiver: keep the one dated Oct 1, 2026 too/);
 });
 
+test("the retainage's card shows while a waiver is out, whatever is still held, and takes that nothing more is owed", () => {
+  const j = (extra) => gaJob({ money: { retainage_open_cents: 0 }, retainage_waiver_list: [w({ id: "e:1" })], retainage_waiver_out: true, retainage_waiver_owed: true, ...extra });
+  assert.match(waiverSignedCardHtml(j(), null), /Interim waiver dated Sep 10, 2026[\s\S]*gave it back/);
+  assert.doesNotMatch(waiverSignedCardHtml(j(), null), /Nothing more is owed/, "the release pay app is unpaid");
+  assert.match(waiverSignedCardHtml(j({ retainage_waiver_owed: false }), null), /data-what="settled"[^>]*>Nothing more is owed on it/);
+  assert.match(waiverSignedCardHtml(j({ closed: true }), null), /gave it back/, "a finished job too");
+  const ended = w({ id: "e:1", live: false, ended: { what: "settled", by: "Pat", at: "2026-10-02", replaced_by: "" } });
+  assert.match(waiverSignedCardHtml(j({ retainage_waiver_out: false, retainage_waiver_owed: false, retainage_waiver_list: [ended] }), null), /nothing more is owed on it, recorded by Pat[\s\S]*still with the client/);
+  assert.equal(waiverSignedCardHtml(j({ retainage_waiver_out: false, retainage_waiver_list: [] }), null), "");
+});
+
+test("the lien dates send the waiver date only when it was changed, with what the box showed", async () => {
+  const { waiverBox } = await import("../../static/js/views/compliance.js");
+  assert.deepEqual(waiverBox({ waiver_signed_on: "2026-10-01" }, "2026-10-01"), {});
+  assert.deepEqual(waiverBox({}, "2026-10-01"), {});
+  assert.deepEqual(waiverBox({ waiver_signed_on: "" }, "2026-10-01"), { waiver_signed_on: "", waiver_was: "2026-10-01" });
+  assert.deepEqual(waiverBox({ waiver_signed_on: "2026-10-01", waiver_another: "on" }, "2026-10-01"), { waiver_signed_on: "2026-10-01", waiver_was: "2026-10-01", waiver_another: true });
+});
+
 test("accepting a short pay with a waiver out says its days stop showing", async () => {
   const { shortPayCardHtml } = await import("../../static/js/views/job.js");
   const state = await import("../../static/js/state.js");
@@ -88,6 +107,7 @@ test("accepting a short pay with a waiver out says its days stop showing", async
   const i = { id: "i1", number: "PA-1", amount_cents: 100000, remaining_cents: 1000, waiver_out: true };
   assert.match(shortPayCardHtml(gaJob(), i), /stop showing its 90 days\. If you may still claim the rest, ask a Georgia attorney first/);
   assert.doesNotMatch(shortPayCardHtml(gaJob(), { ...i, waiver_out: false }), /90 days/);
+  assert.match(shortPayCardHtml(gaJob({ retainage_waiver_out: true }), { ...i, waiver_out: false, retainage_release: { stage: "final" } }), /90 days/, "the request's waiver ends with its release");
   state.formOpen["shortpay-i1"] = false;
 });
 

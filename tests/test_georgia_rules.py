@@ -311,7 +311,7 @@ class NinetyDaysOnAWaiver(unittest.TestCase):
         counted = lambda: [r["counted"] for r in compliance.job_liens(state, job, D("2026-12-01"))["deadlines"] if r["key"] == "affidavit_nonpayment"]
         compliance.set_job_liens(state, job["id"], {"waiver_signed_on": "2026-09-25"}, "Pat")
         self.assertEqual(counted(), ["2026-12-09", "2026-12-24"])
-        compliance.set_job_liens(state, job["id"], {"waiver_signed_on": "2026-09-05"}, "Pat")
+        compliance.set_job_liens(state, job["id"], {"waiver_signed_on": "2026-09-05", "waiver_was": "2026-09-25"}, "Pat")
         self.assertEqual(counted(), ["2026-12-04", "2026-12-09"])
 
     def test_through_the_server(self):
