@@ -19,8 +19,8 @@ import { shortPayCardHtml, owedText, emailFailed, sendsTo } from "./job.js";
 import { beforeYouSendHtml, emailTextHtml, supportingDocsHtml, missingDocsHtml, softChecksHtml, softWaiting } from "./paperwork.js";
 import { sendConfirmText } from "../payapp-text.js";
 import { complianceSendWarningHtml } from "./compliance.js";   // the soft gate: an expired COI the client needs (compliance stream)
-import { sendWaysHtml, submittedHtml, figuresHtml, undoOutsideText } from "./another-way.js";   // submitted through a portal, on paper...
-import { clientTakes, submittedText, wentText } from "../submitted.js";
+import { sendWaysHtml, submittedHtml, figuresHtml, proofListHtml } from "./another-way.js";   // submitted through a portal, on paper...
+import { clientTakes, proofsOf, reviseText, submittedText, wentText, withdrawText } from "../submitted.js";
 import { importedNoteHtml, storedBackupHtml, payappRetainageHtml } from "./job-payapp-core.js";
 
 export { sendConfirmText, deleteDraftText } from "../payapp-text.js";
@@ -81,7 +81,7 @@ function pullBackHtml(j, i) {
   const key = `voidsent-${i.id}`;
   if (!formOpen[key]) return `<button class="btn small secondary danger-text" data-action="toggle-form" data-form="${key}" aria-expanded="false">${termText("Pull back this pay app…")}</button>`;
   return `<div class="pull-back" data-form-key="${key}"><h3>Pull back ${i.number}</h3>
-    <p class="sub">${termText("For a pay app that went out with a mistake.")} ${undoOutsideText(i) || `${j.payer.name || "The client"} is emailed that it is withdrawn;`} ${i.submitted ? "You" : "you"} can then bill again.</p>
+    <p class="sub">${termText("For a pay app that went out with a mistake.")} ${withdrawText(i, (what) => `${j.payer.name || "The client"} is emailed that ${what} is withdrawn.`)} You can then bill again.</p>
     ${formErrorLine(key)}<div class="form-row">
       ${field({ form: key, name: "reason", id: `voidsent-reason-${i.id}`, label: "Why pull it back", required: true, placeholder: "Wrong quantity on line 3", wide: true })}
       <button class="btn small danger" data-action="void-sent" data-id="${j.id}" data-inv="${i.id}">Pull back ${i.number}</button>
@@ -95,7 +95,7 @@ function reviseHtml(j, i) {
   const key = `revise-${i.id}`;
   if (!formOpen[key]) return `<button class="btn small secondary" data-action="toggle-form" data-form="${key}" aria-expanded="false">${termText("Revise this pay app…")}</button>`;
   return `<div class="revise-form" data-form-key="${key}"><h3>Revise ${i.number}</h3>
-    <p class="sub">${termText("It goes back to a draft with the same number, to correct and send again. The version that went out, its PDF and figures, stays in its history.")} ${undoOutsideText(i, true) || `${j.payer.name || "The client"} isn't emailed until you send it again,`} ${i.submitted ? "It" : "and it"} needs approving again.</p>
+    <p class="sub">${termText("It goes back to a draft with the same number, to correct and send again. The version that went out, its PDF and figures, stays in its history.")} ${reviseText(i, `${j.payer.name || "The client"} isn't emailed until you send it again.`)} It needs approving again.</p>
     ${formErrorLine(key)}<div class="form-row">
       ${field({ form: key, name: "reason", id: `revise-reason-${i.id}`, label: "What needs correcting", required: true, placeholder: "Quantity on line 3", wide: true })}
       <button class="btn small" data-action="revise" data-id="${j.id}" data-inv="${i.id}">Revise ${i.number}</button>
@@ -104,7 +104,7 @@ function reviseHtml(j, i) {
 }
 
 // Earlier versions of a pay app sent and then revised: each one's PDF as it went and its figures.
-function revisionsHtml(inv) {
+function revisionsHtml(j, inv) {
   const revs = inv.revisions || [];
   if (!revs.length) return "";
   return `<div class="card payapp-revisions"><h2>Earlier versions</h2>
@@ -112,6 +112,7 @@ function revisionsHtml(inv) {
       <summary>Revision ${r.n} · ${wentText(r)} · ${money(r.amount_cents)} · back to draft ${fmtDate(r.at)}${r.by ? ` by ${r.by}` : ""}</summary>
       <p class="sub">Why: ${r.reason}</p>
       ${r.file_id ? `<p><a class="btn secondary small" href="/api/files/${r.file_id}" target="_blank" rel="noopener">Open the PDF as ${r.submitted ? "submitted" : "sent"}</a></p>` : `<p class="sub">Its PDF couldn't be saved.</p>`}
+      ${r.submitted ? proofListHtml(proofsOf(j, inv, r.submitted)) : ""}
       ${r.figures ? payappSummaryHtml({ figures: r.figures }) : ""}
       ${(r.lines || []).map(l => `<div class="money-row"><span>${l.label}</span><span>${money(l.amount_cents)}</span></div>`).join("")}
     </details>`).join("")}
@@ -305,10 +306,10 @@ export const views = {
       <p class="sub">${invoicePill(inv)} <a href="${pathFor("job", j.id)}" data-action="open-job" data-id="${j.id}">${j.name}</a> · ${money(inv.amount_cents)}</p>
       ${predictedHtml(inv)}
       ${inv.sent_at && inv.status !== "void" ? undeliveredHtml(inv) : ""}
-      ${inv.revised_at && draft ? `<p class="notice revised-note">Back to a draft for revision ${fmtDate(inv.revised_at)}. ${undoOutsideText((inv.revisions || []).slice(-1)[0] || {}, true) || "Correct it, then approve and send it again."}</p>` : ""}
+      ${inv.revised_at && draft ? `<p class="notice revised-note">Back to a draft for revision ${fmtDate(inv.revised_at)}. ${reviseText(inv, "Correct it, then approve and send it again.")}</p>` : ""}
       ${inv.revised_at && draft && inv.qbo && inv.qbo.invoice_id ? `<p class="notice qbo-revised-note">QuickBooks invoice will be updated when you send it again: invoice ${inv.qbo.doc_number || inv.qbo.invoice_id} still shows ${money(inv.qbo.total_cents || 0)} until then. Once ${inv.number} has gone, Send to QuickBooks updates that same invoice.</p>` : ""}
       ${fromDaily ? `<p class="sov-daily payapp-daily">Updated from job records on ${fmtDate(fromDaily)}</p>` : ""}
-      ${inv.status === "void" && inv.voided_reason ? `<p class="notice pulled-back">Pulled back ${fmtDate(inv.voided_at)}${inv.voided_by ? " by " + inv.voided_by : ""}: ${inv.voided_reason}. ${undoOutsideText(inv) || "The client was told nothing is due on it."}</p>` : ""}
+      ${inv.status === "void" && inv.voided_reason ? `<p class="notice pulled-back">Pulled back ${fmtDate(inv.voided_at)}${inv.voided_by ? " by " + inv.voided_by : ""}: ${inv.voided_reason}. ${withdrawText(inv, (what) => `The client was told nothing is due on ${what}.`)}</p>` : ""}
       ${inv.final_override ? `<p class="override-note final-override">${finalOverrideText(inv.final_override)}</p>` : ""}
       ${importedNoteHtml(inv)}
       ${inv.status !== "void" ? submittedHtml(j, inv) : ""}
@@ -356,7 +357,7 @@ export const views = {
       </div>` : ""}
       ${emailsHtml(inv)}
       ${numbersHtml(j, inv)}
-      ${revisionsHtml(inv)}
+      ${revisionsHtml(j, inv)}
       ${canPullBack(j, inv) && may("revise") ? `<div class="revise-row">${reviseHtml(j, inv)}</div>` : ""}
       ${canPullBack(j, inv) && may("void-sent") ? `<div class="pull-back-row">${pullBackHtml(j, inv)}</div>` : ""}
     `;
@@ -507,8 +508,8 @@ export const actions = {
     const i = j && j.invoices.find(x => x.id === inv);
     const v = formValues(key);
     if (refuseForm(key, v.reason ? {} : { reason: "Enter why you are pulling it back, like a wrong quantity on line 3." })) return;
-    const undo = undoOutsideText(i || {});
-    if (j && !(await askConfirm(`Pull back ${unesc(i ? i.number : termText("this pay app"))}? ${undo ? unesc(undo) : `An email to ${sendsTo(j)} says it is withdrawn and nothing is due on it.`}`, "Pull back", true))) return;
+    const undo = withdrawText(i || { sent_at: "-" }, (what) => `An email to ${esc(sendsTo(j))} says ${what} is withdrawn and nothing is due on it.`);
+    if (j && !(await askConfirm(`Pull back ${unesc(i ? i.number : termText("this pay app"))}? ${unesc(undo)}`, "Pull back", true))) return;
     await post(`/api/jobs/${id}/void-sent/${inv}`, { reason: v.reason }, { formKey: key, close: key });
   },
   // Revise (domain/revise.py): a reason, a confirm, then it is a draft again.
@@ -518,7 +519,7 @@ export const actions = {
     const i = j && j.invoices.find(x => x.id === inv);
     const v = formValues(key);
     if (refuseForm(key, v.reason ? {} : { reason: "Enter what needs correcting, like the quantity on line 3." })) return;
-    if (j && !(await askConfirm(`Put ${unesc(i ? i.number : termText("this pay app"))} back to a draft to revise it? The version ${i && i.submitted ? "submitted" : "sent"} stays in its history. ${unesc(undoOutsideText(i || {}, true)) || "Nothing is emailed until you send it again."}`, "Revise"))) return;
+    if (j && !(await askConfirm(`Put ${unesc(i ? i.number : termText("this pay app"))} back to a draft to revise it? The version ${i && i.submitted ? "submitted" : "sent"} stays in its history. ${unesc(reviseText(i || {}, "Nothing is emailed until you send it again."))}`, "Revise"))) return;
     const r = await post(`/api/jobs/${id}/revise/${inv}`, { reason: v.reason }, { formKey: key, close: key });
     if (!r || !r.ok || !r.data.draft_change) return;
     // A field total corrected since it went: it was drafted again at that total, or says why it wasn't.

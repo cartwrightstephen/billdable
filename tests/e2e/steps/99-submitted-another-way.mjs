@@ -3,7 +3,7 @@
 // emailed, and pulling it back says what to do in the portal. Run by tests/e2e/smoke.mjs.
 import assert from "node:assert/strict";
 
-export default async function ({ BASE, step, signedInPage, confirmDialog, signFirst }) {
+export default async function ({ BASE, step, browser, signedInPage, confirmDialog, signFirst }) {
   const call = (p, path, body) => p.evaluate(async ([to, what]) => {
     const r = await fetch(to, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(what || {}) });
     return { status: r.status, data: await r.json() };
@@ -103,6 +103,82 @@ export default async function ({ BASE, step, signedInPage, confirmDialog, signFi
     await yes(p);
     await p.locator(".pulled-back", { hasText: "withdraw it in Textura yourself" }).waitFor();
     assert.equal(await emails(p), before);
+    await p.context().close();
+  });
+
+  await step("another way: a lost answer keeps the proof, saved again or not, and the figures are asked for again", async () => {
+    // Without the service worker, whose requests can't be held back here.
+    const p = await (await browser.newContext({ viewport: { width: 375, height: 812 }, serviceWorkers: "block" })).newPage();
+    await p.goto(`${BASE}/`);
+    assert.equal((await call(p, "/api/auth/login", { email: "owner@redbudelectric.example", password: "demo" })).status, 200);
+    const receipt = { name: "receipt.png", mimeType: "image/png",
+      buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64") };
+    for (const stateToo of [true, false]) {
+      const { id, inv } = await readyDraft(p, `Smoke Lost ${stateToo}`);
+      await p.goto(`${BASE}/money/pay-app/${id}/${inv}`);
+      if (stateToo) {
+        // The figures don't load the first time: closed and opened again, they do.
+        await p.route("**/figures", (r) => r.abort());
+        const fold = p.locator(".figures-copy > summary");
+        await fold.click();
+        await p.locator(".figures-copy", { hasText: "The figures didn't load" }).waitFor();
+        await p.unroute("**/figures");
+        await fold.click();
+        await fold.click();
+        await p.locator('[data-action="copy-sheet"]').waitFor();
+      }
+      await p.locator(".send-ways button", { hasText: "I submitted it another way" }).click();
+      const out = p.locator(`[data-form-key="outside-${inv}"]`);
+      await out.locator('[data-field="how"]').selectOption("paper");
+      await out.locator('[data-keep-file="proof"]').setInputFiles(receipt);
+      // The server records it, and its answer never comes; the first time the page can't be read again either.
+      const save = "**/submit-another-way", down = "**/api/state";
+      await p.route(save, async (r) => {
+        if (r.request().postDataJSON().check_only) return r.continue();
+        await r.fetch();
+        return r.abort();
+      });
+      if (stateToo) await p.route(down, (r) => r.abort());
+      await out.locator('[data-action="submit-another-way"]').click();
+      await yes(p);
+      if (stateToo) {
+        await p.locator(".toast", { hasText: "save again" }).waitFor();
+        await p.unroute(down);
+        await p.unroute(save);
+        await out.locator('[data-action="submit-another-way"]').click();
+      }
+      await p.locator(".submitted-card a", { hasText: "receipt.png" }).waitFor();
+      await p.unroute(save);
+      assert.equal(await p.locator(".action-error").count(), 0);
+      const job = await read(p, id);
+      assert.equal(job.records.filter((r) => r.proof_invoice_id === inv).length, 1);
+      assert.equal(await p.locator(".submitted-card", { hasText: "wasn't uploaded" }).count(), 0);
+    }
+    await p.context().close();
+  });
+
+  await step("another way: emailed, corrected and submitted, the page and the email tell of both", async () => {
+    const p = await signedInPage({ width: 768, height: 1024 });
+    const { id, inv } = await readyDraft(p, "Smoke Both");
+    const open = async () => (await read(p, id)).invoices.at(-1);
+    const send = async (how, body) => {
+      const r = await call(p, `/api/jobs/${id}/${how}`, { reviewed: (await open()).email_preview.stamp, ...body });
+      assert.equal(r.status, 200, JSON.stringify(r.data.error));
+    };
+    await send("send");
+    assert.equal((await call(p, `/api/jobs/${id}/revise/${inv}`, { reason: "Line 3" })).status, 200);
+    await signFirst(p, id);
+    await send("submit-another-way", { how: "portal", name: "Textura" });
+    const before = await emails(p);
+    await p.goto(`${BASE}/money/pay-app/${id}/${inv}`);
+    await p.locator(`[data-action="toggle-form"][data-form="voidsent-${inv}"]`).click();
+    await p.locator(".pull-back", { hasText: "is emailed that the version sent" }).filter({ hasText: "withdraw it in Textura yourself" }).waitFor();
+    await p.locator(`#voidsent-reason-${inv}`).fill("Billed twice");
+    await p.locator('[data-action="void-sent"]').click();
+    await confirmDialog(p).filter({ hasText: "says the version sent" }).filter({ hasText: "in Textura yourself" }).waitFor();
+    await yes(p);
+    await p.locator(".pulled-back", { hasText: "The client was told nothing is due on the version sent" }).waitFor();
+    assert.equal(await emails(p), before + 1);
     await p.context().close();
   });
 

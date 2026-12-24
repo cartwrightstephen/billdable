@@ -11,7 +11,7 @@ import { may, perms, render, post, load, toast, fileLink, moreDetails, showRefus
 import { localDay } from "../tasks.js";
 import { unconditionalAttached } from "./paperwork.js";
 import { sendRefused } from "./payapps.js";
-import { HOWS, SHEET_COLUMNS, clientTakes, plainFigure, portalLinkHtml, sheetTsv, submittedText, whereToUndo } from "../submitted.js";
+import { HOWS, SHEET_COLUMNS, clientTakes, plainFigure, portalLinkHtml, proofsOf, sheetTsv, submittedText } from "../submitted.js";
 
 const DRAFT = ["draft", "awaiting_approval"];
 const PROOF_TYPES = ".pdf,.png,.jpg,.jpeg,.heic,.eml,.doc,.docx";
@@ -73,21 +73,66 @@ export function outsideConfirmText(inv, v) {
 
 // ---------- once it is recorded ----------
 
+export function proofListHtml(proofs) {
+  if (!proofs.length) return "";
+  const names = Object.fromEntries((state.files || []).map(f => [f.id, f.name]));
+  return `<h3>Proof</h3><ul class="plain-list">${proofs.map(r => `<li>${(r.file_ids || []).map(id => fileLink(id, names[id] || r.label)).join(", ") || r.label}</li>`).join("")}</ul>`;
+}
+
 export function submittedHtml(j, inv) {
   if (!inv.submitted) return "";
-  const proofs = (j.records || []).filter(r => r.proof_invoice_id === inv.id);
-  const names = Object.fromEntries((state.files || []).map(f => [f.id, f.name]));
+  const proofs = proofsOf(j, inv, inv.submitted);   // an earlier version's are under Earlier versions
   const key = `proof-${inv.id}`;
   return `<div class="card submitted-card">
     <h2>${submittedText(inv)}</h2>
     <p class="sub">Recorded by ${inv.submitted.by || "—"} ${fmtDateTime(inv.submitted.at)}. Duracash didn't email it, so it can't tell whether the client has it.</p>
     ${portalLinkHtml(j.payer, "btn small secondary")}
-    ${proofs.length ? `<h3>Proof</h3><ul class="plain-list">${proofs.map(r => `<li>${(r.file_ids || []).map(id => fileLink(id, names[id] || r.label)).join(", ") || r.label}</li>`).join("")}</ul>` : ""}
+    ${proofListHtml(proofs)}
+    ${(unsaid.get(inv.id) || {}).file && !unsaid.get(inv.id).asking ? `<p class="notice">The proof you chose wasn't uploaded. Add it here.</p>` : ""}
     ${!j.closed && may("submit-another-way") ? `<div class="form-inline proof-add" data-form-key="${key}">
       <label for="${key}-file" class="inline-label">${proofs.length ? "Add more proof" : "Add proof it was submitted"}</label>
       ${keptFileInput({ name: "proof", id: `${key}-file`, attrs: `accept="${PROOF_TYPES}"` })}
       <button class="btn small secondary" data-action="add-submission-proof" data-id="${j.id}" data-inv="${inv.id}">Upload</button></div>` : ""}
   </div>`;
+}
+
+// A save whose answer never came: pay app id -> { file, asking }, until the page knows whether it was recorded.
+const unsaid = new Map();
+onSessionEnd(() => unsaid.clear());
+
+// The pay app is recorded as this form said it (the server keeps one line of 80 letters).
+export function isRecorded(inv, body) {
+  const kept = (inv && inv.submitted) || null, line = (v) => String(v || "").split(/\s+/).filter(Boolean).join(" ").slice(0, 80).trim();
+  return !!kept && kept.how === body.how && kept.on === body.on && unesc(kept.confirmation || "") === line(body.confirmation) && unesc(kept.name || "") === line(body.name);
+}
+
+// After a save with no answer, or a refusal of the one tapped again after it: what is true now. It was
+// recorded (its proof goes up then), or it went some other way meanwhile, or it is still a draft (null).
+async function whatBecame(id, invId, body, file, key) {
+  if (!state) return null;   // signed out
+  unsaid.set(invId, { file, asking: true });
+  await load();
+  const inv = ((state && state.jobs.find(x => x.id === id)) || { invoices: [] }).invoices.find(i => i.id === invId);
+  if (!inv || DRAFT.includes(inv.status)) { unsaid.set(invId, { file }); return null; }
+  if (isRecorded(inv, body)) return finished(id, inv, file, key, `${unesc(inv.number)} was recorded as submitted.`);
+  unsaid.delete(invId);
+  clearForm(key);
+  render();
+  toast(`${unesc(inv.number)} has gone out already, and not as you entered it. Yours wasn't recorded.`);
+  return { ok: false };
+}
+
+// Recorded: the form is done with, and the proof chosen on it goes up.
+async function finished(id, inv, file, key, said) {
+  unsaid.delete(inv.id);
+  clearForm(key);
+  formOpen[key] = false;
+  if (!file) { render(); if (said) toast(said); return { ok: true }; }
+  const why = await uploadProof(id, inv.id, file, key);
+  await load();
+  render();
+  toast(why ? `${unesc(inv.number)} is recorded as submitted, but the proof didn't upload: ${why} Add it on this page.` : "Recorded, with its proof");
+  return { ok: true };
 }
 
 async function uploadProof(jobId, invId, file, form) {
@@ -206,7 +251,10 @@ if (typeof document !== "undefined" && document.addEventListener) {
     if (more.startsWith("send-email-")) moreDetails[more] = fold.open;
     if (!more.startsWith("figures-") || moreDetails[more] === fold.open) return;
     moreDetails[more] = fold.open;
-    if (fold.open) render();   // which asks for them
+    if (!fold.open) return;
+    const id = more.slice("figures-".length);
+    if (sheets[id] && sheets[id].failed) delete sheets[id];   // opened again: asked for again
+    render();   // which asks for them
   }, true);
 }
 
@@ -230,6 +278,9 @@ export const actions = {
     // The server's checks first (check_only records nothing), so the question is asked only of one that can go.
     const pre = await post(`/api/jobs/${id}/submit-another-way`, { ...body, check_only: true }, { quiet: true, ownRefusal: true });
     if (!pre || !pre.ok) {
+      // Saved again, as the page said to: the first one was in.
+      const became = unsaid.has(invId) ? await whatBecame(id, invId, body, file, key) : null;
+      if (became) return became;
       const fields = pre && pre.data && pre.data.fields;
       if (fields && Object.keys(fields).length) refuseForm(key, fields);
       else if (pre && pre.status === 409) showRefused(pre.data, el);
@@ -237,13 +288,9 @@ export const actions = {
     }
     if (!(await askConfirm(outsideConfirmText(inv, v), "Record as submitted"))) return null;
     const r = await post(`/api/jobs/${id}/submit-another-way`, body, { formKey: key, close: key });
-    if (!r || !r.ok) return sendRefused(id, r);
-    if (file) {
-      const why = await uploadProof(id, invId, file, key);
-      await load();
-      render();
-      toast(why ? `${unesc(inv.number)} is recorded as submitted, but the proof didn't upload: ${why} Add it on this page.` : "Recorded, with its proof");
-    }
+    if (!r) return whatBecame(id, invId, body, file, key);
+    if (!r.ok) return sendRefused(id, r);
+    await finished(id, inv, file, key, "");
     return r;
   },
   "add-submission-proof": async (el, id) => {
@@ -252,6 +299,7 @@ export const actions = {
     const why = await uploadProof(id, el.dataset.inv, file, key);
     if (why) { toast(`The file didn't upload: ${why}`); return; }
     clearForm(key);
+    unsaid.delete(el.dataset.inv);
     await load();
     render();
     toast("Uploaded");
@@ -260,9 +308,3 @@ export const actions = {
   "copy-sheet": (el) => { const got = sheets[el.dataset.inv]; return got && got.sheet ? copyText(sheetTsv(got.sheet), el) : null; },
 };
 
-// Pull back and Revise, of one submitted another way: what the person has to do there themselves.
-export function undoOutsideText(inv, revise = false) {
-  if (!inv.submitted) return "";
-  return revise ? `Duracash didn't email it, so withdraw it ${whereToUndo(inv)} yourself, then submit the corrected one.`
-    : `Duracash didn't email it, so nobody is told: withdraw it ${whereToUndo(inv)} yourself.`;
-}
