@@ -490,8 +490,9 @@ def record_payment_again(state: dict[str, Any], job_id: str, payment_id: str, ac
                                 str(seen.get("number") or "") if gone.get("qbo_by_day") or str(gone["reference"]).startswith("manual-") else gone["reference"], actor, invoice_id=gone["invoice_id"],
                                 received_on=(seen.get("day") or str(gone.get("matched_at") or "")[:10]) or None,
                                 qbo_payment_id=gone.get("qbo_payment_id"), qbo_total_cents=whole, again_of=gone, separate=True)
-    if gone.get("qbo_line"):   # what QuickBooks showed, for telling a change there since (qbo_sync._changed)
-        job["payments"][-1]["qbo_line"] = gone["qbo_line"]
+    for key in ("qbo_line", "qbo_number"):   # what QuickBooks showed, for telling a change there since (qbo_sync._changed), and its check number
+        if gone.get(key):
+            job["payments"][-1][key] = gone[key]
     return done
 
 

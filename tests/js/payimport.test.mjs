@@ -87,6 +87,9 @@ test("a row told of a payment already recorded, and picked all the same, is sent
   const told = row({ status: "no match", told: true, job_id: null, invoice_id: null });
   const plain = row({ status: "pick one", job_id: null, invoice_id: null, qbo_id: "9" });
   assert.deepEqual(picksFrom([pickPayApp(told, "0"), pickPayApp(plain, "0"), row()]).map(p => [p.separate, p.chosen]), [[true, undefined], [undefined, true], [undefined, undefined]]);
+  // Split by hand: less than QuickBooks has on that pay app, because a person said so.
+  const split = splitTooMuch([row({ status: "too much", job_id: null, invoice_id: null, amount_cents: 500, qbo_id: "9", split: { job_id: "j", invoice_id: "i", number: "PA-1", job: "J", owed_cents: 300 } })], 0);
+  assert.equal(picksFrom(split)[0].chosen, true);
   // Refused because one like it is there: the next pick is the answer.
   const { rows } = afterRecord([row()], [{ key: 0, ok: false, error: "Already there.", same_payment: true }]);
   assert.equal(picksFrom([pickPayApp(rows[0], "0")])[0].separate, true);

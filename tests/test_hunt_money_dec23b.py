@@ -65,7 +65,12 @@ class QuickBooksPaymentKeyedInByHandTests(unittest.TestCase):
     def test_another_check_number_or_a_far_date_is_another_payment(self):
         state, job, inv, payment = pushed_and_part_paid("2001")
         job["payments"][0]["reference"] = "1999"
-        self.assertEqual(len(qbo_sync.apply_payments(state, [payment], "QuickBooks")["recorded"]), 1)
+        # Another number can be a typo or an ACH trace, so it is asked about until QuickBooks shows both (the third review of Dec 24).
+        report = qbo_sync.apply_payments(state, [payment], "QuickBooks")
+        self.assertEqual((report["recorded"], len(job["payments"])), ([], 1))
+        self.assertIn("If they are two, record this one with Record a payment", report["problems"][0]["error"])
+        report = qbo_sync.apply_payments(state, [payment, {**payment, "Id": "502", "PaymentRefNum": "1999"}], "QuickBooks")
+        self.assertEqual((len(report["recorded"]), report["problems"], len(job["payments"])), (1, [], 2))
         state, job, inv, payment = pushed_and_part_paid()
         job["payments"][0]["matched_at"] = "2020-01-01T12:00:00+00:00"
         self.assertEqual(len(qbo_sync.apply_payments(state, [payment], "QuickBooks")["recorded"]), 1)

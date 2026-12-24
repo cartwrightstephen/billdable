@@ -28,7 +28,8 @@ export function splitTooMuch(rows, n) {
   const s = row.split;
   const restCents = row.amount_cents - s.owed_cents;
   const first = { ...row, status: "match", amount_cents: s.owed_cents, job_id: s.job_id, invoice_id: s.invoice_id, number: s.number, job: s.job,
-    ticked: true, split: null, reason: `${money(s.owed_cents)} of ${money(row.amount_cents)}; the rest, ${money(restCents)}, is on the next line.` };
+    ticked: true, chosen: true,   // less than QuickBooks has on it, as the person said
+    split: null, reason: `${money(s.owed_cents)} of ${money(row.amount_cents)}; the rest, ${money(restCents)}, is on the next line.` };
   const rest = { ...row, status: "no match", amount_cents: restCents, ref: row.ref ? `${row.ref} (rest)`.slice(0, 60) : "",
     job_id: null, invoice_id: null, number: null, job: undefined, split: null, ticked: false, picked: "",
     candidates: (row.candidates || []).filter(c => c.invoice_id !== s.invoice_id),
@@ -42,7 +43,7 @@ export function picksFrom(rows, raw = (v) => v) {
     .map(({ row, n }) => ({ key: n, job_id: row.job_id, invoice_id: row.invoice_id, amount_cents: row.amount_cents,
       // Told it may be a payment already recorded, and a pay app picked all the same: another one.
       separate: Boolean(row.told && row.picked) || undefined,
-      chosen: Boolean(row.qbo_id && row.picked) || undefined,   // a pay app QuickBooks may not have it on
+      chosen: Boolean(row.qbo_id && (row.picked || row.chosen)) || undefined,   // a pay app QuickBooks may not have it on
       reference: raw(row.ref), date: row.date, qbo_id: row.qbo_id ? raw(row.qbo_id) : undefined,
       // The whole QuickBooks payment: both lines of a split keep the id, and the server records up to this.
       qbo_total_cents: row.qbo_id ? row.qbo_total_cents : undefined }));
