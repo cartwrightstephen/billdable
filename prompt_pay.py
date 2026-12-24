@@ -279,7 +279,10 @@ def picture(state: dict[str, Any], job: dict[str, Any], invoice: dict[str, Any],
     entered = invoice.get("prompt_pay") or {}
     out: dict[str, Any] = {"status": "", "why": "", "entered": entered, "sent_on": sent_day(invoice), "notice": "", "reasons": [], "cites": [],
                            "days_late": 0, "interest_cents": 0, "interest_why": "", "interest_only_if": "", "base_cents": 0, "left_cents": 0, "reminder": ""}
-    out["notice"] = "printed" if (invoice.get("prompt_pay_notice") or {}).get("text") else "said" if entered.get("notice") else ""
+    # Submitted another way (domain/another_way.py), the client may have seen only a portal's own form:
+    # the line on Duracash's PDF doesn't say the notice reached them, so a person ticks that it did.
+    printed = (invoice.get("prompt_pay_notice") or {}).get("text") and not invoice.get("submitted")
+    out["notice"] = "printed" if printed else "said" if entered.get("notice") else ""
     settled = invoice["status"] == "paid"
     if f["excluded"]:
         return {**out, "status": "excluded", "why": f["excluded"]}

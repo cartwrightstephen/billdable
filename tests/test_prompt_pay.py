@@ -316,6 +316,18 @@ class TheNotice(unittest.TestCase):
         self.assertIn(b"13-11-7", self.pdf(), "it keeps what it went with")
         self.assertNotIn(b"13-11-7", off)
 
+    def test_submitted_another_way_the_notice_isnt_taken_as_given(self):
+        import approve_help
+        self.state["company"][prompt_pay.NOTICE_SETTING] = True
+        self.job["prompt_pay"] = dict(ANSWERS)
+        approve_help.sign_all(self.state, self.job["id"])
+        domain.submit_another_way(self.state, self.job["id"], {"how": "portal", "name": "Textura", "confirmation": "123"}, "Sam")
+        inv = self.job["invoices"][0]
+        self.assertIn(b"13-11-7", self.pdf(), "the copy they may have handed over stays as it was")
+        self.assertEqual(look(self.state, "2030-01-01")["notice"], "")
+        inv["prompt_pay"] = {**(inv.get("prompt_pay") or {}), "notice": True}
+        self.assertEqual(look(self.state, "2030-01-01")["notice"], "said")
+
     def test_sent_without_it_stays_without_it(self):
         approve_and_send(self.state, self.job["id"], "Sam")
         self.state["company"][prompt_pay.NOTICE_SETTING] = True
