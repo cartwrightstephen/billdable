@@ -1956,6 +1956,7 @@ def match_payment(
     qbo_total_cents: int | None = None,
     again_of: dict[str, Any] | None = None,
     separate: bool | None = None,
+    not_asked: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Record money received against a pay app. `received_on` (YYYY-MM-DD) is the date the books
     show, for imports; without it the payment is dated now. `qbo_payment_id` is QuickBooks' id
@@ -1963,7 +1964,9 @@ def match_payment(
     recorded no more than its amount in the whole company, in parts when it was split over pay
     apps (R5-03), and once when its amount isn't given. again_of: the payment taken off that this
     records again (takeoff.py). separate: False asks first when a payment already recorded may be
-    this one (samepay.py), naming it; True is a person's answer that they are two; None doesn't ask."""
+    this one (samepay.py), naming it; True is a person's answer that they are two; None doesn't ask.
+    not_asked: the ways of being one (samepay.py) the caller has looked at itself, so what gets this
+    far is another payment."""
     job = _open_job(state, job_id)
     qbo_payment_id = str(qbo_payment_id or "").strip()[:40] or None
     if qbo_payment_id:
@@ -2008,15 +2011,17 @@ def match_payment(
     if separate is False:
         facts = pay_facts(ref=reference, cents=amount_cents, day=received_on or utcnow(), qbo_id=qbo_payment_id, pay_app=invoice["number"])
         # The rest of a split check (payimport.js) is a part of it by its own words.
-        like = recorded_like(state, job, invoice["id"], facts, skip=("id", "number", "amount", "maybe") if facts["rest"] else ("id",))
+        like = recorded_like(state, job, invoice["id"], facts, skip=("id", "number", "amount", "maybe", "other", "far", *not_asked) if facts["rest"] else ("id", *not_asked))
         twin = next((p for p in job["payments"] if reference and p.get("reference") == reference and not (qbo_payment_id and p.get("qbo_payment_id"))), None)
+        if twin and same_payment(facts, pay_facts(twin, pay_app=invoice["number"])) in not_asked:
+            twin = None
         if like or twin:
             ask_same_payment(like or ("ref", job, next((i for i in job["invoices"] if i["id"] == twin.get("invoice_id")), {}), twin))
     # Two QuickBooks payments with different ids are two payments, even with one reference ("ACH").
     def used_here(ref: str) -> bool:
         return any(p.get("reference") == ref and not (qbo_payment_id and p.get("qbo_payment_id") and p["qbo_payment_id"] != qbo_payment_id) for p in job["payments"])
 
-    if reference and separate and used_here(reference):
+    if reference and (separate or not_asked) and used_here(reference):
         # One check paying two pay apps, say: named as the sync names it.
         named = [f"{reference[:60 - len(end)]}{end}" for end in [f" {invoice['number']}", *(f" {invoice['number']} ({n})" for n in range(2, 100))]]
         reference = next((ref for ref in named if not used_here(ref)), reference)

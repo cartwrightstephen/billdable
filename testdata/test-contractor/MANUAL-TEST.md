@@ -129,7 +129,7 @@ beside it), or, with no suggestion, a job and kind select. Don't file yet unless
   | ACH-30211 | Corbel Street Properties | $36,020.00 | Oct 14, 2026 | PA-ASHB-01 · Ashby Lofts Amenity Deck ("The memo or number names PA-ASHB-01.") | yes |
   | 4471 | Ironleaf General Contractors | $28,750.00 | Oct 15, 2026 (from `2026-10-15`) | PA-GLEN-01 · Glenwood Retail Shell | yes |
   | 9902 | Harmon & Vale Construction | $42,000.00 | Oct 16, 2026 (from `10/16/26`) | "Too much": $42,000.00 is more than the $37,800.00 owed on PA-VEST-01, with a button **Record $37,800.00 to PA-VEST-01** | no |
-  | CHK 40871 | Wrenfield Construction Group | $57,600.00 | Oct 17, 2026 (from `17-Oct-2026`) | "Already recorded" ("Payment CHK 40871 from Wrenfield Construction Group for $57,600.00 is already recorded on Decatur Library Annex.") | no |
+  | CHK 40871 | Wrenfield Construction Group | $57,600.00 | Oct 17, 2026 (from `17-Oct-2026`) | "Already recorded" ("Payment CHK 40871 from Wrenfield Construction Group for $57,600.00 is already recorded on Decatur Library Annex." and, when it was loaded on another day, "It is dated (that day) here.") | no |
   | 1187 | Priya Whitfield | $8,412.50 | Oct 20, 2026 (from `"Oct 20, 2026"`) | PA-WHIT-01 ("Same client and exactly the $8,412.50 still owed.") | yes |
   | 2210 | Lakeside Fellowship Church | $1,850.00 | Oct 21, 2026 | "No match", with a **Pick a pay app…** list of the open pay apps | no (greyed out until a pay app is picked) |
 
