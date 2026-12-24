@@ -2,6 +2,7 @@
 
 import { unesc, fmtDate, fmtDateTime, toDate, centsFrom, percentFrom, money, words, waitingForSignature } from "./format.js";
 import { termText } from "./terms.js";
+import { draftValue } from "./forms.js";
 
 // The job record's kinds, as domain.RECORD_KINDS and importer.KINDS have them.
 export const RECORD_KINDS = {
@@ -203,15 +204,24 @@ export function waiverPick(j, inv = null, release = null) {
   return final ? "unconditional_final" : "unconditional_progress";
 }
 
+// The type one row's waiver goes as: the one picked on the page, kept through a redraw until it is
+// sent (the select is a form of its own, forms.js), else the suggestion. A final type that can't go
+// while money is still to come is not kept.
+export function waiverPicked(j, inv = null, release = null) {
+  const picked = draftValue(`waiver-${release ? release.id : inv ? inv.id : "job"}`, "kind");
+  const held = (j.final_waiver_holds || []).length > 0;
+  return WAIVER_KINDS[picked] && !(held && picked.endsWith("_final")) ? picked : waiverPick(j, inv, release);
+}
+
 // disabled: sending is off (email not confirmed, or no email for the client); the page says why.
 // release: a retainage release's waiver (M20) instead of a pay app's.
 export function waiverSendForm(j, inv, disabled = false, release = null) {
   const key = release ? release.id : inv ? inv.id : "job";
-  const pick = waiverPick(j, inv, release);
+  const pick = waiverPicked(j, inv, release);
   // A final waiver can't go while money on the job is still to come (domain.final_waiver_holds, decision 6).
   const held = (j.final_waiver_holds || []).length > 0;
-  return `<div class="form-inline">
-    <select id="waiver-kind-${key}" aria-label="Waiver type">${Object.entries(WAIVER_KINDS).map(([k, v]) => `<option value="${k}" ${k === pick ? "selected" : ""}${k.endsWith("_final") && held ? " disabled" : ""}>${v}</option>`).join("")}</select>
+  return `<div class="form-inline" data-form-key="waiver-${key}">
+    <select id="waiver-kind-${key}" data-field="kind" aria-label="Waiver type">${Object.entries(WAIVER_KINDS).map(([k, v]) => `<option value="${k}" ${k === pick ? "selected" : ""}${k.endsWith("_final") && held ? " disabled" : ""}>${v}</option>`).join("")}</select>
     <button class="btn small" data-action="waiver" data-id="${j.id}"${inv ? ` data-inv="${inv.id}"` : ""}${release ? ` data-release="${release.id}"` : ""}${disabled ? " disabled" : ""}>Approve & send</button>
   </div>
   <p class="sub waiver-hint" data-waiver-hint="${key}">${waiverHint(pick)}</p>`;
@@ -221,6 +231,7 @@ export function waiverSendForm(j, inv, disabled = false, release = null) {
 export const WAIVER_TYPE_WORDS = { conditional_progress: "conditional", unconditional_progress: "unconditional",
   conditional_final: "conditional final", unconditional_final: "unconditional final" };
 export function waiverTypeWords(code) { return WAIVER_TYPE_WORDS[unesc(code || "")] || ""; }
+export function waiverAskText(code) { return `Add the signed ${waiverTypeWords(code)} waiver to the job records, then send.`; }
 
 // One waiver stage of a pay app (M17), as the server's waiver_stages has it: "Conditional,
 // progress payment: Attached", or the status alone when the type isn't known.

@@ -237,7 +237,9 @@ export const actions = {
     const r = await postJson("/api/import/payments-apply", { payments: picks });
     if (!r.ok) { toast(r.data.error || "Nothing was recorded."); return; }
     // Recorded rows go; a refused row stays with its reason, and rows still to pick stay (R5-03).
-    const after = afterRecord(paymentImport.rows, escDeep(r.data.import_results));
+    // A repeat of a long list comes back without its results (once.py): it was all dealt with.
+    const after = r.data.import_results ? afterRecord(paymentImport.rows, escDeep(r.data.import_results))
+      : { rows: null, toast: "These were already recorded. They weren't recorded twice." };
     setState(r.data);
     paymentImport = after.rows ? { ...paymentImport, rows: refreshOwed(after.rows, state.jobs), warnings: [] } : null;
     toast(after.toast);

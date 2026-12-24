@@ -28,7 +28,9 @@ WAIT_SECONDS = 20                # how long a repeat waits for the first one, st
 ID_RE = re.compile(r"[A-Za-z0-9-]{8,64}")
 
 STILL_SAVING = "Duracash is still working on your first try. Wait a moment, then save again."
-FIRST_SAVED = "Your first version was saved, without the changes you made after it. Check what was saved before you save this one too."
+FIRST_SAVED = "Your first try was saved, without any changes you made after it. Check what was saved before you save this one too."
+# What a page adds when it sends the same thing again after a question ("Record it anyway?"): not a change.
+ANSWERS = {"over_ok", "looked_at"}
 
 
 def request_id(headers) -> str:
@@ -39,6 +41,8 @@ def request_id(headers) -> str:
 
 def digest(path: str, what) -> str:
     """What was asked, so an id that comes back with something else is told apart from a repeat."""
+    if isinstance(what, dict):
+        what = {k: v for k, v in what.items() if k not in ANSWERS}
     return hashlib.sha256(json.dumps([path, what], sort_keys=True).encode()).hexdigest()[:32]
 
 

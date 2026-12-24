@@ -3,7 +3,7 @@
 // what is waiting and everything received (C1); the file and paste boxes are on Import (data.js).
 import { esc, unesc, escDeep, money, fmtDate } from "../format.js";
 import { RECORD_KINDS, FILE_KINDS, fileKindPick, SOURCE_LABELS, defaultJobId, jobFilterOptions, jobFilterShown, finalPayAppConfirm } from "../jobs.js";
-import { readJson, setNetBanner, inBatches } from "../net.js";
+import { readJson, setNetBanner, inBatches, postJson, sendFile, UNSURE } from "../net.js";
 import { askConfirm } from "../dom.js";
 import { webcalUrl } from "../calendar.js";
 import { jobsInOrder, choiceJobs, choiceLine, pasteGuess } from "../inbox.js";
@@ -46,7 +46,7 @@ const UPLOADS_AT_ONCE = 3;
 async function uploadFiles(fileList, jobId = "", fileNow = false, kind = "", extra = {}) {
   const files = [...(fileList || [])];
   if (!files.length) return;
-  let ok = 0, signedOut = false, said = "";
+  let ok = 0, signedOut = false, unsure = false, said = "";
   const failed = [];
   const one = async (f) => {
     if (signedOut) return;
@@ -54,27 +54,18 @@ async function uploadFiles(fileList, jobId = "", fileNow = false, kind = "", ext
     const name = f.name && f.name !== "image.png" ? f.name : `Screenshot ${new Date().toISOString().slice(0, 16).replace("T", " ").replace(":", ".")}.png`;
     const also = fileNow ? `${extra.sovLine ? `&sov_line=${encodeURIComponent(extra.sovLine)}` : ""}${extra.history ? `&history=${encodeURIComponent(extra.history)}` : ""}${extra.attach ? `&attach=${encodeURIComponent(extra.attach)}` : ""}${extra.co ? `&co=${encodeURIComponent(extra.co)}` : ""}${extra.waiverKind ? `&waiver_kind=${encodeURIComponent(extra.waiverKind)}` : ""}${extra.waiverFor ? `&waiver_for=${encodeURIComponent(extra.waiverFor)}` : ""}` : "";
     const query = jobId ? `?job=${encodeURIComponent(jobId)}${fileNow ? "&file=1" : ""}${fileNow && kind ? `&kind=${encodeURIComponent(kind)}` : ""}${also}` : "";
-    try {
-      const res = await fetch(`/api/import/file${query}`, {
-        method: "POST",
-        headers: { "Content-Type": f.type || "application/octet-stream", "X-Filename": encodeURIComponent(name) },
-        body: f,
-      });
-      const data = await readJson(res);
-      if (res.status === 401) { signedOut = true; return; }
-      if (res.ok) { ok++; setNetBanner(false); if (data.message) said = data.message; }
-      else failed.push(data.error || `${name}: upload failed`);
-    } catch (_) {
-      setNetBanner(true);
-      failed.push(`${name}: can't reach Duracash`);
-    }
+    const r = await sendFile(`/api/import/file${query}`, f, name);
+    if (r.status === 401) { signedOut = true; return; }
+    if (r.ok) { ok++; if (r.data.message) said = r.data.message; }
+    else if (r.unsure) { unsure = true; failed.push(`${name}: couldn't confirm that it was added. Check your connection, then add it again. It won't be added twice.`); }
+    else failed.push(r.data.error || `${name}: upload failed`);
   };
   // Two or three at a time, saying how far it has got (R6-04).
   if (files.length > 1) toast(`Uploading 1 of ${files.length}…`);
   await inBatches(files, UPLOADS_AT_ONCE, one, (done, total) => { if (done < total) toast(`Uploading ${done + 1} of ${total}…`); });
   if (signedOut) { clearSession(); renderLanding(); return; }
   // The answers can arrive out of order, so the page reads the company once at the end.
-  if (ok) { clearJobDetails(); await load(); }
+  if (ok || unsure) { clearJobDetails(); await load(); }
   // A signed copy from someone who can't approve change orders is kept with it; the answer says so.
   const where = !fileNow ? "in the Inbox" : extra.attach ? "added to the job records and attached" : extra.co && !said ? "added to the job records; the change order is signed" : "added to the job records";
   toast([ok ? `${ok} file${ok === 1 ? "" : "s"} ${where}.` : "", said, failed.join("; ")].filter(Boolean).join(" "), ok && !fileNow ? toInbox() : null);
@@ -87,14 +78,15 @@ function toInbox() {
 }
 
 async function postImport(path, body) {
-  let res;
-  try {
-    res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  } catch (_) { setNetBanner(true); toast("Not saved: can't reach Duracash."); return false; }
-  const data = await readJson(res);
-  if (!res.ok) { toast(data.error || "Import failed."); return false; }
+  const { ok, status, data } = await postJson(path, body, { form: "paste" });
+  if (!ok) {
+    toast(status === 0 ? UNSURE : data.error || "Import failed.");
+    if (status === 0 || data.first_saved) await load();
+    return false;
+  }
+  setNetBanner(false);
   setState(data);
-  toast(body.job_id ? "Added to the job records." : "Added to the Inbox.", toInbox());
+  toast(data.repeated ? "This was already added. It wasn't added twice." : body.job_id ? "Added to the job records." : "Added to the Inbox.", toInbox());
   render();
   return true;
 }
@@ -479,7 +471,7 @@ export const actions = {
       input.dataset.kind = el.dataset.kind || "";   // e.g. "waiver" from the waiver page
       input.dataset.attach = el.dataset.attach || "";   // a supporting document to attach it to
       input.dataset.co = el.dataset.co || "";   // a change order it is the signed copy of
-      input.dataset.waiverKind = el.dataset.waiverKind || "";   // the type of a signed lien waiver (M14)
+      input.dataset.waiverKind = (el.dataset.waiverPick && document.getElementById(`waiver-kind-${el.dataset.waiverPick}`)?.value) || el.dataset.waiverKind || "";   // the type of a signed lien waiver (M14): the one picked beside it, else the suggested one
       input.dataset.waiverFor = el.dataset.waiverFor || "";   // the paid pay app or release it is for (B1)
       input.dataset.sovLine = el.dataset.sovLine || "";   // the schedule line whose stored materials it backs up (Nov 27)
       input.dataset.history = el.dataset.history || "";   // the earlier pay app it is the old copy of (Nov 27)

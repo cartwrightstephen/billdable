@@ -11,7 +11,7 @@ import { pathFor } from "../routes.js";
 import { localDay } from "../tasks.js";
 import { recordFiles, saidHtml, sayDraftChange } from "./job-record.js";
 import { teamUsers } from "./jobs.js";
-import { readJson, setNetBanner } from "../net.js";
+import { sendFile } from "../net.js";
 import { draftValue, clearForm, markClass, markHtml, formMarks, field, moneyField, formValues, formErrors, formDraft, refuseForm } from "../forms.js";
 import { termText } from "../terms.js";
 import { blankWords, dayWordsHtml, fillIn, pickLine, saidToSave, wordsFilling, wordsPicksHtml, answerJob } from "../daywords.js";
@@ -457,18 +457,13 @@ async function uploadDailyFiles(jobId, v) {
     while (daily.files[key].length) {
       const f = daily.files[key][0];
       if (f.size > MAX_UPLOAD_MB * 1024 * 1024) { toast(`Not saved: ${f.name} is larger than ${MAX_UPLOAD_MB} MB. What you typed is still here. Remove it or pick a smaller one, then save again.`); return false; }
-      let res, data;
-      try {
-        res = await fetch(`/api/import/file?job=${encodeURIComponent(unesc(jobId))}&file=1&for_job_record=1&kind=${encodeURIComponent(uploadKind(key, v))}`, {
-          method: "POST", headers: { "Content-Type": f.type || "application/octet-stream", "X-Filename": encodeURIComponent(f.name || "upload") }, body: f,
-        });
-        data = await readJson(res);
-      } catch (_) { setNetBanner(true); toast(`Not saved: can't reach Duracash. What you typed and your files are still here. Save again when you're back online.`); return false; }
-      if (!res.ok) { toast(`Not saved: ${data.error || `${f.name} didn't upload.`} What you typed and your files are still here. Save again to retry.`); return false; }
+      // Sent again after no answer, a file that did go up is not added twice (sends.js).
+      const { ok, data, unsure } = await sendFile(`/api/import/file?job=${encodeURIComponent(unesc(jobId))}&file=1&for_job_record=1&kind=${encodeURIComponent(uploadKind(key, v))}`, f, f.name || "upload", "", { form: "daily" });
+      if (unsure) { toast(`Not saved: can't reach Duracash. What you typed and your files are still here. Save again when you're back online.`); return false; }
+      if (!ok) { toast(`Not saved: ${data.error || `${f.name} didn't upload.`} What you typed and your files are still here. Save again to retry.`); return false; }
       // The answer names the record this upload made: someone else's upload is never taken for it.
       (data.uploaded_record_ids || []).forEach(id => daily.uploaded.push({ key, name: f.name, record_id: id }));
       daily.files[key].shift();
-      setNetBanner(false);
       if (Array.isArray(data.jobs)) setState(data);
     }
   }

@@ -222,7 +222,8 @@ export const actions = {
     qtySent = null;
     qtyPreview = null;
     clearForm("qtyimport");
-    toast(result.not_added.length ? `Added ${result.added.length}; ${result.not_added.length} not added.` : `Added ${result.added.length} to the schedule of values.`);
+    toast(r.data.repeated && !r.data.quantity_import ? "These quantities were already added. They weren't added twice."
+      : result.not_added.length ? `Added ${result.added.length}; ${result.not_added.length} not added.` : `Added ${result.added.length} to the schedule of values.`);
     render();
   },
   "qty-cancel": () => { qtySent = null; qtyPreview = null; render(); },

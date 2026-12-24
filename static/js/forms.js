@@ -7,6 +7,7 @@
 
 import { esc, centsFrom, commaProblem, dollarsText } from "./format.js";
 import { validate, tidy, zipStateQuestion } from "./validate.js";
+import { forgetSends, forgetAllSends } from "./sends.js";
 
 export const formDraft = {};   // form key -> {field name: text as typed}
 export const formErrors = {};  // form key -> {field name: message, _form: a message for no one field}
@@ -39,6 +40,7 @@ export function clearForm(key) {
   delete formDraft[key];
   delete formErrors[key];
   delete formMarks[key];
+  forgetSends(key);   // the next filling is another save (sends.js)
 }
 
 // One labelled field. label, help, placeholder, value and option texts are raw text and
@@ -260,4 +262,5 @@ export function clearAllForms() {
   for (const k of Object.keys(formDraft)) delete formDraft[k];
   for (const k of Object.keys(formErrors)) delete formErrors[k];
   for (const k of Object.keys(formMarks)) delete formMarks[k];   // else an emptied box still says where its words came from
+  forgetAllSends();
 }

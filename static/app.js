@@ -4,7 +4,7 @@
 // screen, merged in static/js/views/index.js; what they share is in static/js/app-core.js and
 // static/js/state.js.
 import { esc, unesc, escDeep, companyLine } from "./js/format.js";
-import { waiverHint } from "./js/jobs.js";
+import { waiverHint, waiverAskText } from "./js/jobs.js";
 import { DETAIL_PARENT, routeFromPath } from "./js/routes.js";
 import { readJson, setNetBanner, readTokenFromUrl } from "./js/net.js";
 import { formDraft, watchForms } from "./js/forms.js";
@@ -342,6 +342,8 @@ function listenForActions() {
     if (e.target.id && e.target.id.startsWith("waiver-kind-")) {
       const hint = app.querySelector(`[data-waiver-hint="${e.target.id.slice("waiver-kind-".length)}"]`);
       if (hint) hint.textContent = waiverHint(e.target.value);
+      const ask = app.querySelector(`[data-waiver-ask="${e.target.id.slice("waiver-kind-".length)}"]`);
+      if (ask) ask.textContent = waiverAskText(e.target.value);
     }
     if (e.target.dataset && e.target.dataset.companySwitch) companySwitch(e.target);
     if (e.target.dataset && e.target.dataset.approver) approverTick(e.target);

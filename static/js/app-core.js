@@ -5,7 +5,8 @@ import { mayTake } from "./jobs.js";
 import { pathFor, routeFromPath, refusalLink, refusalLinkData, refusalToastAction } from "./routes.js";
 import { resetTrail, stepTrail, previousPage } from "./trail.js";
 import { FIELD_HELP, NAV_HELP, helpFor } from "./help.js";
-import { readJson, setNetBanner } from "./net.js";
+import { readJson, setNetBanner, noAnswer, UNSURE } from "./net.js";
+import { sendOf, forgetSends, askNumber, answers, numberOf } from "./sends.js";
 import { labelTables } from "./dom.js";
 import { refuseForm, clearForm, clearAllForms, askZipState } from "./forms.js";
 import { setBillingStyle, termText } from "./terms.js";
@@ -200,6 +201,7 @@ function dayHeader() {
 }
 
 export async function load() {
+  const number = askNumber();
   let res;
   try {
     res = await fetch("/api/state", { headers: dayHeader() });
@@ -216,7 +218,9 @@ export async function load() {
     return;
   }
   setNetBanner(false);
-  setState(await readJson(res));
+  const data = answers(await readJson(res), number);
+  if (outOfDate(data)) return;   // a change saved since brought newer state
+  setState(data);
   // Signed in: the idle count starts (G2), and the person's own theme applies (G9).
   if (me && !idleWatching()) startIdleWatch(idleMinutes);
   // The sample company is one account for every visitor: its look stays in each browser.
@@ -239,7 +243,16 @@ function withPayer(j) {
 
 let stateVersion = 0;  // counts state replacements, so a job detail that was loading can tell it is stale
 
+// The number of the request whose answer the page shows (sends.js): an answer to one sent before it
+// may be older than what is on the page (item 9), so it is never put over it.
+let shownNumber = 0;
+function outOfDate(data) { return numberOf(data) < shownNumber; }
+
+// The company's state, from a change's answer. One that comes late, after a newer one, isn't used:
+// the state is asked for again, as the late change may or may not be in what is shown.
 export function setState(data) {
+  if (outOfDate(data)) { load(); return; }
+  shownNumber = numberOf(data);
   stateVersion++;
   setData(escDeep(data));
   setBillingStyle(state.company && state.company.billing_style);
@@ -254,6 +267,7 @@ export function setState(data) {
 onSessionEnd(() => {
   resetTrail(null);
   stateVersion++;
+  shownNumber = askNumber();   // an answer still on its way is the last session's
   jobDetails = {};
   jobDetailLoading = null;
   jobDetailFailed = null;
@@ -318,27 +332,38 @@ export async function loadListPage(kind, job, offset, limit) {
 // A refusal (409) changes nothing, so the page is not redrawn: its reasons show in a card under
 // the button that was tapped (opts.anchor, else the one being handled), not in a toast.
 // opts.ownRefusal: the caller tells the refusal itself (the helper, in its own panel).
+// Each save goes with a one-time id (sends.js), the same one until it is known to have saved: when no
+// answer comes the page says so, and saving again doesn't record it twice.
 export async function post(path, body = {}, opts = {}) {
   const anchor = opts.anchor || actionEl;
   const emailsBefore = state ? state.email_log_total || 0 : 0;
   jobDetails = {};
+  // A question asked before the real save (check_only) saves nothing, so it takes no id.
+  const send = body.check_only ? { headers: {}, done() {} }
+    : sendOf(path, opts.formKey ? { form: opts.formKey } : { what: anchor && anchor.dataset ? { ...anchor.dataset } : body });
+  const number = askNumber();
   let res;
   try {
     res = await fetch(path, {
       method: "POST",
-      headers: { "Content-Type": "application/json", ...dayHeader() },
+      headers: { "Content-Type": "application/json", ...dayHeader(), ...send.headers },
       body: JSON.stringify(body),
     });
   } catch (_) {
     setNetBanner(true);
-    toast("Not saved: can't reach Duracash.");
+    unsure();
     return;
   }
+  const data = answers(await readJson(res), number);
+  if (noAnswer(res, data)) { unsure(); return; }
   setNetBanner(false);
-  const data = await readJson(res);
   if (res.status === 401) {
     signedOut(data);
     return;
+  }
+  if (res.status === 409 && data.first_saved) {   // changed after a save with no answer, which did save
+    send.done();
+    await load();   // the first version shows before they decide about this one
   }
   if (res.status === 409) {
     const fields = data.fields && typeof data.fields === "object" ? data.fields : null;
@@ -349,17 +374,26 @@ export async function post(path, body = {}, opts = {}) {
   if (!res.ok) {
     toast((data.error || "Request failed") + (data.request_id ? ` Reference: ${data.request_id}.` : ""));
   } else {
-    if (!opts.quiet) toast("Saved");
+    send.done();
+    if (!body.check_only) forgetSends();
+    if (data.repeated) toast("This was already saved. It wasn't recorded twice.");
+    else if (!opts.quiet) toast("Saved");
     if (opts.formKey) clearForm(opts.formKey);
     if (opts.close) formOpen[opts.close] = false;
   }
   // A change answers with the company's updated state (the same shape as /api/state): use it
   // rather than asking again. Anything else (an error) reloads, so the page shows what is true.
-  if (res.ok && data && Array.isArray(data.jobs)) { setState(data); render(); }
+  if (res.ok && data && Array.isArray(data.jobs) && !outOfDate(data)) { setState(data); render(); }
   else await load();
   const added = state ? (state.email_log_total || 0) - emailsBefore : 0;
   if (res.ok && added > 0) toast(emailOutcome(state.email_log.slice(-added)));
   return { ok: res.ok, status: res.status, data };
+}
+
+// No answer to a save: it may be in, so the page says that and reads what is true.
+function unsure() {
+  toast(UNSURE);
+  load();
 }
 
 // A refusal the caller held back (opts.ownRefusal) and now shows, as post() would have.
