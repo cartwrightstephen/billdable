@@ -8,6 +8,7 @@
 import { esc, centsFrom, commaProblem, dollarsText } from "./format.js";
 import { validate, tidy, zipStateQuestion } from "./validate.js";
 import { forgetSends, forgetAllSends } from "./sends.js";
+import { dropTyped } from "./typed.js";
 
 export const formDraft = {};   // form key -> {field name: text as typed}
 export const formFiles = {};   // form key -> {name: the File chosen}, for keptFileInput()'s boxes
@@ -42,6 +43,7 @@ export function clearForm(key) {
   delete formFiles[key];
   delete formErrors[key];
   delete formMarks[key];
+  dropTyped(key);     // and what the device kept of it (typed.js)
   forgetSends(key);   // the next filling is another save (sends.js)
 }
 

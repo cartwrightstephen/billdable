@@ -30,6 +30,8 @@ export function installFakeDom() {
     getItem: (k) => (storage.has(k) ? storage.get(k) : null),
     setItem: (k, v) => { storage.set(k, String(v)); },
     removeItem: (k) => { storage.delete(k); },
+    key: (n) => [...storage.keys()][n] ?? null,
+    get length() { return storage.size; },
   };
   globalThis.document = {
     body: stubEl(),

@@ -11,7 +11,8 @@ import { sendOf, askNumber, answers, numberOf } from "./sends.js";
 import { labelTables } from "./dom.js";
 import { refuseForm, clearForm, clearAllForms, askZipState, keepFiles } from "./forms.js";
 import { setBillingStyle, termText } from "./terms.js";
-import { state, me, currentView, currentJobId, currentDetailId, formOpen, setData, clearSession, onSessionEnd, setLocation, closeForms, pendingPath, pendingSearch, setPending, setCameraAsk, setTeamData, setDrawerOpen, setQueueExpanded, idleMinutes, setSignedOutNote } from "./state.js";
+import { DEMO_COMPANY_ID, state, me, currentView, currentJobId, currentDetailId, formOpen, setData, clearSession, onSessionEnd, setLocation, closeForms, pendingPath, pendingSearch, setPending, setCameraAsk, setTeamData, setDrawerOpen, setQueueExpanded, idleMinutes, setSignedOutNote } from "./state.js";
+import { closeTyped, setArriving } from "./typed.js";
 import { startIdleWatch, stopIdleWatch, idleWatching } from "./idle.js";
 import { applyAppearance } from "./theme.js";
 
@@ -58,7 +59,7 @@ const LIST_VIEWS = { timeline: "job", sentpayapps: "export" };   // the view tha
 // Lists whose filter is a whole query string (several filters and a sort), not one job id.
 const LIST_QUERY = new Set(["inbox", "audit"]);
 let toastTimer = null;
-export const DEMO_COMPANY_ID = "co-hartline";
+export { DEMO_COMPANY_ID };
 
 let helpTip = null;
 function showHelpTip(icon) {
@@ -189,6 +190,7 @@ export function applyLocation() {
   if (r.view === "jobs" && ask.get("new") === "1") formOpen.newjob = true;
   if (r.view === "inbox" && ask.get("camera") === "1") setCameraAsk(true);
   setLocation(r.view, r.jobId, r.detailId);
+  setArriving(true);
   pendingAnchor = r.anchor || null;
   resetTrail(currentView, currentJobId, currentDetailId);   // arrived from outside the app
   history.replaceState(null, "", pathFor(currentView, currentJobId, currentDetailId));
@@ -349,7 +351,7 @@ export async function post(path, body = {}, opts = {}) {
   const emailsBefore = state ? state.email_log_total || 0 : 0;
   jobDetails = {};
   // A question asked before the real save (check_only) saves nothing, so it takes no id.
-  const send = body.check_only ? { headers: {}, over() {}, done() {}, saved() {} }
+  const send = body.check_only ? { headers: {}, over() {}, known() {}, done() {}, saved() {} }
     : sendOf(path, opts.formKey ? { form: opts.formKey } : { what: anchor && anchor.dataset ? { ...anchor.dataset } : { ...body, password: undefined } });
   const number = askNumber();
   let res;
@@ -369,6 +371,7 @@ export async function post(path, body = {}, opts = {}) {
   send.over();
   if (noAnswer(res, data)) { unsure(); return; }
   setNetBanner(false);
+  if (res.status < 500 && !res.ok) send.known();
   if (res.status === 401) {
     signedOut(data);
     return;
@@ -460,6 +463,7 @@ export function nav(view, jobId = null, detailId = null, opts = {}) {
   setLocation(view, jobId, detailId);
   if (opts.fresh) resetTrail(view, jobId, detailId);
   else stepTrail(view, jobId, detailId, opts.fromHistory ? "history" : opts.replace ? "replace" : "push");
+  closeTyped();   // before the forms are emptied: what was typed is kept on the device
   closeForms();
   clearAllForms();
   setDrawerOpen(false);

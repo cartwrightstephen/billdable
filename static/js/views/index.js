@@ -29,13 +29,14 @@ import * as settings from "./settings.js";
 import * as auth from "./auth.js";
 import * as docusign from "./docusign.js";
 import * as compliance from "./compliance.js";
+import * as typedLine from "../typedline.js";
 
 // name -> module, in the order the menu lists them. A module may export views, actions or both.
 export const MODULES = {
   dashboard, daily, jobs, job, jobCos, jobSov, jobRecord, jobPaperwork, jobPayappCore, clients, gcforms,
   inbox, communications, data, fieldImport,
   payapps, paperwork, changeorders, collections, payments, closeout, financials,
-  automations, settings, auth, docusign, compliance,
+  automations, settings, auth, docusign, compliance, typedLine,
 };
 
 export const views = Object.assign({}, ...Object.values(MODULES).map(m => m.views || {}));

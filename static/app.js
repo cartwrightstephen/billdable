@@ -17,7 +17,8 @@ import { views, actions as pageActions } from "./js/views/index.js";
 import { metricsData, metricsPeriod, loadMetrics, setCalJobFilter, hasResults } from "./js/views/today.js";
 import { syncNewJobCustomer, prefillApprover, prefillRetainage, hideSameCustomer } from "./js/views/jobs.js";
 import { updateProgressPreview, prefillPaymentAmount } from "./js/views/job.js";
-import { sovDraft, updateSovTotals } from "./js/views/job-sov.js";
+import { sovDraft, updateSovTotals, putPaste } from "./js/views/job-sov.js";
+import { typedSoon } from "./js/typed.js";
 import { qboStatus, loadQboStatus, paymentImport } from "./js/views/payments.js";
 import { setOutboxJobFilter } from "./js/views/communications.js";
 import { loadReminders } from "./js/views/automations.js";
@@ -240,7 +241,8 @@ function render() {
   if (currentView === "dashboard" && hasResults(state) && can("financials") && (!metricsData || metricsData.period !== metricsPeriod)) loadMetrics();
   if (currentView === "company" && !qboStatus) loadQboStatus();
   if (currentView === "financials" && can("financials")) loadFinancials();
-  if (sovDraft) updateSovTotals();
+  if (sovDraft) { updateSovTotals(); putPaste(); }
+  typedSoon();   // words filled in, a row added: kept on the device as typing is
   if (currentView === "helper-admin" && helperAdmin) { loadHelperReview(); loadAdminCompanies(); }
   updateAiContext();
   showAnchor();
