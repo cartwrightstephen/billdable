@@ -180,7 +180,7 @@ def _words(text: str) -> str:
 
 
 # "(D + E)", "(incl. previous)": what the column is made of, not which figure it is.
-_ASIDE = re.compile(r"[+&=]|\band\b|\bor\b|\bincl|\bwith\b|\bw/|\bplus\b")
+_ASIDE = re.compile(r"[+&=*]|\bx\b|\band\b|\bor\b|\bincl|\bwith\b|\bw/|\bplus\b")
 _RET = r"ret(?:ainage|ention|ained|\b)"
 _NET = re.compile(rf"\bnet\b|\b(?:less|after|minus|without|excl\w*) (?:\w+ ){{0,2}}{_RET}|\bless (?:\d+ )*\d+ ?%")
 # "Scheduled Value (each)", "Bid Amount per LF": what one of them is worth, whatever else the heading calls it.
@@ -214,6 +214,8 @@ def _head(heading: str) -> str:
         return "other"
     if found == "retainage":
         return "held" if _kept(heading) else found
+    if found in FIGURES and re.search(r"\(\s*current\s*\)", heading, re.I):
+        return found              # as "Current Amount" is: what it is worth now, and _price_words says so
     if found in (*FIGURES, *BILLING, "billed") and (said := _opened(heading)) != words:
         if found == "amount" and re.search(rf"\b(?:less|after|minus) (?:\w+ )?{_RET}", said):
             return "other"
@@ -267,7 +269,7 @@ def _kept(heading: str) -> str:
     """What a retainage heading that isn't plainly what is held says: "out" for retainage released or paid,
     "net" for what is left of it, "part" for one period's; "" for a rate, and for another figure told with or
     without its retainage ("Balance to Finish, Including Retainage"), which leave the Retainage column as it is."""
-    h = " ".join(re.sub(r"(?:\b\d+ )*\b\d+ ?%|\bif (?:\w+ )?rate\b", " ", _opened(heading, True)).split())   # "Retainage 10% Released"
+    h = " ".join(re.sub(r"(?:\b\d+ )*\b\d+ ?%|\bif (?:\w+ )?rate\b|\b(?:through|thru|as of|end of) this \w+", " ", _opened(heading, True)).split())   # "Retainage 10% Released"
     if "%" in h or re.search(r"\b(?:percent|percentage|pct|rate)\b", h):
         return ""
     if re.search(r"^ret(?:ainage|ention) (?:after|less|net of) (?!this|the last|last)", h):
@@ -2018,7 +2020,7 @@ def _check(events: list[dict[str, Any]], made: dict[str, Any], warnings: list[st
     if found["status"] != "match":
         _same_as_others(events, notes)
         rows = [e for e in events if e["kind"] == "line" and (e["error"] or e["amount"])]
-        if len(rows) > 3 and any(e["error"] for e in rows) and rows[-1].get("line") and not rows[-1]["item"] and rows[-1]["amount"] > sum(e["amount"] or 0 for e in rows[:-1]):
+        if len(rows) > 3 and (any(e["error"] for e in rows) or any(e["item"] for e in rows[:-1])) and rows[-1].get("line") and not rows[-1]["item"] and rows[-1]["amount"] > sum(e["amount"] or 0 for e in rows[:-1]):
             warnings.append(f"{rows[-1]['said']} may be the sheet's total: it is more than all the rows above it that could be read. If so, take the line off.")
     return {"status": found["status"], "message": message, "read": read, "sheet_cents": sheet_cents}, grand
 

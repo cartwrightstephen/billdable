@@ -682,6 +682,8 @@ class FourthLookTests(unittest.TestCase):
     def test_a_last_row_that_may_be_the_total_when_some_rows_could_not_be_read(self):
         out = self.read(["Description", "Scheduled Value"], ["Rough", 5000], ["Doors", 3000], ["Trim", "TBD"], ["Paint", 1000], ["Labor & Equipment", 13000])
         self.assertIn("Row 6 (Labor & Equipment) may be the sheet's total", self.said(out))
+        out = self.read(["Item", "Description", "Scheduled Value"], ["1", "Rough", 5000], ["2", "Doors", 3000], ["3", "Paint", 1000], ["", "see plans", 9500])
+        self.assertIn("Row 5 (see plans) may be the sheet's total", self.said(out))
         self.assertNotIn("may be the sheet's total", self.said(self.read(["Description", "Scheduled Value"], ["Rough", 5000], ["Doors", 3000], ["Paint", 1000], ["Steel", 13000])))
 
     def test_a_page_total_with_dots_is_not_a_heading(self):
@@ -856,7 +858,7 @@ class FifthLookTests(unittest.TestCase):
             billed = put([name], [200], [50], [250])["billed"]
             self.assertEqual((billed["to_date_cents"], billed["retainage_cents"]), (700_000, None), name)
             self.assertTrue(billed["retainage_note"], name)
-        for name in ("Retainage", "Retainage (if variable rate)", "Retainage (10%)", "Retainage (to date)", "Retainage (held)", "Retainage (5% of G)"):
+        for name in ("Retainage", "Retainage (if variable rate)", "Retainage (10%)", "Retainage (to date)", "Retainage (held)", "Retainage (5% of G)", "Retainage (through this period)"):
             self.assertEqual(put([name], [600], [100], [700])["billed"]["retainage_cents"], 70_000, name)
         for name in ("Retainage (Released)", "Retainage 10% Released"):
             self.assertIsNone(put(["Retainage", name], [600, 300], [100, 0], [700, 300])["billed"]["retainage_cents"], name)
@@ -874,6 +876,8 @@ class FifthLookTests(unittest.TestCase):
         for name in ("Amount (this period)", "Amount (billed)", "Scheduled Value (remaining)", "Amount (change orders)", "Total (to date)"):
             out = self.read(["Item", "Description", name], ["1", "Demo", 8000], ["2", "Paint", 2000], ["", "Total", 10000])
             self.assertTrue(out.get("ask"), (name, out.get("used")))
+        for name in ("Amount (current)", "Total Cost (Unit Cost x Qty)", "Amount (USD)", "Contract Amount (Base Bid)", "Bid Price (Lump Sum)"):
+            self.assertEqual(self.read(["Item", "Description", "Qty", name], ["1", "Demo", 1, 8000], ["2", "Paint", 10, 2000], ["", "Total", "", 10000]).get("total_cents"), 1_000_000, name)
         out = self.read(["Item", "Description", "Qty (installed)", "Unit", "Unit Price", "Amount"], ["1", "Pipe", 60, "LF", 50, 3000], ["", "Total", "", "", "", 3000])
         self.assertTrue(out.get("ask") or "Qty (installed), column C" in out["used"].split("Not read:")[-1], out)
 

@@ -1055,6 +1055,9 @@ class NeverSilentlyWrongTests(unittest.TestCase):
             if set(worth) == set(names) and self.markup and (priced or out["op_pct"]):
                 self.assertEqual(out["total_cents"] - sum(worth.values()), self.markup["amount"], where)
             for name, cents in worth.items():
+                if f"({name}) may be the sheet's total" in " ".join(out["warnings"]):
+                    self.assertNotEqual(out["check"]["status"], "match", where)
+                    continue           # a total typed wrong, with only a note for its name
                 self.assertIn(name, names, where)   # no subtotal, title or change order comes in as a line
                 self.assertEqual(cents, names[name]["amount"], where)
             if not out["op_pct"]:
