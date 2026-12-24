@@ -9,10 +9,10 @@ import { readJson, setNetBanner, noAnswer, dayHeader, UNSURE, ALREADY } from "./
 import { forgetFiledPicks } from "./inbox.js";
 import { sendOf, askNumber, answers, numberOf } from "./sends.js";
 import { labelTables } from "./dom.js";
-import { refuseForm, clearForm, clearAllForms, askZipState, keepFiles } from "./forms.js";
+import { refuseForm, clearForm, clearAllForms, askZipState, keepFiles, formDraft } from "./forms.js";
 import { setBillingStyle, termText } from "./terms.js";
 import { DEMO_COMPANY_ID, state, me, currentView, currentJobId, currentDetailId, formOpen, setData, clearSession, onSessionEnd, setLocation, closeForms, pendingPath, pendingSearch, setPending, setCameraAsk, setTeamData, setDrawerOpen, setQueueExpanded, idleMinutes, setSignedOutNote } from "./state.js";
-import { closeTyped, setArriving } from "./typed.js";
+import { closeTyped, setArriving, startSave, endSave, isMine } from "./typed.js";
 import { startIdleWatch, stopIdleWatch, idleWatching } from "./idle.js";
 import { applyAppearance } from "./theme.js";
 
@@ -344,6 +344,11 @@ const failedListsAgain = () => Object.values(listPages).forEach(p => { p.failed 
 // A refusal (409) changes nothing, so the page is not redrawn: its reasons show in a card under
 // the button that was tapped (opts.anchor, else the one being handled), not in a toast.
 // opts.ownRefusal: the caller tells the refusal itself (the helper, in its own panel).
+// The answer can come after the person has gone on to another page, or another filling of the same form (a second
+// job's record): it is said, and nothing on the page then is cleared, closed or marked. opts.mark: the filling
+// that is saved (typed.js startSave), when it was taken earlier; opts.mine: whether it is still the one on the page (saving.js has both);
+// opts.what: what to call it once it isn't, "your job record for Oak Kitchen". The answer's mine says which. opts.ended: whether
+// the person signed out since: nothing is said to whoever is here now.
 // Each save goes with a one-time id (sends.js), the same one until it is known to have saved: when no
 // answer comes the page says so, and saving again doesn't record it twice.
 export async function post(path, body = {}, opts = {}) {
@@ -351,8 +356,14 @@ export async function post(path, body = {}, opts = {}) {
   const emailsBefore = state ? state.email_log_total || 0 : 0;
   jobDetails = {};
   // A question asked before the real save (check_only) saves nothing, so it takes no id.
+  const key = opts.formKey, mark = opts.mark || (key ? startSave(key) : null);
+  const draft = key && formDraft[key], place = () => [currentView, currentJobId, currentDetailId].join("|"), from = place();
+  const isHere = opts.mine || (() => !key || (mark ? isMine(mark) : place() === from && (!draft || formDraft[key] === draft)));
+  try { return await postOne(); } finally { if (mark && !opts.mark) endSave(mark); }
+
+  async function postOne() {
   const send = body.check_only ? { headers: {}, over() {}, known() {}, first() {}, done() {}, saved() {} }
-    : sendOf(path, opts.formKey ? { form: opts.formKey } : { what: anchor && anchor.dataset ? { ...anchor.dataset } : { ...body, password: undefined } });
+    : sendOf(path, key ? { form: key, mark } : { what: anchor && anchor.dataset ? { ...anchor.dataset } : { ...body, password: undefined } });
   const number = askNumber();
   let res;
   try {
@@ -364,12 +375,15 @@ export async function post(path, body = {}, opts = {}) {
   } catch (_) {
     send.over();
     setNetBanner(true);
-    unsure();
+    if (opts.ended && opts.ended()) return;
+    unsure(isHere() ? "" : opts.what);
     return;
   }
   const data = answers(await readJson(res), number);
   send.over();
-  if (noAnswer(res, data)) { unsure(); return; }
+  if (opts.ended && opts.ended()) { if (res.ok && !noAnswer(res, data)) send.saved(); return; }
+  const mine = isHere();   // asked before the answer changes what is kept
+  if (noAnswer(res, data)) { unsure(mine ? "" : opts.what); return; }
   setNetBanner(false);
   // Only a 409 comes from trying the save itself: a try before it, under the same id, isn't in either.
   if (res.status < 500 && !res.ok && !data.first_saved && !data.still_saving) send.known(res.status === 409);
@@ -383,18 +397,20 @@ export async function post(path, body = {}, opts = {}) {
   }
   if (res.status === 409) {
     const fields = data.fields && typeof data.fields === "object" ? data.fields : null;
-    if (opts.formKey && fields && Object.keys(fields).length) refuseForm(opts.formKey, fields);
+    if (!mine && (data.first_saved || data.still_saving)) toast(about(opts.what, data.error));
+    else if (!mine) toast(notSaved(opts.what, [data.error || "It was refused.", ...Object.values(fields || {}), ...(Array.isArray(data.blockers) ? data.blockers : [])]));
+    else if (opts.formKey && fields && Object.keys(fields).length) refuseForm(opts.formKey, fields);
     else if (!opts.ownRefusal) showRefusal(anchor, data);
-    return { ok: false, status: 409, data };
+    return { ok: false, status: 409, data, mine };
   }
   if (!res.ok) {
-    toast((data.error || "Request failed") + (data.request_id ? ` Reference: ${data.request_id}.` : ""));
+    toast((mine ? "" : notSaved(opts.what, []) + " ") + (data.error || "Request failed") + (data.request_id ? ` Reference: ${data.request_id}.` : ""));
   } else {
     send.saved();
     if (data.repeated) toast(ALREADY);
     else if (!opts.quiet) toast("Saved");
-    if (opts.formKey) clearForm(opts.formKey);
-    if (opts.close) formOpen[opts.close] = false;
+    if (opts.formKey && mine) clearForm(opts.formKey);
+    if (opts.close && mine) formOpen[opts.close] = false;
   }
   // A change answers with the company's updated state (the same shape as /api/state): use it
   // rather than asking again. Anything else (an error) reloads, so the page shows what is true.
@@ -402,12 +418,19 @@ export async function post(path, body = {}, opts = {}) {
   else await load();
   const added = state ? (state.email_log_total || 0) - emailsBefore : 0;
   if (res.ok && added > 0) toast(emailOutcome(state.email_log.slice(-added)));
-  return { ok: res.ok, status: res.status, data };
+  return { ok: res.ok, status: res.status, data, mine };
+  }
+}
+// A save that didn't go in, of something that isn't on the page any more.
+export function notSaved(what, why) {
+  return [`Not saved${what ? `: ${what}` : ""}.`, ...new Set(why.map(w => String(w).trim()).filter(Boolean))].join(" ");
 }
 
+const about = (what, text) => (what ? `${what[0].toUpperCase()}${what.slice(1)}: ${text[0].toLowerCase()}${text.slice(1)}` : text);
+
 // No answer to a save: it may be in, so the page says that and reads what is true.
-function unsure() {
-  toast(UNSURE);
+function unsure(what = "") {
+  toast(about(what, UNSURE));
   load();
 }
 

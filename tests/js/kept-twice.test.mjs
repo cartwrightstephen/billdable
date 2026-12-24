@@ -235,6 +235,19 @@ test("both tabs typed on from the same words: both are kept", async () => {
   assert.match(said(html), /You have a job record for Oak Street that isn't saved/);
 });
 
+test("a new job typed in two tabs: the tab whose words were written over says so, until it is kept again", async () => {
+  await visit(A, "jobs"); await visit(B, "jobs");
+  for (const t of tabs) await inTab(t, () => { t.page.formOpen.newjob = true; draw(t); });
+  await type(A, "newjob", { name: "Tab one" });
+  await type(B, "newjob", { name: "Tab two" });
+  const over = /This is being typed in another tab too, and this device keeps only that one now\./;
+  assert.match(said(await inTab(A, draw)), over);
+  assert.doesNotMatch(said(await inTab(B, draw)), over);
+  await type(A, "newjob", { name: "Tab one again" });
+  assert.doesNotMatch(said(await inTab(A, draw)), over);
+  assert.match(said(await inTab(B, draw)), over);
+});
+
 test("logged out and in again in one tab: the other tab keeps what is typed; someone else signing in changes nothing", async () => {
   await visit(A); await visit(B);
   await inTab(A, () => { A.typed.forgetTyped(); A.page.clearSession(); });
@@ -446,6 +459,8 @@ test("a read that no longer fits its lines says so instead of offering a part", 
 // ---------- any order ----------
 
 // The person does what the page tells them: on "check first" they look, and take out what is there.
+// Whole words only: a tab's random name or a save's id can hold a "w3" too.
+const wordsIn = (text) => text.replace(/\\[nt]/g, " ").match(/\bw\d+\b/g) || [];
 async function walk(seed) {
   let s = seed;
   const rnd = (n) => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return Math.floor((s / 4294967296) * n); };
@@ -458,7 +473,7 @@ async function walk(seed) {
   const text = (t) => String((t.forms.formDraft.daily || {}).notes || "");
   const nowhere = () => {
     const kept = device().map(k => bare.getItem(k)).join(" "), here = tabs.map(t => `${text(t)} ${JSON.stringify(t.sov.sovDraft || "")}`).join(" ");
-    const places = new Set(`${kept} ${here} ${onServer().join(" ")}`.match(/w\d+/g) || []);
+    const places = new Set(wordsIn(`${kept} ${here} ${onServer().join(" ")}`));
     for (let n = 1; n <= word; n++) if (!cleared.has(`w${n}`)) assert.ok(places.has(`w${n}`), `w${n} went without a word — ${why()}`);
   };
   const honest = (t, html) => {
@@ -474,7 +489,7 @@ async function walk(seed) {
     const other = t === A ? B : A;
     if (missing.length && other.typed.liveRid("daily") && other.page.currentView === "daily" && text(other).split(" ").every(w => there.has(w) || missing.includes(w))) await inTab(other, () => { other.typed.specOf("daily").startOver(); draw(other); });
     // Nor what another record waiting on this device has: the page shows it, and typing it by hand again is the person's own doing.
-    const waiting = new Set((device().map(k => bare.getItem(k)).join(" ") + text(other)).match(/w\d+/g) || []);
+    const waiting = new Set(wordsIn(device().map(k => bare.getItem(k)).join(" ") + text(other)));
     const again = missing.filter(w => !waiting.has(w));
     if (again.length) await type(t, "daily", { notes: again.join(" ") });
   };
@@ -496,7 +511,7 @@ async function walk(seed) {
     else if (what === 9) { if (!open) continue; const w = `w${++word}`; log.push(`line ${w}`); await addLine(A, w, String(10 + rnd(90)), { quantity: ["", "1", "3"][rnd(3)] }); }
     else if (what === 10) { if (!open) continue; const how = ["", "before", "after"][rnd(3)]; log.push(`schedule saved ${how}`); await visitIfChanged();
       // Shown beside the editor to be copied: saving the schedule is being done with it.
-      for (const w of String(((A.typed.pickedUp("sov") || {}).loose || []).join(" ")).match(/w\d+/g) || []) if (!shown(A).includes(w)) cleared.add(w);
+      for (const w of wordsIn(((A.typed.pickedUp("sov") || {}).loose || []).join(" "))) if (!shown(A).includes(w)) cleared.add(w);
       await sovSave(A, how); }
     else if (rnd(2)) { log.push("someone adds a line"); other.push({ id: `sov-${++db.made}`, item: String(other.length + 1), description: `theirs ${db.made}`, unit: "LS", qty_milli: 1000, rate_cents: 100, scheduled_cents: 100, done_milli: 0 }); }
     else if (other.length) { const l = other[rnd(other.length)]; log.push(`someone changes ${l.description}`); l.rate_cents += 1; }

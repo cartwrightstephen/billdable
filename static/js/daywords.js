@@ -299,7 +299,7 @@ export async function answerJob(id) {
   daily.words.ask = null;
   if (unesc(id) !== unesc(was)) {
     if (daily.uploaded.length) { daily.uploaded = []; toast("The files already uploaded stay on the job they went to."); }
-    rememberDailyJob(id);
+    rememberDailyJob(id); daily.on = esc(unesc(id));
   }
   render();
   await fillIn(true);

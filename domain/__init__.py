@@ -2011,8 +2011,9 @@ def match_payment(
     if separate is False:
         facts = pay_facts(ref=reference, cents=amount_cents, day=received_on or utcnow(), qbo_id=qbo_payment_id, pay_app=invoice["number"])
         # The rest of a split check (payimport.js) is a part of it by its own words.
-        like = recorded_like(state, job, invoice["id"], facts, skip=("id", "number", "amount", "maybe", "other", "far", *not_asked) if facts["rest"] else ("id", *not_asked))
-        twin = next((p for p in job["payments"] if reference and p.get("reference") == reference and not (qbo_payment_id and p.get("qbo_payment_id"))), None)
+        like = recorded_like(state, job, invoice["id"], facts, skip=("id", "number", "amount", "maybe", "other", "far", "late", *not_asked) if facts["rest"] else ("id", *not_asked))
+        # One check number with another amount is asked about too. A word ("ACH") is no check number: every payment can carry it.
+        twin = next((p for p in job["payments"] if facts["numbers"] and p.get("reference") == reference and not (qbo_payment_id and p.get("qbo_payment_id"))), None)
         if twin and same_payment(facts, pay_facts(twin, pay_app=invoice["number"])) in not_asked:
             twin = None
         if like or twin:
@@ -2021,8 +2022,8 @@ def match_payment(
     def used_here(ref: str) -> bool:
         return any(p.get("reference") == ref and not (qbo_payment_id and p.get("qbo_payment_id") and p["qbo_payment_id"] != qbo_payment_id) for p in job["payments"])
 
-    if reference and (separate or not_asked) and used_here(reference):
-        # One check paying two pay apps, say: named as the sync names it.
+    if reference and (separate is not None or not_asked or qbo_payment_id) and used_here(reference):
+        # One check paying two pay apps, or ACH every month: named as the sync names it. Whether it is the same payment was asked above, or by the sync.
         named = [f"{reference[:60 - len(end)]}{end}" for end in [f" {invoice['number']}", *(f" {invoice['number']} ({n})" for n in range(2, 100))]]
         reference = next((ref for ref in named if not used_here(ref)), reference)
     if reference and used_here(reference):

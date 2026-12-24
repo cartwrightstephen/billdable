@@ -11,6 +11,8 @@ order: the QuickBooks id, then the check number, then the amount and the day:
   "other"   the same amount days apart at most under two numbers: two checks, or one with a number
             typed wrong or that isn't the check's (an ACH trace)
   "far"     one number and amount, more than days apart: a client's ACH can carry one number every month
+  "late"    the same amount 8 to 20 days apart, the numbers not the same: one typed weeks late with
+            the form's own date, say. A month apart is the next month's draw.
   ""        two payments
 "id" and "number" are sure, so the callers act on them. The rest a person decides: the caller names
 the other payment and asks (two ACH payments of one amount can both be real)."""
@@ -22,8 +24,9 @@ from datetime import date
 from functools import lru_cache
 from typing import Any
 
-__all__ = ["pay_facts", "same_payment", "recorded_like", "as_now", "days_apart", "NEAR_DAYS"]
+__all__ = ["pay_facts", "same_payment", "recorded_like", "as_now", "days_apart", "NEAR_DAYS", "LATE_DAYS"]
 
+LATE_DAYS = 20   # typed this long after, a payment can still be the books' one; well under a month, so equal monthly draws are not asked about
 NEAR_DAYS = 7   # two dates this close can be one payment's: the check's own, and the day it was put in
 
 _PAY_APP = re.compile(r"\bPA-[A-Z0-9]{1,12}-\d{1,4}\b", re.I)
@@ -88,17 +91,18 @@ def same_payment(a: dict[str, Any], b: dict[str, Any]) -> str:
         return "id" if a["id"] == b["id"] else ""   # QuickBooks says so itself
     gap = days_apart(a["day"], b["day"])
     near = gap is not None and gap <= NEAR_DAYS
+    late = "late" if gap is not None and NEAR_DAYS < gap <= LATE_DAYS and a["cents"] == b["cents"] else ""
     if a["numbers"] and b["numbers"]:
         if a["numbers"] == b["numbers"]:
             if a["cents"] == b["cents"]:
                 return "number" if near else "far"
             return "amount" if near else ""
         # Whole numbers only: 417 is not a part of 2417.
-        return "" if not near or a["cents"] != b["cents"] else "maybe" if any(len(n) > 2 for n in a["numbers"] & b["numbers"]) else "other"
-    return "day" if near and a["cents"] == b["cents"] else ""
+        return late if not near or a["cents"] != b["cents"] else "maybe" if any(len(n) > 2 for n in a["numbers"] & b["numbers"]) else "other"
+    return "day" if near and a["cents"] == b["cents"] else late
 
 
-_ORDER = ("id", "number", "maybe", "amount", "day", "other", "far")
+_ORDER = ("id", "number", "maybe", "amount", "day", "other", "far", "late")
 
 
 def recorded_like(state: dict[str, Any], job: dict[str, Any], invoice_id: str, facts: dict[str, Any], skip: Any = ()) -> tuple[str, dict[str, Any], dict[str, Any], dict[str, Any]] | None:
@@ -115,8 +119,8 @@ def recorded_like(state: dict[str, Any], job: dict[str, Any], invoice_id: str, f
             inv = apps.get(p.get("invoice_id")) or {}
             theirs = pay_facts(p, pay_app=inv.get("number") or "")
             how = next(filter(None, (same_payment(facts, pay_facts(x, pay_app=inv.get("number") or "")) for x in as_now(p))), "")
-            # A number on one side only, or two numbers, say little about another pay app's payment.
-            if not how or how in skip or not here and (how in ("amount", "other") or how == "day" and bool(facts["numbers"]) != bool(theirs["numbers"])):
+            # A number on one side only, two numbers, or weeks between say little about another pay app's payment.
+            if not how or how in skip or not here and (how in ("amount", "other", "late") or how == "day" and bool(facts["numbers"]) != bool(theirs["numbers"])):
                 continue
             found.append((not here, _ORDER.index(how), days_apart(facts["day"], theirs["day"]) or 0, len(found), how, j, inv, p))
     if not found:

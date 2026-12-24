@@ -69,6 +69,47 @@ class KeptTyping(SentAgain):
             once.keep(state, self.user, f"after-{n:06}", "s" * 32)
         self.assertLess((time.perf_counter() - began) / 20, 0.02, "a save looks through them in a few thousandths of a second")
 
+    def test_an_uploads_old_answer_still_names_its_record(self):
+        path = f"/api/import/file?job={self.job}&file=1&for_job_record=1&kind=photo"
+        status, up = self.upload(path, "request-photo-1", b"\xff\xd8\xff roof", "roof.jpg")
+        self.assertEqual(status, 200, up)
+        for n in range(once.REPLIES + 2):
+            self.save("/api/tasks", {**self.TASK, "title": f"Call {n}"}, f"request-task-{n:02}")
+        status, again = self.upload(path, "request-photo-1", b"\xff\xd8\xff roof", "roof.jpg")
+        self.assertEqual((status, again.get("repeated"), again.get("uploaded_record_ids")), (200, True, up["uploaded_record_ids"]))
+
+    def aged(self, record_id, **by):
+        def back(st):
+            for r in next(j for j in st["jobs"] if j["id"] == self.job)["records"]:
+                if r["id"] == record_id:
+                    r["awaiting_record"]["at"] = (datetime.now(timezone.utc) - timedelta(**by)).isoformat(timespec="seconds")
+        self.edit(back)
+
+    def waiting(self, rid, days, cookie=None):
+        got = self.upload(f"/api/import/file?job={self.job}&file=1&for_job_record=1&kind=ticket", rid, b"%PDF t", f"{rid}.pdf", cookie=cookie)[1]["uploaded_record_ids"][0]
+        self.aged(got, days=days)
+        return got
+
+    def test_a_file_waits_for_its_record_as_long_as_the_device_keeps_the_record(self):
+        mine = self.waiting("request-ticket-1", 14)
+        status, got = self.save(f"/api/jobs/{self.job}/daily-record", {"notes": "Hung sheets", "entries": [{"section": "delivery", "row": 0, "what": "24 sheets", "attachments": [mine]}]}, RID)
+        self.assertEqual((status, got.get("not_added")), (200, []), got)
+        rec = next(r for j in self.state()["jobs"] if j["id"] == self.job for r in j["records"] if r["id"] == mine)
+        self.assertEqual(rec["note"], "24 sheets")
+
+    def test_a_file_left_off_the_record_has_its_true_reason(self):
+        late, theirs = self.waiting("request-ticket-2", 16), self.waiting("request-ticket-3", 0, cookie=self.join("max@example.com"))
+        filed = self.waiting("request-ticket-4", 0)
+        self.edit(lambda st: [r.update(filed_record={"by": "someone"}) or r.pop("awaiting_record") for j in st["jobs"] for r in j.get("records", []) if r["id"] == filed])
+        ids = [late, theirs, filed, "rec-gone"]
+        entries = [{"section": "delivery", "row": 0, "attachments": ids}]
+        status, got = self.save(f"/api/jobs/{self.job}/daily-record", {"notes": "Hung sheets", "entries": entries}, RID)
+        self.assertEqual((status, [(x["record_id"], x["reason"]) for x in got["not_added"]]), (200, list(zip(ids, ("late", "theirs", "filed", "gone")))))
+        status, got = self.save(f"/api/jobs/{self.job}/daily-record", {"notes": "", "entries": [{"section": "photos", "row": 0, "attachments": [late]}]}, "request-late-01")
+        self.assertEqual(status, 409, got)
+        self.assertIn("waited longer than 15 days", got["error"])
+        self.assertNotIn("someone else", got["error"])
+
     def test_still_working_on_the_first_try_says_it_is_not_a_refusal(self):
         wait, once.WAIT_SECONDS = once.WAIT_SECONDS, 0.05
         try:

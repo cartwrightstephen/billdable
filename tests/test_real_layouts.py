@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import sov
 import sov_sheet
-from test_schedule_files import got, tabs, xlsx
+from test_schedule_files import got, made_worse, nothing_unsaid, tabs, xlsx
 
 LS = lambda item, desc, value: (item, desc, "1", "LS", f"{value:.2f}")
 WORK = ["FROM PREVIOUS APPLICATION (D+E)", "THIS PERIOD"]
@@ -291,6 +291,92 @@ LAYOUTS = {
     "s39 Sheet-craft, a check flag and no stored column": ([
         ["Item", "Description", "Scheduled Value", "Previous", "This Period", "Total to Date", "Balance to Finish", "% Complete", "Check"], ["1", "Rough-in", 10000, 2000, 3000, 5000, 5000, "50%", "OK"], ["2", "Trim", 5000, 0, 0, 0, 5000, "0%", "OK"], ["", "Total", 15000, 2000, 3000, 5000, 10000, "33%", "OK"]],
         loads(15000, [LS("1", "Rough-in", 10000), LS("2", "Trim", 5000)], billed=(5000, 2000))),
+    # ---------- recorded and not tried until the fourth look ----------
+    "10b Georgia subcontractor form, Compl. for completed, a change order block": ([
+        ["Item No.", "Description", "Scheduled Value", "Work Completed Previous", "Work Completed Current", "Stored Materials", "Total Compl. & Stored", "% Compl.", "Balance To Finish", "Retainage"],
+        ["1", "Demo", 8000, 4000, 1500, 500, 6000, "75%", 2000, 600],
+        ["2", "Paint", 2000, 0, 500, 0, 500, "25%", 1500, 50],
+        ["", "Subtotal", 10000, 4000, 2000, 500, 6500, "65%", 3500, 650],
+        ["", "Change Orders", "", "", "", "", "", "", "", ""],
+        ["CO-1", "Added door", 1000, 0, 0, 0, 0, "0%", 1000, 0],
+        ["", "Subtotal", 1000, 0, 0, 0, 0, "0%", 1000, 0],
+        ["", "Total", 11000, 4000, 2000, 500, 6500, "59%", 4500, 650]],
+        loads(10000, [LS("1", "Demo", 8000), LS("2", "Paint", 2000)], billed=(6500, None), retainage=650, says=["1 change order row, $1,000.00, left out"])),
+    "s1b Textura upload, lump sums": ([
+        ["Phase Code", "Phase Code Description", "Budget Amount", "Billing Adjustment", "Retention Adjustment", "Special Budget Amount", "Special Budget Changes"],
+        ["01-100", "Mobilize", 5000, "", "", "", ""],
+        ["09-250", "Drywall", 20000, "", "", "", ""]],
+        asks("no headings", columns="item,description,amount,,,,", total=25000)),
+    "s1c Textura upload, unit prices": ([
+        ["Phase Code", "Phase Code Description", "Budget Amount", "Billing Adjustment", "Retention Adjustment", "Special Budget Amount", "Special Budget Changes", "Unit of Measure", "Unit Price", "Unit Quantity"],
+        ["02-500", "Pipe", "", "", "", "", "", "LF", 25, 400],
+        ["02-600", "Valves", "", "", "", "", "", "EA", 300, 4]],
+        loads(11200, [("02-500", "Pipe", "400", "LF", "25.00"), ("02-600", "Valves", "4", "EA", "300.00")], check="none")),
+    "s14b GCPay lump sum upload": ([
+        ["Item Number", "Description", "Value"],
+        ["1", "Mobilize", 5000],
+        ["2", "Drywall", 20000]],
+        loads(25000, [LS("1", "Mobilize", 5000), LS("2", "Drywall", 20000)], check="none")),
+    "s37b BuildWorkPro, change orders as their own rows": ([
+        ["A Item number", "B Description", "C Scheduled value", "D Previous applications", "E This period", "F Materials presently stored", "G Total completed and stored", "H Percent complete", "I Balance to finish", "Retainage"],
+        ["1", "Rough", 30000, 10000, 5000, 0, 15000, "50%", 15000, 1500],
+        ["2", "Trim", 10000, 0, 0, 0, 0, "0%", 10000, 0],
+        ["CO-01", "Added outlets", 2500, 0, 0, 0, 0, "0%", 2500, 0],
+        ["", "Total", 42500, 10000, 5000, 0, 15000, "35%", 27500, 1500]],
+        loads(40000, [LS("1", "Rough", 30000), LS("2", "Trim", 10000)], billed=(15000, None), retainage=1500, says=["1 change order row, $2,500.00, left out"])),
+    "s38 Consight, the number and the words in one column": ([
+        ["Item and description of work", "Scheduled value", "Work completed, previous applications", "Work completed, this period", "Materials stored, not yet installed", "Total completed and stored to date", "Percent complete", "Balance to finish", "Retainage"],
+        ["1 Rough-in", 30000, 10000, 5000, 0, 15000, "50%", 15000, 1500],
+        ["2 Trim", 10000, 0, 2000, 1000, 3000, "30%", 7000, 300],
+        ["Total", 40000, 10000, 7000, 1000, 18000, "45%", 22000, 1800]],
+        loads(40000, [LS("", "1 Rough-in", 30000), LS("", "2 Trim", 10000)], billed=(18000, None), retainage=1800)),
+    "s29b Constructable, cost code, share of the contract and notes": ([
+        ["Item No.", "Description of Work", "CSI Division or Cost Code", "Scheduled Value", "% of Contract", "Notes"],
+        ["1", "Rough", "26 05 00", 30000, "75%", "by phase"],
+        ["2", "Trim", "26 27 00", 10000, "25%", ""],
+        ["", "Total", "", 40000, "100%", ""]],
+        loads(40000, [LS("1", "Rough", 30000), LS("2", "Trim", 10000)], says=["Not read: CSI Division or Cost Code, column C; % of Contract, column E."])),
+    "21b Two lines alike, empty rows, a change order block": ([
+        ["A ITEM NO.", "B DESCRIPTION OF WORK", "C SCHEDULED VALUE", "WORK COMPLETED: D FROM PREVIOUS APPLICATION (D+E)", "E THIS PERIOD", "F MATERIALS PRESENTLY STORED (NOT IN D OR E)", "G TOTAL COMPLETED AND STORED TO DATE (D+E+F)", "% (G/C)", "H BALANCE TO FINISH (C-G)", "I RETAINAGE 5%"],
+        ["1", "Ductwork", 12000, 6000, 3000, 0, 9000, "75%", 3000, 450],
+        ["7", "Controls", 3000, 0, 1000, 0, 1000, "33%", 2000, 50],
+        ["15", "Controls", 3000, 0, 0, 0, 0, "0%", 3000, 0],
+        ["16", "", "", "", "", "", "", "#DIV/0!", "", ""],
+        ["17", "", 0, 0, 0, 0, 0, "#DIV/0!", 0, 0],
+        ["", "SUB TOTALS", 18000, 6000, 4000, 0, 10000, "56%", 8000, 500],
+        ["", "Change Orders", "", "", "", "", "", "", "", ""],
+        ["1", "Extra damper", 800, 0, 0, 0, 0, "0%", 800, 0],
+        ["", "CHANGE ORDER TOTALS", 800, 0, 0, 0, 0, "0%", 800, 0],
+        ["", "GRAND TOTALS", 18800, 6000, 4000, 0, 10000, "53%", 8800, 500]],
+        loads(18000, [LS("1", "Ductwork", 12000), LS("7", "Controls", 3000), LS("15", "Controls", 3000)], billed=(10000, None), retainage=500, says=["1 change order row, $800.00, left out"])),
+    "22b Tank builder, prior application and total complete": ([
+        ["A ITEM NO.", "B DESCRIPTION OF WORK", "C SCHEDULED VALUE: UNIT", "QTY", "UNIT PRICE", "VALUE", "WORK COMPLETED: D PRIOR APPLICATION", "E THIS PERIOD", "G TOTAL COMPLETE", "% COMPLETE", "H BALANCE TO FINISH (C - G)", "I RETAINAGE"],
+        ["1", "Foundation", "LS", 1, 50000, 50000, 50000, 0, 50000, "100%", 0, 2500],
+        ["2", "Coating", "SF", 200, 30, 6000, 0, 1500, 1500, "25%", 4500, 75],
+        ["", "TOTALS:", "", "", "", 56000, 50000, 1500, 51500, "92%", 4500, 2575]],
+        loads(56000, [LS("1", "Foundation", 50000), ("2", "Coating", "200", "SF", "30.00")], billed=(51500, 50000), retainage=2575)),
+    "25b Garage and podium, a material credit under the subtotal": ([
+        ["ITEM NO.", "DESCRIPTION OF WORK", "SCHEDULE OF VALUES", "WORK COMPLETED: FROM PREVIOUS APPLICATION (D + E)", "THIS PERIOD", "MATERIAL PRESENTLY STORED (NOT IN D OR E)", "TOTAL COMPLETED AND STORED TO DATE (D + E + F)", "% (G / C4)", "BALANCE TO FINISH (C4 - G)", "RETAINAGE 2%"],
+        ["", "Garage", "", "", "", "", "", "", "", ""],
+        ["1", "Concrete", 40000, 20000, 5000, 0, 25000, "63%", 15000, 500],
+        ["", "Podium", "", "", "", "", "", "", "", ""],
+        ["2", "Concrete", 10000, 0, 0, 0, 0, "0%", 10000, 0],
+        ["", "Project Sub Total", 50000, 20000, 5000, 0, 25000, "50%", 25000, 500],
+        ["", "Material Permanent", "", -3000, "", "", -3000, "", "", ""],
+        ["", "Tax Savings", "", "", "", "", "", "", "", ""]],
+        loads(50000, [LS("1", "Garage: Concrete", 40000), LS("2", "Podium: Concrete", 10000)], billed="Material Permanent", check="none", says=["Row 7 (Material Permanent)"])),
+    "27d Change orders between the scheduled value and the revised one": ([
+        ["A ITEM NO.", "B NAME", "C SCHEDULED VALUE", "D CHANGE ORDERS", "E REVISED VALUE", "COMPLETED: F PREVIOUS", "G CURRENT PERIOD", "H MATERIALS STORED (Not in F or G)", "I TOTAL COMPLETED (F+G+H)", "% (I / E)", "J REMAINING (E - I)", "K RETENTION"],
+        ["1", "Earthwork", 20000, 1500, 21500, 10000, 2000, 0, 12000, "56", 9500, 1200],
+        ["2", "Fence", 5000, 0, 5000, 0, 0, 0, 0, "0", 5000, 0],
+        ["", "Total", 25000, 1500, 26500, 10000, 2000, 0, 12000, "45", 14500, 1200]],
+        asks("could each be the scheduled value", best="E", columns="item,description,amount,,,previous,this,stored,to_date,pct,balance,retainage", total=25000)),
+    "27e Stored materials under This Application": ([
+        ["CODE", "DESCRIPTION OF WORK", "SCHEDULED VALUE", "Previous Applications", "This Application: Work in Place", "This Application: Stored Matls.", "TOTAL COMP. & STORED TO DATE (D+E+F)", "% (G/C)", "BALANCE TO COMPLETE (C-G)", "RETAINAGE"],
+        ["1", "Strip topsoil", 9000, 4000, 1000, 0, 5000, "56%", 4000, 500],
+        ["2", "Storm pipe", 6000, 0, 2000, 500, 2500, "42%", 3500, 250],
+        ["", "Total", 15000, 4000, 3000, 500, 7500, "50%", 7500, 750]],
+        loads(15000, [LS("1", "Strip topsoil", 9000), LS("2", "Storm pipe", 6000)], billed="add up to $2,000.00", says=["Not read: This Application: Stored Matls., column F"])),
 }
 
 
@@ -330,7 +416,9 @@ class RealLayoutTests(unittest.TestCase):
         for name, (rows, want) in LAYOUTS.items():
             with self.subTest(name):
                 self.truth(name, sov_sheet.read_file("a.xlsx", xlsx(rows)), want)
-                self.truth(name + ", pasted", sov_sheet.read_text(tabs(rows)), want)
+                self.truth(name + ", pasted", out := sov_sheet.read_text(tabs(rows)), want)
+                if want["does"] == "loads":
+                    nothing_unsaid(self, rows, out, name)
 
     def test_the_ones_asked_about_load_with_the_columns_picked(self):
         for name, (rows, want) in LAYOUTS.items():
@@ -474,6 +562,222 @@ class ThirdLookTests(unittest.TestCase):
             self.assertTrue(found == field or field == "rate" and found not in ("balance", "to_date"), (word, found))
 
 
+class FourthLookTests(unittest.TestCase):
+    """The fourth look at the reader: each sheet that came in wrong, or lost a word it should have said."""
+
+    read, said = ThirdLookTests.read, ThirdLookTests.said
+    HEAD = ["Item", "Description", "Scheduled Value"]
+
+    # ---- the total, by arithmetic on what really loaded
+    def test_a_percent_on_a_sum_with_a_credit_in_it(self):
+        for rows, dollars, total in (([["1", "Framing", 10000], ["", "Deduct VE roof", -2000], ["", "Subtotal", 8000], ["", "Overhead and Profit 15%", 1200], ["", "TOTAL", 9200]], "1200.00", 1_120_000),
+                                     ([["1", "Framing", 10000], ["2", "Drywall", 20000], ["3", "Credit", -1000], ["", "Overhead & Profit 10%", 2900], ["", "Total", 31900]], "2900.00", 3_290_000),
+                                     ([["1", "Framing", 10000], ["", "Deduct VE roof", -2000], ["", "Overhead and Profit 15%", ""], ["", "TOTAL", 9200]], "1200.00", 1_120_000)):
+            out = self.read(self.HEAD, *rows)
+            self.assertEqual((out["op_pct"], out["total_cents"], out["lines"][-1]["rate"], out["check"]["status"]), ("", total, dollars, "match"), out)
+            self.assertRegex(self.said(out), "read as a line of its own")
+            self.assertIn("left out", out["check"]["message"])
+        self.assertIn("15% of the rows above it", self.said(out), "a percent with no dollars says what it was worked out on")
+        out = self.read(self.HEAD, ["1", "Framing", 10000], ["", "Overhead and Profit 15%", 1500], ["", "TOTAL", 11500])
+        self.assertEqual((out["op_pct"], out["total_cents"], out["check"]["status"]), ("15", 1_150_000, "match"))
+
+    # ---- retainage
+    BILLED = ["Description", "Scheduled Value", "Previous", "This Period", "Total to Date", "Balance to Finish"]
+
+    def billed(self, heads, *cells, columns=None):
+        rows = [["Demo", 8000, 4000, 2000, 6000, 2000], ["Paint", 2000, 0, 1000, 1000, 1000], ["Total", 10000, 4000, 3000, 7000, 3000]]
+        return self.read([*self.BILLED, *heads], *([*r, *c] for r, c in zip(rows, cells)), columns=columns)
+
+    def test_retainage_released_paid_or_net_is_not_held(self):
+        for heads in (["Retainage Held", "Retainage Released"], ["Retainage", "Less Retainage Released"], ["Retainage Withheld", "Retainage Paid"], ["Retainage", "Retainage Billed"], ["Retainage", "Retainage Received"]):
+            out = self.billed(heads, [600, 300], [100, 0], [700, 300])
+            self.assertEqual((out["billed"]["to_date_cents"], out["billed"]["retainage_cents"]), (700_000, None), heads)
+            self.assertIn("Column H", out["billed"]["retainage_note"], heads)
+            self.assertIn(f"{heads[1]}, column H", out["used"], heads)
+            out = self.billed(heads, [600, 0], [100, 0], [700, 0])
+            self.assertEqual(out["billed"]["retainage_cents"], 70_000, "nothing was released yet")
+        for net in ("Net Retainage", "Retainage Balance", "Retainage Remaining"):
+            out = self.billed(["Retainage", "Retainage Released", net], [600, 300, 300], [100, 0, 100], [700, 300, 400])
+            self.assertEqual((out["billed"]["retainage_cents"], out["check"]["status"]), (40_000, "match"), net)
+            self.assertIn(f"Retainage from {net}, column I", out["used"])
+            out = self.billed(["Retainage", "Retainage Released", net], [600, 300, 300], [100, 0, 90], [700, 300, 390])
+            self.assertIsNone(out["billed"]["retainage_cents"], "it isn't what the others come to")
+            self.assertIsNone(self.billed(["Retainage", net], [600, 300], [100, 100], [700, 400])["billed"]["retainage_cents"], net)
+        out = self.billed(["Retainage", "Retainage Released"], [600, 300], [100, 0], [700, 300], columns="description,amount,previous,this,to_date,balance,retainage,")
+        self.assertIsNone(out["billed"]["retainage_cents"], "picked by hand")
+        self.assertIn("Retainage Released, column H", out["used"])
+
+    def test_ordinary_headings_beside_the_retainage_leave_it(self):
+        for name, cells in (("Balance to Finish, Including Retainage", (2600, 1100, 3700)), ("Total Earned Less Retainage", (5400, 900, 6300)), ("Total Less Retainage", (5400, 900, 6300)), ("Retainage %", ("10%", "10%", "10%"))):
+            out = self.billed(["Retainage", name], *([kept, x] for kept, x in zip((600, 100, 700), cells)))
+            self.assertEqual(out["billed"].get("retainage_cents"), 70_000, (name, out["billed"]))
+            self.assertIn(f"{name}, column H", out["used"])
+
+    def test_billed_net_of_retainage_is_not_the_work_billed(self):
+        for name in ("Net Billed to Date", "Total Net Earned to Date", "Net Total Billed", "Total Billed to Date (net of retainage)"):
+            for head, rows in ((["Item", "Description", "Contract Value", "Retainage", name, "Balance"], (["1", "Demo", 8000, 600, 5400, 2600], ["2", "Paint", 2000, 100, 900, 1100], ["", "Total", 10000, 700, 6300, 3700])),
+                               (["Item", "Description", "Contract Value", name, "Balance"], (["1", "Demo", 8000, 5400, 2600], ["2", "Paint", 2000, 900, 1100], ["", "Total", 10000, 6300, 3700]))):
+                out = self.read(head, *rows)
+                self.assertEqual(out["total_cents"], 1_000_000)
+                self.assertIn("net of retainage", (out["billed"] or {}).get("problem", ""), (name, out["billed"]))
+
+    # ---- rows
+    def test_a_row_whose_lookup_failed_is_named(self):
+        for row in (["2", "#N/A", "#N/A"], ["2", "", "#N/A"], ["2", "", "#DIV/0!"], ["2", "#N/A", ""], ["", "#N/A", "#N/A"], ["", "", "#N/A"]):
+            for total in ([], [["", "Total", 5800]], [["", "Total", "#N/A"]]):
+                rows = [self.HEAD, ["1", "Doors", 5000], row, ["3", "Windows", 800], *total]
+                for out in (self.read(*rows), sov_sheet.read_file("a.xlsx", xlsx(rows))):
+                    self.assertEqual(out["total_cents"], 580_000)
+                    self.assertRegex(self.said(out), r"Rows? 3\b", (row, total))
+        # A form's empty rows, where only the percent and the balance are worked out, are still only empty.
+        out = self.read([*self.HEAD, "% Complete", "Balance to Finish"], ["1", "Doors", 5000, "0%", 5000], ["2", "", 0, "#DIV/0!", 0], ["3", "", "", "#DIV/0!", "#DIV/0!"], ["", "Total", 5000, "0%", 5000])
+        self.assertEqual((out["check"]["status"], [w for w in [*out["warnings"], *out["notes"]] if "Row 3" in w or "Rows 3" in w]), ("match", []))
+
+    def test_every_row_that_is_not_a_line_is_named(self):
+        head = [*self.HEAD, "Quantity Installed", "Remarks"]
+        out = self.read(head, ["1", "Doors", 5000, "", ""], ["2", "Frames", "", 40, ""], ["", "", "", "", "see addendum"], ["3", "", "", "", ""], ["4", "Included", "", "", ""], ["5", "", "Included", "", ""], ["", "", "", 12, ""])
+        for n in (3, 4, 6, 7, 8):
+            self.assertRegex(self.said(out), rf"Rows?[^.:]*\b{n}\b|{'Included' if n == 6 else 'zzz'}", n)
+        # A change order at no cost, and more rows left out than are said one by one.
+        self.assertRegex(self.said(self.read(self.HEAD, ["1", "Doors", 5000], ["2", "Change Order 1", 0], ["", "Total", 5000])), r"Row 3\b")
+        out = self.read(self.HEAD, ["1", "Doors", 5000], *[["", f"Row of {k}", "TBD"] for k in range(90)])
+        self.assertIn("92", self.said(out))
+
+    def test_a_line_with_its_headings_name_when_the_total_has_it(self):
+        head, rows = ["Description", "Scheduled Value"], [["Plumbing", ""], ["Rough-in", 5000], ["Fixtures", 5000], ["Electrical", ""], ["Service", 3000], ["Electrical", 3000]]
+        out = self.read(head, *rows, ["Total", 16000])
+        self.assertEqual((len(out["lines"]), out["total_cents"], out["check"]["status"]), (4, 1_600_000, "match"))
+        out = self.read(head, *rows, ["Total", 13000])
+        self.assertEqual((len(out["lines"]), out["total_cents"], out["check"]["status"]), (3, 1_300_000, "match"))
+        self.assertEqual(len(self.read(head, *rows)["lines"]), 3)
+
+    def test_change_orders_marked_in_a_column_of_their_own(self):
+        rows = [["1", "Framing", 10000], ["2", "Drywall", 20000], ["3", "Add closet", 1500], ["", "Total", 31500]]
+        put = lambda heading, *cells: self.read(["Item No", heading, "Description", "Scheduled Value"], *([r[0], c, *r[1:]] for r, c in zip(rows, [*cells, ""])))
+        for heading, *cells in (("Type", "Base", "Base", "Change Order"), ("Phase", "", "", "CO1"), ("CO #", "", "", "CO 1"), ("Category", "Contract", "Contract", "CO"), ("Type", "", "", "Approved Change Order")):
+            out = put(heading, *cells)
+            self.assertEqual((out["total_cents"], out["check"]["status"]), (3_000_000, "match"), (heading, out))
+            self.assertIn("1 change order row, $1,500.00, left out", self.said(out), heading)
+        for heading, *cells in (("CO #", "", "", "1"), ("CO #", "0", "-", "1"), ("C.O. No.", "N/A", "Base", "2"), ("Notes", "", "", "Change order 1"), ("Remarks", "", "by others", "added by CO #1"), ("CO", "", "", "3")):
+            out = put(heading, *cells)
+            self.assertEqual((out["total_cents"], len(out["lines"])), (3_150_000, 3), (heading, out))
+            self.assertIn("Row 4 (Add closet) may be a change order", self.said(out), heading)
+        for heading, *cells in (("CO #", "", "", ""), ("CO #", "0", "0", "0"), ("CO #", "N/A", "Base", "-"), ("Notes", "CO2 sensors", "", "by others"), ("Type", "Base", "Base", "Labor"), ("State", "CO", "CO", "CO"), ("Change Orders", 0, 0, 0)):
+            out = put(heading, *cells)
+            self.assertEqual((out["total_cents"], len(out["lines"])), (3_150_000, 3), (heading, out))
+            self.assertNotIn("may be", self.said(out), heading)
+        out = put("Change Orders", "", 500, "")
+        self.assertEqual(len(out["lines"]), 3, "a column of dollars doesn't mark its row")
+
+    # ---- columns
+    def test_an_override_on_some_lines_is_not_the_value(self):
+        # The value stands under a heading with no words; the override is only on one line.
+        out = self.read(["Item", "Description", "", "Previous", "Override"], ["1", "Doors", 5000, 1000, ""], ["2", "Windows", 800, 0, 900])
+        self.assertIn("no column is headed as the scheduled value", out.get("ask") or "")
+        out = self.read(["Item", "Description", "Previous", "Override"], ["1", "Doors", 1000, 5000], ["2", "Windows", 0, 900])
+        self.assertEqual(out.get("total_cents"), 590_000)
+
+    def test_a_last_row_that_may_be_the_total_when_some_rows_could_not_be_read(self):
+        out = self.read(["Description", "Scheduled Value"], ["Rough", 5000], ["Doors", 3000], ["Trim", "TBD"], ["Paint", 1000], ["Labor & Equipment", 13000])
+        self.assertIn("Row 6 (Labor & Equipment) may be the sheet's total", self.said(out))
+        self.assertNotIn("may be the sheet's total", self.said(self.read(["Description", "Scheduled Value"], ["Rough", 5000], ["Doors", 3000], ["Paint", 1000], ["Steel", 13000])))
+
+    def test_a_page_total_with_dots_is_not_a_heading(self):
+        rows = [["Item", "Description", "Count", "Unit", "Bid Price", "Current Contract"], ["1", "Rough", 1200, "EA", "70.790", "84.948.000"], ["", "PAGE TOTAL", "", "", "", "84.948.000"],
+                ["Item", "Description", "Count", "Unit", "Bid Price", "Current Contract"], ["2", "Trim", 1, "EA", 126, 126]]
+        out = self.read(*rows)
+        self.assertEqual([c["heading"] for c in out["columns"]], rows[0])
+
+    def test_a_credit_of_minus_one(self):
+        out = self.read(["Item", "Description", "Qty", "Unit", "Unit Price", "Amount"], ["1", "Pipe", 100, "LF", 10, 1000], ["2", "Delete valve", -1, "EA", 200, -200], ["3", "Hydrant", 1, "EA", 3000, 3000], ["", "Total", "", "", "", 3800])
+        self.assertEqual((len(out.get("lines")), out.get("total_cents"), out["check"]["status"], out["check"]["sheet_cents"]), (2, 400_000, "match", 380_000), out)
+        self.assertIn("(Delete valve) has a negative number", self.said(out))
+
+    def test_completed_cut_short(self):
+        for name in ("Total Compl. & Stored", "Total Comp & Stored", "Total Comp. and Stored to Date"):
+            self.assertEqual(sov_sheet._field(sov_sheet._words(name)), "to_date", name)
+        self.assertNotIn(sov_sheet._field(sov_sheet._words("Workers Comp")), ("to_date", "billed", "pct"))
+
+    def test_a_value_with_change_orders_in_it_says_so(self):
+        for name in ("Scheduled Value w/ COs", "Scheduled Value incl. Change Orders", "Scheduled Value with Approved Changes", "Contract Value plus CO", "Current Contract Value", "Current Contract", "New Contract Value", "Revised Contract Value"):
+            out = self.read(["Item", "Description", name], ["1", "Demo", 8500], ["2", "Paint", 2000], ["", "Total", 10500])
+            self.assertEqual(out.get("total_cents"), 1_050_000, (name, out.get("ask")))
+            self.assertIn("may already have change orders in it", self.said(out), name)
+        self.assertNotIn("change orders in it", self.said(self.read(["Item", "Description", "Scheduled Value Acme Co"], ["1", "Demo", 8500], ["", "Total", 8500])))
+        out = self.read(["Item", "Description", "Change Orders", "Current Contract Value"], ["1", "Demo", 0, 8500], ["2", "Paint", 0, 2000], ["", "Total", 0, 10500])
+        self.assertNotIn("change orders in it", self.said(out), "there are none yet")
+
+    def test_columns_known_and_not_used_are_named(self):
+        out = self.read(["Item", "Description", "Qty", "Unit", "Unit Price", "Amount", "Quantity Installed to Date"], ["1", "Pipe", 100, "LF", 10, 1000, 60], ["", "Total", "", "", "", 1000, ""])
+        self.assertIn("Quantity Installed to Date, column G", out["used"])
+        self.assertIn("problem", out["billed"])
+        out = self.read([*self.HEAD, "Total Installed"], ["1", "Pipe", 5000, 3000], ["", "Total", 5000, 3000])
+        self.assertIn("Total Installed, column D", out["used"])
+        self.assertIn("problem", out["billed"])
+        out = self.read(["Item", "Description", "Qty", "Unit Price", "Amount", "Quantity Remaining"], ["1", "Pipe", 100, 10, 1000, 100])
+        self.assertIn("Quantity Remaining, column F", out["used"])
+        self.assertIsNone(out.get("billed"), "nothing was put in yet")
+        out = self.read([*self.HEAD, "Override"], ["1", "Doors", 5000, ""], ["2", "Windows", 800, 900], ["", "Total", 5800, ""])
+        self.assertIn("Override, column D", out["used"])
+        self.assertRegex(" ".join(out["warnings"]), r"Row 3: the figure in Override, column D")
+        # A second code, and a percent under a heading that says no more than that.
+        out = self.read(["Item", "Cost Code", "Description", "Scheduled Value", "%"], ["1", "09-100", "Doors", 5000, "80%"], ["2", "09-200", "Windows", 800, "20%"])
+        self.assertIn("Cost Code, column B", out["used"])
+        self.assertIn("%, column E", out["used"])
+
+    def test_a_price_for_an_item(self):
+        for name in ("$/Item", "Cost/Item", "Price per Item"):
+            out = self.read(["Item", "Description", "Qty", name], ["1", "Doors", 10, 500], ["2", "Windows", 4, 200])
+            self.assertEqual((out.get("total_cents"), [l["rate"] for l in out["lines"]]), (580_000, ["500.00", "200.00"]), (name, out))
+
+    def test_a_percent_complete_picked_by_hand_says_work_was_billed(self):
+        out = self.read(["1", "Mobilization", 30000, "50%"], ["2", "Rough", 60000, "20%"], ["", "Total", 90000, "30%"], columns="item,description,amount,pct")
+        self.assertIn("problem", out["billed"] or {})
+        self.assertIsNone(self.read([*self.HEAD, "%"], ["1", "Doors", 5000, "80%"], ["2", "Windows", 1250, "20%"]).get("billed"), "each line's share, for all it says")
+
+    def test_a_total_of_the_units_done_is_asked_about(self):
+        head = ["Description", "Units", "Unit Price", "Units Complete", "Total"]
+        for curb in ([4, 50, 0, 0], [4, 50, 4, 200]):
+            for total in ([], [["Total", "", "", "", 500 + curb[3]]]):
+                out = self.read(head, ["Pipe", 10, 100, 5, 500], ["Curb", *curb], *total)
+                self.assertIn("Units Complete", out.get("ask") or "", (curb, total))
+        out = self.read(head, ["Pipe", 10, 100, 5, 1000], ["Curb", 4, 50, 0, 200])
+        self.assertEqual(out.get("total_cents"), 120_000, out.get("ask"))
+
+    # ---- the work a sheet can ask for
+    def test_a_crafted_file_is_only_so_much_work(self):
+        def sheet(heads, row, last=None):
+            return "\n".join(",".join(r) for r in [heads, *[row] * 1998, last or row]).encode()
+        ones = lambda n: ["Pipe", *["1"] * n]
+        files = {f"{n} of each": sheet(["Description", *["Qty"] * n, *["Unit Price"] * n, *["Schedule"] * n], ones(3 * n)) for n in (3, 5, 8, 19)}
+        files["prices"] = sheet(["Description", "Qty", "Total", *["Unit Price"] * 50], ones(52))
+        files["counts"] = sheet(["Description", "Unit Price", *["Qty"] * 28, *["Amount"] * 28], ones(57))
+        files["billing"] = sheet(["Description", "Unit Price", *["This Period", "Amt X"] * 28], ones(57))
+        files["markups"] = sheet(["Description", "Contract Price", *["Labor Cost"] * 12, *["Markup"] * 12], ["Pipe", "5", *["2"] * 12, *["3"] * 12], ["Pipe", "5", *["2"] * 12, *["9"] * 12])
+        files["changes"] = sheet(["Description", *["Original Budget"] * 25, *["Change Orders"] * 25, "Contract Value"], ["Pipe", *["1"] * 50, "26"], ["Pipe", *["2"] * 25, *["1"] * 25, "26"])
+        files["work done"] = sheet(["Description", "Qty", "Unit Price", "Amount", *["Units Complete"] * 50], ones(53))
+        count = [0]
+        kept = {name: getattr(sov_sheet, name) for name in ("_number", "_held", "_numeric", "_plain")}
+
+        def counted(call):
+            def run(*args):
+                count[0] += 1
+                return call(*args)
+            return run
+
+        try:
+            for name, call in kept.items():
+                setattr(sov_sheet, name, counted(call))
+            for name, data in files.items():
+                count[0] = 0
+                out = sov_sheet.read_file("a.csv", data)
+                self.assertTrue(out.get("ask") or out["lines"], name)
+                self.assertLess(count[0], 2_500_000, name)   # cells looked at: about a second
+        finally:
+            for name, call in kept.items():
+                setattr(sov_sheet, name, call)
+
+
 class ShakenLayoutTests(unittest.TestCase):
     """The real layouts with columns lost, moved, misspelled or added: whatever is left, no line is
     worth anything but its own figure without a word about it. SEEDS=5000 for more of them."""
@@ -505,6 +809,8 @@ class ShakenLayoutTests(unittest.TestCase):
                 rows[0][at] = h[:k] + h[k + 1] + h[k] + h[k + 2:]
         if rng.random() < 0.15 and want["check"] == "match":
             rows.pop()
+        if rng.random() < 0.15:
+            rows = made_worse(rng, rows, {line[1] for line in want["lines"]})
         return name, rows, want
 
     def test_no_figure_is_wrong_without_a_word(self):
@@ -520,6 +826,7 @@ class ShakenLayoutTests(unittest.TestCase):
                 asked += 1
                 continue
             loaded += 1
+            nothing_unsaid(self, rows, out, where)
             said = " ".join(out["warnings"])
             true = sorted(round(float(q) * float(r or 0) * 100) for _, _, q, _, r in want["lines"])
             for line in out["lines"]:
@@ -530,7 +837,7 @@ class ShakenLayoutTests(unittest.TestCase):
                     true.remove(cents)
                 else:
                     self.assertNotEqual(out["check"]["status"], "match", where)
-                    self.assertRegex(said, "whole line's price|but the row says|headed as a cost|headed as costs|may be a change order|was read as one", where)
+                    self.assertRegex(f"{said} {out['check']['message']} {out['used']}", "A(?: figure in|mount from) Override|There is no heading row|may be the sheet's total|whole line's price|but the row says|Check the line's figures|headed as a cost|headed as costs|may be a change order|was read as one", where)
             if true:
                 self.assertTrue(said or out["notes"], where)
         self.assertGreater(loaded, count * .3)

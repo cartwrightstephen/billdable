@@ -3,7 +3,8 @@
 import { esc, unesc, escDeep, money, centsFrom, percentFrom, dollarsText, fmtDate } from "../format.js";
 import { nextStep, statusPill, CLIENT_TYPES, clientTypeLabel, openJobs, startDateLimits, newJobRetainage } from "../jobs.js";
 import { pathFor } from "../routes.js";
-import { moreButton } from "../dom.js";
+import { moreButton, savingAttrs } from "../dom.js";
+import { whileSaving, savesForm, isGoing } from "../saving.js";
 import { field, moneyField, formErrorLine, refuseForm, formValues, formDraft, formErrors, draftValue, tickBox, clearForm } from "../forms.js";
 import { checkFields, US_STATES } from "../validate.js";
 import { readJson, sendFile } from "../net.js";
@@ -501,6 +502,7 @@ function fillNewJob(entry) {
   startTyped("newjob", NEW_JOB, entry, { at: entry.at, notes, left: d.note ? [NOTES_AGAIN] : [], contract: c });
 }
 
+savesForm("newjob", { card: '[data-form-key="newjob"]', button: '[data-action="create-job"]', words: () => "Save job" });
 keepsForm("newjob", {
   pack: newJobTyped,
   saves: (path) => path === "/api/jobs",
@@ -543,7 +545,7 @@ export const views = {
       </div>
       ${waiting ? typedWaitingHtml(waiting, waiting.data.fields?.name ? `a new job, ${esc(String(waiting.data.fields.name))},` : "a new job") : formOpen.newjob ? "" : typedGoneHtml("newjob")}
       ${formOpen.newjob ? `
-        <div class="card" data-form-key="newjob">
+        <div class="card" data-form-key="newjob"${savingAttrs(isGoing("newjob"))}>
           <h2>New job</h2>
           ${typedLineHtml("newjob")}
           ${(() => {
@@ -588,7 +590,7 @@ export const views = {
           </div>
           ${newJobSovHtml()}
           <label class="check-line">${tickBox({ form: "newjob", name: "has_earlier", id: "nj-earlier", label: "This job already has pay apps: enter them on the job page next" })}</label>
-          <button class="btn" data-action="create-job">Save job</button>
+          <button class="btn" data-action="create-job">${isGoing("newjob") ? "Saving…" : "Save job"}</button>
         </div>` : ""}
       ${open.length ? `<div class="table-wrap">
         <table>
@@ -693,7 +695,7 @@ export const actions = {
     }
     if (refuseForm("newjob", errors) || !(await mayRecordAgain("newjob"))) return;
     const earlier = !!v.has_earlier;   // started mid-project (Nov 27)
-    const r = await post("/api/jobs", {
+    const body = {
       sov_lines: sovRead ? sovRead.lines : newJobSovLines(v),
       name: v.name, street: v.street, city: v.city, state: v.state, zip: v.zip, customer, approver,
       ...(approver ? { approver_confirmed: true } : {}),   // typed into its box here: a person's answer, even the client's own name
@@ -705,15 +707,26 @@ export const actions = {
       ...(read && read.afterPaid && v.after_paid_ok ? { days_after_paid: read.afterPaid } : {}),
       new_customer: !known && keptNames.newjob === customer,
       new_job: !!keptJobName && keptJobName === v.name,
-    }, { formKey: "newjob", close: "newjob" });
+    };
+    if (isGoing("newjob")) return;
+    const r = await whileSaving("newjob", (save) => post("/api/jobs", body, { formKey: "newjob", close: "newjob", mark: save.mark, mine: save.mine, ended: () => save.ended, what: `your new job ${v.name}` }));
+    if (r && !r.ok && !r.mine) return;   // said by post: the form on the page now isn't this one
     if (r && !r.ok && !showFirstMade(r.data) && !showSameJob(r.data)) showSameCustomer("newjob", "nj", r.data);
     const sovError = r && !r.ok && r.data && r.data.fields && r.data.fields.sov;
     const sovLine = document.getElementById("nj-sov-err");
     if (sovLine) { sovLine.textContent = sovError || ""; sovLine.hidden = !sovError; if (sovError) sovLine.scrollIntoView?.({ block: "center" }); }
     if (!r || !r.ok) return;
-    delete keptNames.newjob;
-    keptJobName = firstMade = "";
-    njSovRows = 3;
+    if (r.mine || !formOpen.newjob) {
+      delete keptNames.newjob;
+      keptJobName = firstMade = "";
+      njSovRows = 3;
+    }
+    if (!r.mine) {   // they are on another page, perhaps typing there: it is said, and nobody is moved
+      toast(`Job saved: ${v.name}.`);
+      const made = state.jobs.find(j => unesc(j.id) === unesc(r.data.job_id || ""));
+      if (made && read) await fileContract(made.id, read);
+      return;
+    }
     toast(!sovRead ? "Job saved" : byTotal ? "Job saved with the schedule of values from the contract and its total as the contract amount"
       : "Job saved with the schedule of values from the contract");
     await openMade(r.data.job_id, read, earlier);   // a save sent again names the job the first try made

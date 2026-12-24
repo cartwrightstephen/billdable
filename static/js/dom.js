@@ -27,6 +27,18 @@ export function labelTables(root) {
   });
 }
 
+// While a form is being saved it can't be typed in: what was typed then wasn't in the save, and went with the
+// form once it was saved. on also has to be in the drawn HTML (savingAttrs), since a redraw makes a new card.
+export const savingAttrs = (on) => (on ? ' inert aria-busy="true"' : "");
+export function showSaving(card, button, on, words) {
+  if (!card || !!card.inert === on) return;
+  card.inert = on;
+  if (on) card.setAttribute("aria-busy", "true"); else card.removeAttribute("aria-busy");
+  if (button) button.textContent = on ? "Saving…" : words;
+  // Refused: the box with the error takes the cursor now that it can.
+  if (!on && button && (!document.activeElement || document.activeElement === document.body)) (card.querySelector('[aria-invalid="true"]') || button).focus({ preventScroll: true });
+}
+
 // Answer an open askConfirm with Cancel (the browser's Back). True when there was one.
 export function cancelConfirm() {
   const open = document.querySelector("dialog.confirm-dialog[open]");

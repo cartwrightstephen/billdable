@@ -11,7 +11,7 @@
 // One entry for each user, company, form and slot (a job's schedule, one filling of a job record).
 import { unesc } from "./format.js";
 import { me, beforeSessionEnd, DEMO_COMPANY_ID } from "./state.js";
-import { newId, sendsOf, watchSends } from "./sends.js";
+import { newId, sendsOf, moveSends, watchSends } from "./sends.js";
 
 const PREFIX = "duracash-typed:";
 const OUT = "duracash-typed-out";   // tells this browser's other tabs of a Log out, and of signing in again
@@ -120,6 +120,7 @@ export function sweepTyped() {
     if (e && e.gone === "broken" && !e.v) leaveWord(k, "broken");
     else if (!e || tooOld(e)) remove(k);
   }
+  trimSaved();
 }
 
 function write(key, entry) {
@@ -143,18 +144,37 @@ function inOther(x) {
   if (at) Object.assign(x, { first: "tab", tried: x.tried > 1 ? x.tried : at });
   return !!at;
 }
+const savedLately = () => savedIds().filter(([, at]) => Date.now() - at < (DAYS + 1) * DAY_MS);
+function trimSaved() {
+  const list = savedLately();
+  store(s => { if (!list.length) s.removeItem(SAVED); else if (list.length !== savedIds().length) s.setItem(SAVED, JSON.stringify(list)); });
+}
 function addSaved(id) {
-  const list = [...savedIds().filter(([x, at]) => x !== id && Date.now() - at < (DAYS + 1) * DAY_MS), [id, Date.now()]].slice(-200);
+  const list = [...savedLately().filter(([x]) => x !== id), [id, Date.now()]].slice(-200);
   store(s => s.setItem(SAVED, JSON.stringify(list)));
 }
 
 // ---------- the forms being typed in ----------
 
-const specs = {};   // form -> {pack() -> {data, label} or null when nothing is typed, startOver(slot), stays, saves(path): its own save}
+const specs = {};   // form -> {pack() -> {data, label} or null when nothing is typed, startOver(slot), stays, saves(path): its own save, says(): what is said over it now, as HTML}
 // form -> {who, slot, last: what it held when last looked at, at, by: who wrote the entry this one goes on from,
 //   rid: the one id its save goes under, tried: when a save under it first went out with no answer since (1: under another id),
-//   first: "try" when an earlier save is in with other words, "tab" when another tab's is, going, agreed: told that, and saving another}
+//   first: "try" when an earlier save is in with other words, "tab" when another tab's is, going, agreed: told that, and saving another,
+//   over: another tab's words took this one's place on the device}
 const live = {};
+// The saves on their way, each a mark {form, slot, rid, who, sent: it went out, before: tried until then}. The person may open
+// another filling of the form before the answer comes: what the answer says is this one's, wherever it is by then.
+const busy = new Set();
+export function startSave(form) {
+  const l = live[form], m = l ? { form, slot: l.slot, rid: l.rid, who: l.who, sent: false, before: 0 } : null;
+  if (m) busy.add(m);
+  return m;
+}
+export const endSave = (m) => { busy.delete(m); };
+// Whether that filling is the one on the page.
+export const isMine = (m) => !!m && !!live[m.form] && live[m.form].slot === m.slot && live[m.form].rid === m.rid;
+export const isSavingSlot = (form, slot) => [...busy].some(m => m.form === form && m.slot === slot);
+export const isSaving = (e) => [...busy].some(m => m.form === e.form && m.slot === e.slot && m.rid === e.rid);
 const picked = {};  // form -> {slot, at, notes, loose, left, files}: what came back, said over the form
 const gone = {};    // form -> why what was kept for it can't come back, said until the next page
 let changed = () => {};   // typedline.js: what is said over a form is out of date
@@ -220,7 +240,7 @@ function packed(form) {
     return p && p.data ? p : null;
   } catch (_) { return undefined; }   // a surprise in here is not the typing's problem: what was kept stays
 }
-const asText = (form, p) => (p ? JSON.stringify([p.data, sendsOf(form)]) : "");
+const asText = (form, p) => (p ? JSON.stringify([p.data, sendsOf(form, liveSlot(form))]) : "");
 
 // The form is on the page from here on. entry: what it was filled in from; found: what is said over it.
 export function startTyped(form, slot, entry = null, found = null) {
@@ -229,9 +249,12 @@ export function startTyped(form, slot, entry = null, found = null) {
   delete picked[form];
   if (found) picked[form] = { ...found, slot };
   if (!w) return;
-  const p = packed(form), e = entry || {};
-  live[form] = { who: w, slot, last: asText(form, p), data: p ? JSON.stringify(p.data) : "", at: e.at || 0, by: e.by || "",
+  const e = entry || {};
+  const l = live[form] = { who: w, slot, last: "", data: "", at: e.at || 0, by: e.by || "",
     rid: e.rid || newId(), tried: e.tried || 0, first: e.first || "", short: !!e.short };
+  l.going = [...busy].some(m => m.sent && isMine(m));   // left and opened again before the answer
+  const p = packed(form);
+  l.last = asText(form, p); l.data = p ? JSON.stringify(p.data) : "";
 }
 
 // always: something other than the words changed (a save went out), and has to be with them on the device.
@@ -240,6 +263,7 @@ function keepOne(form, always = false) {
   if (!l || l.done || !w || w.user !== l.who.user || w.company !== l.who.company || stopped) return;
   const p = packed(form);
   if (p === undefined) return;
+  if (specs[form].says) changed(form);   // the day may have changed under an open page
   const now = asText(form, p);
   if (now === l.last && !always) return;   // nothing typed here since: another tab's newer words stay
   let key = keyOf(l.who, form, l.slot), there = read(key);
@@ -263,14 +287,17 @@ function keepOne(form, always = false) {
   }
   // Both tabs typed on from the same words: this one's wait beside the other's, where a form can have several.
   if (there && !there.gone && there.by !== l.by && specs[form].moved) {
+    const from = l.slot;
     l.slot = newSlot();
+    for (const m of busy) if (m.form === form && m.slot === from) m.slot = l.slot;
+    moveSends(form, from, l.slot);
     specs[form].moved(l.slot);
     key = keyOf(l.who, form, l.slot); there = null;
   }
   // The time it says is when something was typed, not when a save was tried.
   const data = JSON.stringify(p.data);
   if (data !== l.data || !l.at) l.at = Date.now();
-  const by = `${tab}.${++made}`, sends = sendsOf(form), said = { by, rid: l.rid, tried: l.tried, first: l.first, sends };
+  const by = `${tab}.${++made}`, sends = sendsOf(form, l.slot), said = { by, rid: l.rid, tried: l.tried, first: l.first, sends };
   const entry = { v: V, ...l.who, form, slot: l.slot, at: l.at, label: String(p.label || ""), data: p.data, ...said };
   l.short = !write(key, entry);
   if (!l.short) l.by = by;
@@ -278,6 +305,7 @@ function keepOne(form, always = false) {
   else if (there && !there.gone) { const { key: _, ...old } = there; if (store(s => { s.setItem(key, JSON.stringify({ ...old, ...said, short: true })); return true; }, false)) l.by = by; }
   else leaveWord(key, "long");
   l.last = now; l.data = data;
+  if (l.over && !l.short) { l.over = false; changed(form); }
 }
 export function saveTyped() {
   clearTimeout(timer);
@@ -356,31 +384,50 @@ export function lostState({ tried = 0, first = "" } = {}, now = Date.now()) {
   return !tried ? "" : known ? "again" : "look";
 }
 export const liveState = (form) => (live[form] && !live[form].going ? lostState(live[form]) : "");
+export const isOver = (form) => !!(live[form] && live[form].over);
 export const isShort = (form) => !!(live[form] && live[form].short);
 // Whether to ask before this save: what an earlier one did can't be told from the id any more, or it is in.
 export const askFirst = (form) => !!live[form] && !live[form].agreed && ["first", "look"].includes(lostState(live[form]));
 export function agreeAgain(form) { if (live[form]) live[form].agreed = true; }
 
-// A save with no id of its own (a schedule, which is sent whole): what became of it.
-export function typedSent(form, what) { if (live[form]) told(form, live[form].rid, what); }
+// What is kept of a filling the person has left while it saves: fn(entry) gives it as it is now, or null to drop it.
+function changeEntry(m, fn) {
+  const key = keyOf(m.who, m.form, m.slot), e = read(key);
+  if (!e || e.gone || e.rid !== m.rid) return;
+  const { key: _, ...x } = e, now = fn(x);
+  if (now) write(key, now); else remove(key);
+}
+export function changeKept(m, fn) { if (m && !isMine(m)) changeEntry(m, (x) => ({ ...x, data: fn(x.data) })); }
 
-function told(form, id, what) {
-  if (what === "saved" || what === "first") addSaved(id);   // in: this one now, or an earlier try
-  const l = live[form] && live[form].rid === id ? live[form] : null;
-  const first = (x) => Object.assign(x, { tried: 0, first: "try", rid: newId() });
-  if (!l) {   // answered after the page moved on: what this tab kept of it isn't unsaved any more
-    for (const e of typedList(form).filter(e => e.rid === id && e.by.startsWith(`${tab}.`))) {
-      if (what === "saved") remove(e.key);
-      else if (what === "first" || what === "sure") { const { key, ...x } = e; write(key, what === "first" ? first(x) : { ...x, tried: 0 }); }
-    }
+// A save with no id of its own (a schedule, which is sent whole): what became of it.
+export function typedSent(m, what) { if (m) told(m, what); }
+
+function told(m, what) {
+  const { form } = m;
+  if (what === "saved" || what === "first") addSaved(m.rid);   // in: this one now, or an earlier try
+  const l = isMine(m) ? live[form] : null;
+  const next = (x) => {
+    if (what === "sent") { m.before = x.tried; x.tried ||= Date.now(); }
+    else if (what === "no") x.tried = m.before;
+    else if (what === "sure") x.tried = x.tried === 1 ? 1 : 0;
+    else if (what === "first") Object.assign(x, { tried: 0, first: "try", rid: newId() });
+    return x;
+  };
+  m.sent = what === "sent";
+  if (!l) {   // the page moved on: only what the device keeps of it
+    changeEntry(m, (x) => {
+      if (what === "saved") return x.by.startsWith(`${tab}.`) ? null : x;   // another tab typed on in it
+      next(x);
+      if (what === "first") m.rid = x.rid;
+      return x;
+    });
     return;
   }
-  l.going = what === "sent";
-  if (what === "sent") { l.before = l.tried; l.tried ||= Date.now(); l.agreed = false; }
-  else if (what === "no") l.tried = l.before || 0;
-  else if (what === "sure") l.tried = l.tried === 1 ? 1 : 0;
-  else if (what === "first") first(l);
-  else if (what === "saved") { l.done = true; return; }
+  l.going = m.sent;
+  if (what === "saved") { l.done = true; return; }
+  if (what === "sent") l.agreed = false;
+  next(l);
+  if (what === "first") m.rid = l.rid;
   keepOne(form, true);
   if (what !== "sent") changed(form);
 }
@@ -401,8 +448,13 @@ beforeSessionEnd(() => {
   arriving = false;
 });
 watchSends({
-  main: (form, path) => (live[form] && specs[form].saves && specs[form].saves(path) ? live[form].rid : ""),
-  changed: (form) => keepOne(form),
+  mark: (form) => { const l = live[form]; return l ? { form, slot: l.slot, rid: l.rid, who: l.who, sent: false, before: 0 } : null; },
+  main: (m, path) => (specs[m.form].saves && specs[m.form].saves(path) ? m.rid : ""),
+  busy: (slot) => [...busy].some(m => m.slot === slot),
+  changed: (form, slot) => {
+    if (slot === liveSlot(form)) keepOne(form);
+    else for (const m of busy) if (m.form === form && m.slot === slot) changeEntry(m, (x) => ({ ...x, sends: sendsOf(form, slot) }));
+  },
   told,
 });
 if (typeof document !== "undefined" && document.addEventListener) {
@@ -422,6 +474,8 @@ if (typeof window !== "undefined" && window.addEventListener) {
       // The same words went on in two tabs (keepOne): a save tried in the other is this one's too.
       const there = e.key && e.key.startsWith(PREFIX) && read(e.key);
       if (there && !there.gone && there.rid && there.rid === l.rid && there.tried && !l.tried) { l.tried = there.tried; changed(form); }
+      // Other words took the place of the ones typed here, where a form has one place: said, since a reload would bring those.
+      if (there && !there.gone && !specs[form].moved && e.key === keyOf(l.who, form, l.slot) && l.by.startsWith(`${tab}.`) && there.by !== l.by && JSON.stringify(there.data) !== l.data && !l.over) { l.over = true; changed(form); }
     }
   });
 }

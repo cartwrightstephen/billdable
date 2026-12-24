@@ -28,6 +28,12 @@ let resumedFor = "";
 
 // ---------- what is kept ----------
 
+// While a record is being saved its photos are its own: another record opened meanwhile doesn't show or send them.
+// page.save: that save (saving.js), until it ends.
+const here = () => daily.pages.filter(p => !p.save || p.save.mine());
+export function pagesGoWith(save, ids) { daily.pages.forEach(p => { if (ids.includes(p.id)) p.save = save; }); }
+export function pagesBack(save) { daily.pages.forEach(p => { if (p.save === save) delete p.save; }); }
+
 const onForm = (page) => daily.pages.includes(page);
 
 function keep() {
@@ -73,10 +79,10 @@ export function pagesAgain() { daily.pages.forEach(p => { if (p.state === "done"
 
 // The new record was left for another one: its photos go, here and on the server.
 export async function mayDropPages() {
-  const n = daily.pages.filter(p => p.id || p.state === "sending").length;
+  const n = here().filter(p => p.id || p.state === "sending").length;
   return !n || !!(await askConfirm(`Your new job record has ${n === 1 ? "a photo of a page" : `${n} photos of pages`} that ${n === 1 ? "isn't" : "aren't"} saved yet. Changing another record deletes ${n === 1 ? "it" : "them"}.`, n === 1 ? "Delete the photo" : "Delete the photos", true));
 }
-export function dropPages() { [...daily.pages].forEach(p => takeOff(p)); }
+export function dropPages() { here().forEach(p => takeOff(p)); }
 
 // The record picked up again (typed.js) already has a page's words in it: a tap would add them twice.
 const filledIn = (p) => !!p.text.trim() && Object.values(formDraft.daily || {}).some(Boolean) && daily.words.said.some(s => s.includes(p.text.trim().slice(0, 200)));
@@ -102,13 +108,13 @@ function line(p) {
 
 export function pagesHtml() {
   if (!readsPhotos) return "";
-  const full = daily.pages.length >= MAX_PAGES;
+  const pages = here(), full = pages.length >= MAX_PAGES;
   const pick = (id, text, attrs) => `<label class="btn secondary file-pick">${text}<input type="file" class="visually-hidden" id="${id}" data-day-page="1" ${attrs}></label>`;
   return `<div class="day-pages">
-      ${full ? "" : `<div class="form-inline">${pick("day-page-camera", daily.pages.length ? "Read another page" : "Read a photo of the page", 'accept="image/*" capture="environment"')}
+      ${full ? "" : `<div class="form-inline">${pick("day-page-camera", pages.length ? "Read another page" : "Read a photo of the page", 'accept="image/*" capture="environment"')}
         ${pick("day-page-file", "Choose a photo or PDF", 'accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf"')}</div>`}
       <p class="sub">Printed or neatly hand-printed pages work best.</p>
-      ${daily.pages.map(p => {
+      ${pages.map(p => {
     const busy = BUSY.includes(p.state);
     const name = esc(p.name);
     return `<div class="day-page${busy ? " busy" : ""}" role="group" aria-label="${name}">
@@ -159,7 +165,7 @@ export async function readPage(file) {
   if (!file) return;
   const no = refusal(file);
   if (no) { toast(`${no} ${BY_HAND}`); return; }
-  if (daily.pages.length >= MAX_PAGES) return;
+  if (here().length >= MAX_PAGES) return;
   const name = /\.[a-z0-9]+$/i.test(file.name || "") ? file.name : `${file.name || "page"}${TYPES[file.type] || ""}`;
   const page = newPage(name, { typed: typedNow(), stop: new AbortController() });
   daily.pages.push(page);
@@ -252,9 +258,9 @@ function takeOff(page) {
 // For the save: the photos to file, each delivery ticket on a row of its own.
 export function pagesToSave() {
   let row = 0;
-  return daily.pages.filter(p => p.id).map(p => (p.as === "delivery" ? { file_id: p.id, as: "delivery", row: row++ } : { file_id: p.id, as: "diary" }));
+  return here().filter(p => p.id).map(p => (p.as === "delivery" ? { file_id: p.id, as: "delivery", row: row++ } : { file_id: p.id, as: "diary" }));
 }
-export const pageSending = () => daily.pages.some(p => p.state === "sending");
+export const pageSending = () => here().some(p => p.state === "sending");
 
 // The buttons on a photo's line, by its key (daily.js actions).
 const find = (key) => daily.pages.find(p => p.key === key);
