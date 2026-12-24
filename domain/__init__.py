@@ -597,9 +597,11 @@ def _next_number(job: dict[str, Any], replaces: dict[str, Any] | None = None) ->
     revisions on, and to no other (Dec 23 hunt: replaced by nothing, since nothing was left to bill,
     its number went to an unrelated draft)."""
     mine = replaces["number"] if replaces and replaces.get("revisions") and replaces.get("replaced") else None
+    # Its own number is its own however the client first saw it (Dec 24 review: one sent as a draft for
+    # review first came back from Revise as PA-02).
     taken = {inv["number"] for inv in job["invoices"]
-             if inv["status"] != "void" or ((inv.get("pencil_sent_at") or inv.get("sent_at") or (inv.get("revisions") and not (inv.get("replaced") and inv["number"] == mine)))
-                                                 and not inv.get("imported"))}
+             if inv["status"] != "void" or ((inv.get("pencil_sent_at") or inv.get("sent_at") or inv.get("revisions"))
+                                                 and not (inv.get("replaced") and inv["number"] == mine) and not inv.get("imported"))}
     n = len([inv for inv in job["invoices"] if inv["status"] != "void"]) + 1
     # Earlier pay apps entered from before Duracash: the next one follows the last of them.
     for inv in imported_invoices(job):
@@ -658,6 +660,11 @@ def mark_done(state: dict[str, Any], job_id: str, actor: str = "owner", notes: s
         # The final pay app bills everything left: amounts changed on the draft start over.
         if replaced.pop("sov_overrides", None):
             audit(state, job_id, "payapp_amount_changed", f"The amounts changed by hand on {replaced['number']} went back to the suggested ones: the final pay app bills all the work left.", "duracash")
+    else:
+        # One set aside with nothing to bill gives the final pay app its number and paperwork, not its amounts.
+        waiting = next((inv for inv in job["invoices"] if inv["id"] == job.get("sov_replaced_draft")), None)
+        if waiting and waiting.pop("sov_overrides", None):
+            audit(state, job_id, "payapp_amount_changed", f"The amounts changed by hand on {waiting['number']} are not used: the final pay app bills all the work left.", "duracash")
     job["work_status"] = "complete"
     if not job.get("completed_at"):
         job["completed_at"] = utcnow()
@@ -1000,6 +1007,14 @@ def _redraft(state: dict[str, Any], job: dict[str, Any], open_draft: dict[str, A
     open_draft["replaced"] = True
     audit(state, job["id"], "draft_replaced", f"{open_draft['number']} ({money(open_draft['amount_cents'])}) replaced {why}.", "duracash")
     return draft_invoice(state, job["id"], actor="duracash", replaces=open_draft, period_end=period_end or open_draft.get("period_to") or "", notes=notes)
+
+
+def _redraft_bills(state: dict[str, Any], job: dict[str, Any], draft: dict[str, Any]) -> bool:
+    """Whether drafting `draft` again would leave a pay app, tried on a copy of the company."""
+    trial = deepcopy(state)
+    there = _job(trial, job["id"])
+    _redraft(trial, there, next(inv for inv in there["invoices"] if inv["id"] == draft["id"]), "")
+    return any(inv["status"] in DRAFT_STATUSES for inv in there["invoices"])
 
 
 def _typed_amounts_undone(job: dict[str, Any], draft: dict[str, Any]) -> bool:
@@ -4672,14 +4687,21 @@ def approve_change_order(state: dict[str, Any], job_id: str, co_id: str, actor: 
         if follows and _typed_amounts_undone(job, draft):
             follows = False
             audit(state, job_id, "draft_kept", f"CO {co['number']}'s credit is more than the amounts typed on {draft['number']} bill, so {draft['number']} stays as it is and the credit comes off the next pay app.", "duracash")
+        elif follows and draft.get("revisions") and not _redraft_bills(state, job, draft):
+            # The client holds the version sent, and has signed the credit too: neither can go quietly (Dec 24 review).
+            follows = False
+            audit(state, job_id, "draft_kept", f"CO {co['number']}'s credit would leave nothing to bill on {draft['number']}, which went to the client and is back as a draft to revise, "
+                                               f"so {draft['number']} stays as it is and the credit comes off the next pay app.", "duracash")
         if not follows:
             sheet_takes_line(job, draft, line_id)
         else:
             _redraft(state, job, draft, f"to follow CO {co['number']}")
             if not done and not any(inv["status"] in DRAFT_STATUSES for inv in job["invoices"]):
                 job["sov_replaced_draft"] = draft["id"]
+                # Amounts typed for this period would be billed again on a later one (Dec 24 review).
+                typed = " The amounts changed by hand on it are not kept." if draft.pop("sov_overrides", None) else ""
                 audit(state, job_id, "draft_replaced", f"CO {co['number']}'s credit leaves nothing to bill on {draft['number']}, so it comes back when there is more "
-                                                       "to bill, with its number and supporting documents.", "duracash")
+                                                       f"to bill, with its number and supporting documents.{typed}", "duracash")
     _refresh_draft_gate(job, state)
     return job
 

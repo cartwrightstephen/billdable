@@ -63,8 +63,10 @@ def summary_text(state: dict[str, Any], job: dict[str, Any]) -> str:
             continue
         lines.append(f"  {inv['number']}  {money(inv['amount_cents'])}  {inv.get('status', '')}  sent {domain.sent_day(inv) or '-'}")
     lines += ["", "Payments:"]
-    lines += [f"  {_day(p.get('matched_at'))}  {money(p['amount_cents'])}  {p.get('reference') or ''}".rstrip()
-              for p in job.get("payments", [])] or ["  None"]
+    # Received counts retainage recorded on its own too, so it is listed with the rest.
+    paid = [(_day(p.get("matched_at")), p["amount_cents"], p.get("reference") or "") for p in job.get("payments", [])]
+    paid += [(_day(r.get("at")), r["amount_cents"], f"retainage  {r.get('reference') or ''}") for r in job.get("retainage_payments", [])]
+    lines += [f"  {day}  {money(cents)}  {ref}".rstrip() for day, cents, ref in sorted(paid, key=lambda x: x[0])] or ["  None"]
     lines += [f"  {_day(e.get('at'))}  -{money(int(e.get('returned_cents', e['cents'])))}  refunded or credited: {e.get('reason') or ''}".rstrip()
               for e in job.get("overbilling_settled") or [] if int(e.get("returned_cents", e["cents"]))]
     lines += ["", "Change orders:"]
