@@ -87,6 +87,7 @@ export function updateSovTotals() {
   set("sov-sum-total", money(t.total));
   const diff = t.total - j.contract_cents;
   set("sov-sum-diff", diff === 0 ? "matches the contract" : `${diff > 0 ? "+" : "−"}${money(Math.abs(diff))} vs the contract`);
+  set("sov-read-diff", `Schedule total ${money(t.total)}: ${diff === 0 ? "matches the contract." : `${money(Math.abs(diff))} ${diff > 0 ? "more" : "less"} than the contract of ${money(j.contract_cents)}.`}`);
   const d = document.getElementById("sov-sum-diff");
   if (d) d.className = diff === 0 ? "ok" : "blocker";
   const alt = document.querySelector('[data-action="sov-save-contract"]');

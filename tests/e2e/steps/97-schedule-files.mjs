@@ -51,6 +51,9 @@ export default async function ({ browser, BASE, step, errors }) {
     const words = await said.innerText();
     assert.match(words, /Read 3 lines, \$100,000\.00 from G703 no 3\.csv/);
     assert.match(words, /agrees with the sheet's total of \$100,000\.00/);
+    assert.match(words, /Amount from SCHEDULED VALUE, column C\. Description from DESCRIPTION OF WORK, column B\./);
+    assert.match(words, /Schedule total \$100,000\.00: matches the contract\./);
+    assert.ok((await said.getByRole("button", { name: "Change what each column is" }).boundingBox()).height >= 40, "a button big enough to tap");
     assert.equal((await job(id)).sov_view.auto, true, "nothing is saved by a read");
     await p.locator('[data-action="sov-save"]').click();
     const offer = p.locator("#sov-offer");
@@ -102,7 +105,8 @@ export default async function ({ browser, BASE, step, errors }) {
     const doors = (total) => file("doors.csv", `Qty,Description,Price\n10,Doors,5000\n4,Windows,2000\n,TOTAL,${total}\n`);
     await choose(doors(7000));
     await p.locator("#sov-read-said", { hasText: "Read 2 lines, $7,000.00" }).waitFor();
-    await p.locator(".sov-warn", { hasText: "each whole line's price" }).waitFor();
+    await p.locator("#sov-read-said", { hasText: "as each whole line's price" }).waitFor();
+    await p.locator("#sov-read-diff", { hasText: "Schedule total $7,000.00: $93,000.00 less than the contract of $100,000.00." }).waitFor();
     await choose(doors(58000));
     const ask = p.locator("dialog.confirm-dialog", { hasText: "doors.csv was already read, and gave 2 lines" });
     await ask.waitFor();

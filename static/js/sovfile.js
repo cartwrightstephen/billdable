@@ -94,11 +94,12 @@ const nameOf = (s) => s.source.name || "the pasted rows";
 function billedHtml(draft) {
   const b = billedOn(draft);
   if (!b) return "";
-  return b.problem ? `<p>${esc(b.name)}: work was already billed, but it can't be carried to Earlier pay apps. ${esc(b.problem)}</p>`
+  return b.problem ? `<p>${esc(b.name)} shows work already billed. Once the schedule is saved, enter the last pay app's totals by hand under Earlier pay apps. ${esc(b.problem)}</p>`
     : `<p>${esc(b.name)}: ${money(b.to_date_cents || b.previous_cents)} already billed. Once the schedule is saved, you can carry it to Earlier pay apps.</p>`;
 }
 
-// What stands between the paste box and the lines: the last read, or what it asks.
+// What stands between the paste box and the lines: the last read, or what it asks. Every read says
+// which columns it used, with the way to change them; updateSovTotals fills in the difference to the contract.
 export function sheetHtml(draft) {
   const s = draft.sheet;
   if (!s) return "";
@@ -114,8 +115,9 @@ export function sheetHtml(draft) {
   const c = d.check || {};
   return `<div class="sov-read ${c.status === "match" ? "agrees" : "asks"}" id="sov-read-said" tabindex="-1" role="status">
       <p><strong>Read ${esc(c.read || `${(d.lines || []).length} lines`)}</strong> from ${esc(nameOf(s))}${s.added ? `, added below the ${s.added} line${s.added === 1 ? "" : "s"} already here` : ""}. ${esc(c.message || "")} Check ${(d.lines || []).length === 1 ? "it" : "them"} below, then save.</p>
-      ${sheets}${(d.notes || []).map(n => `<p class="sub">${esc(n)}</p>`).join("")}${billed}
-      ${s.choosing ? columnsHtml(s) : (d.columns || []).length ? `<button class="linkish tall" data-action="sov-columns">Change what each column is</button>` : ""}</div>`;
+      ${s.choosing ? columnsHtml(s) : `<p>${esc(d.used || "")}${(d.columns || []).length ? ` <button class="linkish tall" data-action="sov-columns">Change what each column is</button>` : ""}</p>`}
+      <p id="sov-read-diff"></p>
+      ${sheets}${(d.notes || []).map(n => `<p class="sub">${esc(n)}</p>`).join("")}${billed}</div>`;
 }
 
 // ---------- what the sheet shows as billed ----------
@@ -167,7 +169,7 @@ export function offerHtml(offer, mayEnter, blocked = "") {
   if (!offer) return "";
   const later = `<button class="btn secondary" data-action="sov-offer-close">${offer.problem || !mayEnter ? "OK" : "Not now"}</button>`;
   const head = `<div class="sov-read asks" id="sov-offer" tabindex="-1" role="status"><h3>Work billed before Duracash</h3>`;
-  if (offer.problem) return `${head}<p>${esc(offer.name)} shows work already billed. It wasn't carried to Earlier pay apps: ${esc(offer.problem)}</p><div class="form-inline">${later}</div></div>`;
+  if (offer.problem) return `${head}<p>${esc(offer.name)} shows work already billed. Enter the last pay app's totals by hand under Earlier pay apps. ${esc(offer.problem)}</p><div class="form-inline">${later}</div></div>`;
   const shown = money(offer.to_date_cents || offer.previous_cents);
   if (!mayEnter) return `${head}<p>${esc(offer.name)} shows ${shown} already billed. Someone who can change a job's contract can enter it under Earlier pay apps.</p><div class="form-inline">${later}</div></div>`;
   // A pay app drafted since: the offer waits for it to be deleted.
