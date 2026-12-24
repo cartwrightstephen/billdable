@@ -2368,6 +2368,13 @@ def waiver_on_file(state: dict[str, Any], job: dict[str, Any], kind: str, invoic
     return found
 
 
+def waivers_on_file(state: dict[str, Any], job: dict[str, Any], invoice_id: str = "", release_id: str = "", legacy: bool = False) -> dict[str, Any]:
+    """For Closeout, the signed waiver on file that would go for each type that has one (waiver_on_file):
+    {kind: {record_id, label, which}}; which: it isn't said which payment it is for."""
+    found = {kind: waiver_on_file(state, job, kind, invoice_id, release_id, legacy=legacy) for kind in WAIVER_KINDS}
+    return {kind: {"record_id": f["record"]["id"], "label": f["record"]["label"], "which": f["ambiguous"]} for kind, f in found.items() if f}
+
+
 def _waiver_on_file(state: dict[str, Any], job: dict[str, Any], kind: str, tied: Any) -> dict[str, Any] | None:
     sent = _sent_file_ids(state, job)
     # A form a waiver was already settled with (sent, or marked not needed) isn't the next one.
@@ -2705,7 +2712,8 @@ def waiver_stages(state: dict[str, Any], job: dict[str, Any], invoice: dict[str,
         kind = suggested_waiver_kind(job, invoice)
         found = waiver_on_file(state, job, kind, invoice["id"])
         # The exact record that would go out (B1), or which pay app it is for when that is unclear.
-        uncond = {"kind": kind, "status": "Needed"}
+        by_kind = waivers_on_file(state, job, invoice["id"])
+        uncond = {"kind": kind, "status": "Needed", **({"by_kind": by_kind} if by_kind else {})}
         if found:
             uncond.update(status="Which pay app?" if found["ambiguous"] else "Attached", record_label=found["record"]["label"],
                           record_id=found["record"]["id"])
@@ -3066,7 +3074,7 @@ def _paperwork_view(state: dict[str, Any], job: dict[str, Any], out: dict[str, A
         found = waiver_on_file(state, job, suggested_waiver_kind(job), legacy=True)
         out["legacy_waiver"] = {"on_file": bool(found and not found["ambiguous"]), "which": bool(found and found["ambiguous"]),
                                 "record_label": found["record"]["label"] if found else "",
-                                "record_id": found["record"]["id"] if found else ""}
+                                "record_id": found["record"]["id"] if found else "", "by_kind": waivers_on_file(state, job, legacy=True)}
     for release in out.get("retainage_waivers", []):
         if release.get("waiver_due") and not release.get("waiver_sent"):
             release["kind"] = release_due_kind(job, release)
@@ -3075,6 +3083,7 @@ def _paperwork_view(state: dict[str, Any], job: dict[str, Any], out: dict[str, A
             release["waiver_record_label"] = found["record"]["label"] if found else ""
             release["waiver_record_id"] = found["record"]["id"] if found else ""
             release["waiver_which"] = bool(found and found["ambiguous"])
+            release["by_kind"] = waivers_on_file(state, job, release_id=release["id"])
     out.setdefault("retainage_waivers", [])
     out.setdefault("retainage_payments", [])
     out["waiver_state"] = job_state(job)
