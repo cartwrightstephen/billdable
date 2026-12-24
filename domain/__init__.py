@@ -584,12 +584,16 @@ def _billed_gross(job: dict[str, Any], skip: dict[str, Any] | None = None) -> in
     )
 
 
-def _next_number(job: dict[str, Any]) -> str:
+def _next_number(job: dict[str, Any], replaces: dict[str, Any] | None = None) -> str:
     """PA-<code>-NN, one past the pay apps that count. A voided draft's number is used again,
     unless the customer saw it: as a draft for review, sent and then pulled back (R4-03), or sent
-    and then put back to a draft to revise (domain/revise.py) and deleted."""
+    and then put back to a draft to revise (domain/revise.py) and deleted. One back for revision
+    that was replaced gives its number to the draft made in its place (replaces), which carries its
+    revisions on, and to no other (Dec 23 hunt: replaced by nothing, since nothing was left to bill,
+    its number went to an unrelated draft)."""
+    mine = replaces["number"] if replaces and replaces.get("revisions") and replaces.get("replaced") else None
     taken = {inv["number"] for inv in job["invoices"]
-             if inv["status"] != "void" or ((inv.get("pencil_sent_at") or inv.get("sent_at") or (inv.get("revisions") and not inv.get("replaced")))
+             if inv["status"] != "void" or ((inv.get("pencil_sent_at") or inv.get("sent_at") or (inv.get("revisions") and not (inv.get("replaced") and inv["number"] == mine)))
                                                  and not inv.get("imported"))}
     n = len([inv for inv in job["invoices"] if inv["status"] != "void"]) + 1
     # Earlier pay apps entered from before Duracash: the next one follows the last of them.
@@ -757,7 +761,7 @@ def draft_invoice(
     pct = held["pct"]
     retained = held["cents"]
     amount = gross - retained
-    number = _next_number(job)
+    number = _next_number(job, replaces)
     lines = []
     if period:
         for entry in period["lines"]:
@@ -7281,16 +7285,34 @@ def draft_follows_records(state: dict[str, Any], job: dict[str, Any], before: di
     return said
 
 
+def revision_keeps_work(state: dict[str, Any], job: dict[str, Any], run: Any, doing: str) -> None:
+    """Refuse what would leave a pay app that is back for revision with nothing to bill (Dec 23 hunt:
+    deleting the one record it billed voided it without a word). The client holds it, so it is sent
+    again corrected or withdrawn by Delete draft, which tells them. run(trial) does the thing on a copy
+    of the company first; only a job with such a draft pays for the copy."""
+    draft = next((inv for inv in job["invoices"] if inv["status"] in DRAFT_STATUSES and inv.get("revisions")), None)
+    if not draft:
+        return
+    trial = deepcopy(state)
+    run(trial)
+    if not any(inv["status"] in DRAFT_STATUSES for inv in _job(trial, job["id"])["invoices"]):
+        raise GateError(f"{draft['number']} went to the client and is back as a draft to revise. {doing} would leave nothing on it to bill, so nothing was changed. "
+                        f"Send the revised pay app first, or use Delete draft to withdraw it.")
+
+
 def correct_field_total(state: dict[str, Any], job_id: str, line_id: str, qty: Any, reason: Any, actor: str = "owner",
-                        below_billed: bool = False) -> dict[str, Any]:
+                        below_billed: bool = False, check: bool = True) -> dict[str, Any]:
     """Change what the field has recorded on a line: a wrong quantity on a job record or an imported
     file. It takes a reason, and the audit keeps the old and new totals. Sent pay apps don't change;
-    going below what they billed has to be said (below_billed)."""
+    going below what they billed has to be said (below_billed). Refused when it would leave a pay app
+    back for revision with nothing to bill (revision_keeps_work; check=False is its trial run)."""
     from domain.daily import quantities_blocked
     job = _open_job(state, job_id)
     blocked = quantities_blocked(job)
     if blocked:
         raise GateError(blocked)
+    if check:
+        revision_keeps_work(state, job, lambda trial: correct_field_total(trial, job_id, line_id, qty, reason, actor, below_billed, check=False), "This correction")
     line = next((l for l in sov.lines(job) if l["id"] == line_id), None)
     if not line:
         _refuse("", {"line_id": "Pick a line of this job's schedule of values."})

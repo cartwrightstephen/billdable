@@ -94,4 +94,53 @@ def revise_sent_pay_app(state: dict[str, Any], job_id: str, invoice_id: str, rea
                  + (f" QuickBooks invoice {invoice['qbo'].get('doc_number') or invoice['qbo'].get('invoice_id')} still shows "
                     f"{domain.money(invoice['qbo'].get('total_cents') or 0)} until it is sent again and sent to QuickBooks."
                     if (invoice.get("qbo") or {}).get("invoice_id") else ""), actor)
+    since = _field_since(state, job, invoice)
+    if since:
+        domain.audit(state, job_id, "payapp_revised", since, "duracash")
+    job["external_status"] = f"{number} back to a draft for revision"
     return job
+
+
+def _field_since(state: dict[str, Any], job: dict[str, Any], invoice: dict[str, Any]) -> str:
+    """A pay app back to a draft bills what it billed when it went, and the field totals may have been
+    corrected since (Dec 23 hunt: corrected below what it billed, it came back still billing the old
+    quantity, with nothing said). As Correct field total does to an open draft: a line whose figure
+    wasn't typed on it follows the field total, and the draft is drafted again. Each line's quantity
+    to date is the draft's own again first, where it only followed the field total since: more work
+    recorded since waits for Progress Pay App, as with any draft. Returns what to say when it is left
+    billing more than the field totals: lowering it would leave nothing to bill."""
+    import domain
+    import sov
+    if job.get("work_status") == "complete" or invoice.get("retainage_release") or not invoice.get("sov_sheet"):
+        return ""
+    on = {e["line_id"]: e for e in invoice["sov_sheet"]}
+    with_it = sov.billed(job)["qty_by_line"]
+    without = sov.billed(job, skip=invoice)["qty_by_line"]
+    lower = []
+    for line in sov.lines(job):
+        e = on.get(line["id"])
+        if e is None or "field_milli" not in line or "qty_milli_to_date" not in e:
+            continue
+        if line["done_milli"] == sov.suggested_done(line, with_it.get(line["id"], 0)):
+            line["done_milli"] = e["qty_milli_to_date"]
+        want = sov.suggested_done(line, without.get(line["id"], 0))
+        if want < line["done_milli"] == e.get("field_milli_at_draft", line["done_milli"]):
+            lower.append((line, want))
+    job["completed_value_cents"] = sov.totals({"sov": {"op_bp": sov.op_bp(job), "lines": [sov.anticipated(job, l) for l in sov.lines(job)]}})["to_date_cents"]
+    if not lower:
+        return ""
+
+    def follow(st: dict[str, Any]) -> bool:
+        j = domain._job(st, job["id"])
+        goes = {line["id"]: want for line, want in lower}
+        for line in sov.lines(j):
+            line["done_milli"] = goes.get(line["id"], line["done_milli"])
+        domain._redraft(st, j, next(inv for inv in j["invoices"] if inv["id"] == invoice["id"]), "at the field totals corrected since it went")
+        return any(inv["status"] in domain.DRAFT_STATUSES for inv in j["invoices"])
+
+    if follow(deepcopy(state)):
+        follow(state)
+        return ""
+    words = " and ".join(f"{domain._qty_words(line, line['done_milli'])} of {domain.sov_line_name(line)}, where the field total is now {domain._qty_words(line, want)}" for line, want in lower)
+    return (f"{invoice['number']} still bills {words}. Lowering it would leave nothing to bill, so it is as it went. "
+            "Enter the right quantities on it, or use Delete draft to withdraw it.")
