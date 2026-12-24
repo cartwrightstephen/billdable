@@ -430,6 +430,19 @@ def set_job_liens(state: dict[str, Any], job_id: str, body: dict[str, Any], acto
     bond = [b["key"] for b in liens.bond_steps("lower") if b["key"] in bond_in]
     if bond:
         out["bond"] = bond
+    # A record after the work was marked done: contract work, or a repair or warranty visit (_furnishing).
+    later = {**(saved.get("later_work") or {})}
+    record_days = {str(r.get("id") or ""): day for day, r in _record_days(state, job)}
+    for rid, kind in (body["later_work"] if isinstance(body.get("later_work"), dict) else {}).items():
+        if rid not in record_days:
+            raise _gate("That job record isn't on this job.")
+        if kind and kind not in LATER_WORK:
+            raise _gate("Say whether it was contract work, or a repair or warranty visit.")
+        later.pop(rid, None)
+        if kind:
+            later[rid] = {"as": kind, "day": record_days[rid], "by": actor, "at": _now()}
+    if later:
+        out["later_work"] = later
     out["updated_at"], out["updated_by"] = _now(), actor
     section(state)["liens"][job_id] = out
     if "tier" in body and tier != "public":
@@ -450,24 +463,48 @@ def _tier(state: dict[str, Any], job: dict[str, Any]) -> tuple[str, str]:
     return liens.TIER_FROM_CLIENT.get(client_type_of(payer), "owner"), "client"
 
 
-def _furnishing(state: dict[str, Any], job: dict[str, Any]) -> tuple[str, str, str]:
-    """(first, last, last_from): the first and last days of work from the job's records. The
-    last is the latest job record's day, else the day the work was marked done."""
-    from domain import earliest_day, job_started_on, record_day
-    # The day each record is for where the crew is: a US evening's record has a UTC time on the next
-    # day, which would put the lien deadlines a day late. One saved before its day was kept counts
-    # from the earliest day it could have been, not record_day's UTC day.
-    days = [str(r.get("day") or earliest_day(r.get("at")) or record_day(r))[:10] for r in state.get("daily_records", [])
+def _record_days(state: dict[str, Any], job: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """(day, record) for the job's records, first to last. The day each is for where the crew is: a US
+    evening's record has a UTC time on the next day, which would put the lien deadlines a day late. One
+    saved before its day was kept counts from the earliest day it could have been, not record_day's UTC day."""
+    from domain import earliest_day, record_day
+    days = [(str(r.get("day") or earliest_day(r.get("at")) or record_day(r))[:10], r) for r in state.get("daily_records", [])
             if isinstance(r, dict) and r.get("job_id") == job["id"]]
-    days = sorted(d for d in days if liens._day(d))
-    first = job_started_on(state, job) or (days[0] if days else "")
-    if days:
-        return first, days[-1], "job_record"
-    if job.get("work_status") == "complete" and liens._day(job.get("completed_at")):
-        # The person's own day it was marked done; before that was kept, the earliest day it could
-        # have been (8:30 pm in Atlanta is the next day in UTC): never a deadline a day late.
-        return first, str(job.get("completed_on") or earliest_day(job["completed_at"]) or job["completed_at"])[:10], "work_done"
-    return first, "", ""
+    return sorted((d for d in days if liens._day(d[0])), key=lambda d: d[0])
+
+
+def _done_day(job: dict[str, Any]) -> str:
+    """The person's own day the work was marked done; before that was kept, the earliest day it could
+    have been (8:30 pm in Atlanta is the next day in UTC): never a deadline a day late. "" while it goes on."""
+    from domain import earliest_day
+    if job.get("work_status") != "complete" or not liens._day(job.get("completed_at")):
+        return ""
+    return str(job.get("completed_on") or earliest_day(job["completed_at"]) or job["completed_at"])[:10]
+
+
+LATER_WORK = {"contract", "repair"}   # work under the contract, or a repair or warranty visit
+
+
+def _furnishing(state: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
+    """The first and last days of work from the job's records: {first, last, last_from, later, before}.
+    The last is the latest record's day, else the day the work was marked done. A record after that day
+    doesn't move it by itself (Dec 24): whether a later visit counts depends on what it was for, so it is
+    in `later` with what the person said (as: "contract", "repair" or ""), and only contract work moves
+    the date. before: the last day without those, when one moved it."""
+    from domain import job_started_on
+    days, done = _record_days(state, job), _done_day(job)
+    first = job_started_on(state, job) or (days[0][0] if days else "")
+    work = [d for d, _ in days if not done or d <= done]
+    last, last_from = (work[-1], "job_record") if work else (done, "work_done") if done else ("", "")
+    said = ((state.get("compliance") or {}).get("liens", {}).get(job["id"]) or {}).get("later_work") or {}
+    later = []
+    for day, r in days if done else []:
+        if day > done:
+            answer = said.get(str(r.get("id") or "")) or {}
+            later.append({"id": str(r.get("id") or ""), "day": day, "text": " ".join(str(r.get("notes") or "").split())[:120],
+                          "as": answer.get("as", "") if answer.get("day") == day else "", "by": answer.get("by", "")})
+    moved = [r["day"] for r in later if r["as"] == "contract"]
+    return {"first": first, "last": max(moved) if moved else last, "last_from": "job_record" if moved else last_from, "later": later, "before": last if moved else ""}
 
 
 def job_liens(state: dict[str, Any], job: dict[str, Any], today: date) -> dict[str, Any]:
@@ -480,7 +517,8 @@ def job_liens(state: dict[str, Any], job: dict[str, Any], today: date) -> dict[s
     tier, tier_from = _tier(state, job)
     who = jobowner.owner(state, job)
     saved = {**saved, "tier": tier if tier_from == "saved" else "", "owner": who["owner"] if who["from"] == "saved" else ""}   # as the form shows them
-    first, last, last_from = _furnishing(state, job)
+    work = _furnishing(state, job)
+    first, last, last_from = work["first"], work["last"], work["last_from"]
     inputs = {**{k: saved.get(k, "") for k in liens.DATE_INPUTS}, "tier": tier, "public": who["public"], "done": saved.get("done") or {}, "skipped": saved.get("skipped") or []}
     inputs["first_furnished_on"] = saved.get("first_furnished_on") or first
     inputs["last_furnished_on"] = saved.get("last_furnished_on") or last
@@ -494,6 +532,7 @@ def job_liens(state: dict[str, Any], job: dict[str, Any], today: date) -> dict[s
            "first_from": "saved" if saved.get("first_furnished_on") else ("job" if first else ""),
            "last_from": "saved" if saved.get("last_furnished_on") else last_from,
            "owed": owed, "work_done": job.get("work_status") == "complete", "deadlines": [], "waiver_clocks": [],
+           "later_records": [] if saved.get("last_furnished_on") else work["later"], "earlier_lien": None,
            "waiver_note": rules.get("waiver_note", "") if rules else ""}
     if not rules:
         return out
@@ -508,6 +547,10 @@ def job_liens(state: dict[str, Any], job: dict[str, Any], today: date) -> dict[s
         if first_out and not inputs["done"].get("affidavit_nonpayment") and (not typed or first_out < typed):
             inputs["waiver_signed_on"], out["waiver_from"] = first_out.isoformat(), "payapp"
     out["deadlines"] = liens.deadlines(rules, inputs, today, remind_days(state)[0], owed=owed, work_done=out["work_done"])
+    claim = next((d for d in rules["deadlines"] if d["key"] == "lien_claim"), None)
+    if claim and work["before"] and not saved.get("last_furnished_on") and not who["public"]:
+        # A later visit moved it: the date before that one is the safer to file by, so it stays on the page.
+        out["earlier_lien"] = {"last_on": work["before"], "file_by": liens.count(liens._day(work["before"]), claim, rules.get("holidays", "us_federal"))["file_by"].isoformat()}
     return out
 
 

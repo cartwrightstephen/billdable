@@ -298,5 +298,60 @@ class NinetyDaysOnAWaiver(unittest.TestCase):
         self.assertEqual(profiles.JOB_ACTION_PERMS["waiver-signed"], "send_payapps")
 
 
+class AVisitAfterTheWorkIsDone(unittest.TestCase):
+    """Item 4: a record after the job was marked complete doesn't move the lien deadline in silence."""
+
+    def done(self, *records, on="2026-09-10"):
+        state = company(work_status="complete", completed_on=on, completed_at=f"{on}T15:00:00+00:00")
+        state["daily_records"] = [{"id": f"d{n}", "job_id": "j1", "day": day, "notes": "Reset a grille", "at": f"{day}T15:00:00+00:00"} for n, day in enumerate(records)]
+        return state
+
+    def test_the_earlier_date_stays_and_it_asks(self):
+        p = look(self.done("2026-09-08", "2026-10-20"), "2026-11-01")
+        self.assertEqual((p["inputs"]["last_furnished_on"], by_key(p)["lien_claim"]["counted"]), ("2026-09-08", "2026-12-07"))
+        later = p["later_records"][0]
+        self.assertEqual((later["id"], later["day"], later["as"], later["text"]), ("d1", "2026-10-20", "", "Reset a grille"))
+        self.assertEqual(look(self.done("2026-10-20"), "2026-11-01")["inputs"]["last_furnished_on"], "2026-09-10", "no record before it: the day it was marked done")
+        self.assertEqual(look(self.done("2026-09-10"), "2026-11-01")["later_records"], [], "the same day is the work itself")
+
+    def test_a_repair_keeps_it_contract_work_moves_it_and_shows_the_earlier_one(self):
+        state = self.done("2026-09-08", "2026-10-20", "2026-10-27")
+        compliance.set_job_liens(state, "j1", {"later_work": {"d2": "repair"}}, "Pat")
+        self.assertEqual(look(state, "2026-11-01")["inputs"]["last_furnished_on"], "2026-09-08")
+        compliance.set_job_liens(state, "j1", {"later_work": {"d1": "contract"}}, "Pat")
+        p = look(state, "2026-11-01")
+        self.assertEqual((p["inputs"]["last_furnished_on"], [r["as"] for r in p["later_records"]]), ("2026-10-20", ["contract", "repair"]))
+        self.assertEqual((by_key(p)["lien_claim"]["counted"], p["earlier_lien"]["last_on"], p["earlier_lien"]["file_by"]), ("2027-01-18", "2026-09-08", "2026-12-07"))
+        kept = state["compliance"]["liens"]["j1"]["later_work"]["d1"]
+        self.assertEqual((kept["as"], kept["day"], kept["by"]), ("contract", "2026-10-20", "Pat"))
+        # Another save of the dates keeps the answers; taking one back asks again.
+        compliance.set_job_liens(state, "j1", {"noc_filed_on": "2026-08-01"}, "Pat")
+        self.assertEqual(len(state["compliance"]["liens"]["j1"]["later_work"]), 2)
+        compliance.set_job_liens(state, "j1", {"later_work": {"d1": ""}}, "Pat")
+        self.assertEqual(look(state, "2026-11-01")["inputs"]["last_furnished_on"], "2026-09-08")
+
+    def test_a_record_moved_to_another_day_is_asked_about_again(self):
+        state = self.done("2026-09-08", "2026-10-20")
+        compliance.set_job_liens(state, "j1", {"later_work": {"d1": "contract"}}, "Pat")
+        state["daily_records"][1]["day"] = "2026-11-15"
+        p = look(state, "2026-11-20")
+        self.assertEqual((p["later_records"][0]["as"], p["inputs"]["last_furnished_on"]), ("", "2026-09-08"))
+
+    def test_a_typed_day_leads_and_a_running_job_is_as_before(self):
+        state = self.done("2026-09-08", "2026-10-20")
+        compliance.set_job_liens(state, "j1", {"last_furnished_on": "2026-09-09"}, "Pat")
+        p = look(state, "2026-11-01")
+        self.assertEqual((p["inputs"]["last_furnished_on"], p["later_records"]), ("2026-09-09", []))
+        state = self.done("2026-09-08", "2026-10-20")
+        state["jobs"][0]["work_status"] = "in_progress"
+        self.assertEqual(look(state, "2026-11-01")["inputs"]["last_furnished_on"], "2026-10-20")
+
+    def test_a_wrong_answer_is_refused(self):
+        state = self.done("2026-09-08", "2026-10-20")
+        for bad in ({"d1": "perhaps"}, {"nope": "repair"}):
+            with self.assertRaises(domain.GateError):
+                compliance.set_job_liens(state, "j1", {"later_work": bad}, "Pat")
+
+
 if __name__ == "__main__":
     unittest.main()

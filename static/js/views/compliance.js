@@ -207,6 +207,21 @@ function bondHtml(j, edit) {
     <ul class="plain-list">${(j.bond || []).map(b => `<li><label class="terms-check"><input type="checkbox" id="${id}-${b.key}" data-action="compliance-bond" data-job="${j.job_id}" data-key="${b.key}"${b.done ? " checked" : ""}${edit ? "" : " disabled"}> ${b.text}</label></li>`).join("")}</ul></div>`;
 }
 
+// A record after the work was marked done (compliance.py _furnishing): the earlier date stays until
+// someone says what the visit was for.
+function laterWorkHtml(j, edit) {
+  const later = j.later_records || [];
+  if (!later.length || j.public) return "";
+  const said = { contract: "Work under the contract", repair: "A repair or warranty visit" };
+  const button = (r, as) => `<button class="btn small secondary" data-action="compliance-later-work" data-job="${j.job_id}" data-record="${r.id}" data-as="${as}">${as ? said[as] : "Change"}</button>`;
+  const e = j.earlier_lien;
+  return `<div class="notice lien-later" role="note"><strong>Work recorded after the job was marked done</strong>
+    <p class="sub">A later repair or warranty visit may not count as your last day of work, so the lien date stays on the earlier day until you say what the visit was for. The earlier date is the safer one to file by.</p>
+    <ul class="plain-list">${later.map(r => `<li><div>${fmtDate(r.day)}${r.text ? `: ${r.text}` : ""}</div><div class="form-inline">${r.as ? `<span class="sub">${said[r.as]}, said by ${r.by}.</span>${edit ? button(r, "") : ""}`
+      : edit ? button(r, "contract") + button(r, "repair") : `<span class="sub">Someone who can edit jobs needs to say what it was for.</span>`}</div></li>`).join("")}</ul>
+    ${e ? `<p><strong>Before the later visit, the lien was to be filed by ${fmtDate(e.file_by)}</strong> (last work ${fmtDate(e.last_on)}). File by that day if you can.</p>` : ""}</div>`;
+}
+
 export function jobLienCard(j, edit) {
   const f = `lien-${j.job_id}`;
   const i = j.inputs || {};
@@ -227,7 +242,7 @@ export function jobLienCard(j, edit) {
   const shown = (j.deadlines || []).filter(r => !r.public);
   const body = !j.supported
     ? `<p class="sub">${j.state ? `Lien deadlines for ${j.state} aren't in Duracash yet.` : "Add the job's state to see its lien deadlines."} Only Georgia so far.</p>`
-    : `<p class="sub">${j.state_name}, ${j.statute}; days counted under ${j.counting}. ${j.waiver_note}</p>${askOwnerHtml(j)}${bondHtml(j, edit)}${clocks}
+    : `<p class="sub">${j.state_name}, ${j.statute}; days counted under ${j.counting}. ${j.waiver_note}</p>${askOwnerHtml(j)}${bondHtml(j, edit)}${clocks}${laterWorkHtml(j, edit)}
       ${shown.length ? `<div class="table-wrap"><table class="compliance-table"><tr><th>Deadline</th><th>File by</th><th>Status</th><th></th></tr>
       ${shown.map(r => deadlineRow(j, r, edit)).join("")}</table></div>` : ""}`;
   return `<details class="card compliance-job" data-more="lien-${j.job_id}"${moreDetails[`lien-${j.job_id}`] ? " open" : ""}>
@@ -327,6 +342,7 @@ export const actions = {
     if (r && r.ok) { took(r.data); render(); }
   },
   "compliance-lien-save": (el) => saveLiens(el),
+  "compliance-later-work": (el) => saveLiens(el, b => { b.later_work = { [unesc(el.dataset.record)]: el.dataset.as }; }),
   "compliance-bond": (el) => {
     const job = unesc(el.dataset.job), key = unesc(el.dataset.key), on = el.checked;
     const had = ((data.jobs || []).find(x => x.job_id === job)?.bond || []).filter(b => b.done).map(b => unesc(b.key));

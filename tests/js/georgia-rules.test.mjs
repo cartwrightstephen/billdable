@@ -69,3 +69,14 @@ test("the kind and dates show only with a Yes", () => {
   assert.doesNotMatch(yes, /data-waiver-yes hidden/);
   assert.match(yes, /value="final" selected/);
 });
+
+test("a record after the work was done is shown and asked about", async () => {
+  const later = { id: "d1", day: "2026-10-20", text: "Reset a grille", as: "", by: "" };
+  const html = await compliance(lienJob({ later_records: [later] }));
+  assert.match(html, /Oct 20, 2026: Reset a grille/);
+  assert.match(html, /data-as="contract">Work under the contract</);
+  assert.match(html, /data-as="repair">A repair or warranty visit</);
+  const moved = await compliance(lienJob({ later_records: [{ ...later, as: "contract", by: "Pat" }], earlier_lien: { last_on: "2026-09-08", file_by: "2026-12-07" } }));
+  assert.match(moved, /was to be filed by Dec 7, 2026/);
+  assert.match(moved, /said by Pat/);
+});

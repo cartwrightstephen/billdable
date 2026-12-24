@@ -118,7 +118,7 @@ class LienDeadlineFromTheCrewsDay(unittest.TestCase):
         domain.record_progress(state, job["id"], 100_000)
         domain.mark_done(state, job["id"], "Owner", today=EVENING)
         self.assertEqual(job["completed_on"], EVENING)
-        self.assertEqual(compliance._furnishing(state, job)[1:], (EVENING, "work_done"))
+        self.assertEqual([compliance._furnishing(state, job)[k] for k in ("last", "last_from")], [EVENING, "work_done"])
         domain.undo_mark_done(state, job["id"], "Owner")
         self.assertNotIn("completed_on", job)
 
