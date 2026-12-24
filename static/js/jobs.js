@@ -193,7 +193,15 @@ export const WAIVER_HINTS = {
   unconditional_final: "You have the last payment, and nothing more is owed on the job.",
 };
 
-export function waiverHint(code) { return termText(WAIVER_HINTS[unesc(code)] || ""); }
+// In Georgia a signed waiver doesn't wait for the money (O.C.G.A. 44-14-366(g)): st is the job's state,
+// "" when nobody has said it.
+export const GA_WAIVER_TAKES_EFFECT = "takes effect when that payment comes in, when you sign a separate paper saying you were paid in full, or 90 days after its date even if you were never paid, unless you file an affidavit of nonpayment first";
+const GA_PAY_WORDS = { conditional_progress: "Before the money arrives.", conditional_final: "For the last payment, before it arrives." };
+export function waiverHint(code, st = "") {
+  const kind = unesc(code), ga = GA_PAY_WORDS[kind];
+  if (ga && st === "GA") return termText(`${ga} In Georgia it ${GA_WAIVER_TAKES_EFFECT}.`);
+  return termText((WAIVER_HINTS[kind] || "") + (ga && !st ? ` In Georgia it ${GA_WAIVER_TAKES_EFFECT}.` : ""));
+}
 
 // The Type column on Closeout: the type of the waiver sent or chosen, else "Not chosen yet".
 export function waiverTypeText(j, paid) {
@@ -233,7 +241,7 @@ export function waiverSendForm(j, inv, disabled = false, release = null) {
     <select id="waiver-kind-${key}" data-field="kind" aria-label="Waiver type">${Object.entries(WAIVER_KINDS).map(([k, v]) => `<option value="${k}" ${k === pick ? "selected" : ""}${k.endsWith("_final") && held ? " disabled" : ""}>${v}</option>`).join("")}</select>
     <button class="btn small" data-action="waiver" data-id="${j.id}"${inv ? ` data-inv="${inv.id}"` : ""}${release ? ` data-release="${release.id}"` : ""}${disabled ? " disabled" : ""}>Approve & send</button>
   </div>
-  <p class="sub waiver-hint" data-waiver-hint="${key}">${waiverHint(pick)}</p>`;
+  <p class="sub waiver-hint" data-state="${j.waiver_state || ""}" data-waiver-hint="${key}">${waiverHint(pick, unesc(j.waiver_state || ""))}</p>`;
 }
 
 // The type in a sentence, as domain.WAIVER_TYPE_WORDS: "the signed unconditional final waiver".

@@ -2,7 +2,7 @@
 // part of a pay app's Review & send (beforeYouSendHtml). A pay app's supporting documents are on
 // its own page (supportingDocsHtml); closeout's, with no pay app, keep the page here.
 import { esc, unesc, money, words, fmtDate, INVOICE_WORDS } from "../format.js";
-import { RECORD_KINDS, isBlocked, coBlockers, WAIVER_KINDS, waiverKindLabel, waiverStageText } from "../jobs.js";
+import { RECORD_KINDS, isBlocked, coBlockers, WAIVER_KINDS, waiverKindLabel, waiverStageText, GA_WAIVER_TAKES_EFFECT } from "../jobs.js";
 import { US_STATES } from "../validate.js";
 import { pathFor } from "../routes.js";
 import { askConfirm } from "../dom.js";
@@ -158,18 +158,20 @@ export function waiverChecklistHtml(j, kind, inv = null, amount = null) {
   const cents = amount != null ? amount : inv ? inv.amount_cents - (inv.short_pay_cents || 0) : null;
   // What the job still holds to date, not only this pay app's share (B-wording of the Oct 30 review).
   const held = inv && kind && kind.endsWith("progress") ? (j.money && j.money.retainage_open_cents) || 0 : 0;
+  const ga = unesc(j.waiver_state || "") === "GA";
   const items = [
     `Job: ${j.name}${j.address ? ", " + j.address : ""}`,
     `Client: ${(j.payer || {}).name || ""}`,
     `Your legal name: ${legal}${company.legal_name ? "" : ` <button class="linkish tall" data-action="onb-go" data-view="company" data-focus="#co-legal-name">Add your legal name</button>`}`,
     cents != null ? `Amount covered: ${money(cents)}` : "",
     inv && inv.period_to ? `Work through: ${fmtDate(inv.period_to)}` : "",
-    kind && kind.startsWith("conditional") ? "Conditional wording: it counts only once the payment clears" : "",
+    kind && kind.startsWith("conditional") ? (ga ? "The state's own wording, naming this payment" : "Conditional wording: it counts only once the payment clears") : "",
     held ? `Not released: the ${money(held)} retainage held to date on this job` : "",
     "Signature and date",
     kind ? `Type: ${waiverKindLabel(kind)}` : "",
   ].filter(Boolean);
-  return `<div class="waiver-check"><h3>Check the signed form shows</h3><ul class="plain-list">${items.map(t => `<li>${t}</li>`).join("")}</ul></div>`;
+  return `<div class="waiver-check"><h3>Check the signed form shows</h3><ul class="plain-list">${items.map(t => `<li>${t}</li>`).join("")}</ul>${ga && kind && kind.startsWith("conditional")
+    ? `<p class="notice waiver-ga-note" role="note">In Georgia a signed waiver ${GA_WAIVER_TAKES_EFFECT}. Don't sign anything that says you were paid in full until the money is in.</p>` : ""}</div>`;
 }
 
 // The app's own name on a row it wrote: what it did was suggest a file from the job records.

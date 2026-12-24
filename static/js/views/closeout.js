@@ -180,6 +180,7 @@ export const views = {
   waivers() {
     // A finished job's waivers and releases are in its job file (J9).
     const jobs = openJobs(state.jobs);
+    const states = [...new Set(jobs.map(j => unesc(j.waiver_state || "")))], oneState = states.length === 1 ? states[0] : states.some(s => !s || s === "GA") ? "" : states[0] || "";
     const rows = jobs.flatMap(j => waiverRows(j).map(r => ({ j, r })));
     rows.sort((a, b) => (b.r.due - a.r.due));
     const open = jobs.filter(j => j.money.retainage_open_cents > 0);
@@ -188,7 +189,7 @@ export const views = {
       <section class="card closeout-waivers" aria-labelledby="closeout-waivers-h">
         <h2 id="closeout-waivers-h">Lien waivers</h2>
         <details class="waiver-hints"><summary>Which type?</summary>
-          <ul>${Object.entries(WAIVER_KINDS).map(([k, v]) => `<li><strong>${v}.</strong> ${waiverHint(k)}</li>`).join("")}</ul>
+          <ul>${Object.entries(WAIVER_KINDS).map(([k, v]) => `<li><strong>${v}.</strong> ${waiverHint(k, oneState)}</li>`).join("")}</ul>
         </details>
         ${rows.length ? `<div class="table-wrap">
           <table>

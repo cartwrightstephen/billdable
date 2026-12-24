@@ -112,3 +112,42 @@ test("Figures to copy says stored materials is a balance, with what came in and 
   assert.match(S.sheetTsv({ rows: [mixed], totals: mixed }).split("\n")[0], /Stored materials, balance now\t.*Stored materials, change this period\tStored materials received this period\tStored materials installed this period$/);
   assert.doesNotMatch(sheetHtml({ rows: [line()], totals: line(), summary: { ...sums, stored: 0 } }, "i1"), /Stored materials is a balance/);
 });
+
+const jobsjs = await import("../../static/js/jobs.js");
+const { waiverChecklistHtml } = await import("../../static/js/views/paperwork.js");
+const { readFileSync } = await import("node:fs");
+
+test("a Georgia waiver is never said to count only once the payment clears", async () => {
+  await compliance(null);
+  for (const kind of ["conditional_progress", "conditional_final"]) {
+    const ga = jobsjs.waiverHint(kind, "GA");
+    assert.doesNotMatch(ga, /only once|clears/);
+    assert.match(ga, /90 days after its date/);
+    assert.match(ga, /affidavit of nonpayment/);
+    assert.match(jobsjs.waiverHint(kind, "NY"), /clears/, "other states keep theirs");
+    assert.doesNotMatch(jobsjs.waiverHint(kind, "NY"), /Georgia|90 days/);
+    assert.match(jobsjs.waiverHint(kind, ""), /In Georgia/, "no state on the job: both");
+  }
+  assert.equal(jobsjs.waiverHint("unconditional_progress", "GA"), jobsjs.waiverHint("unconditional_progress", "NY"));
+  const j = (st) => ({ id: "ja", name: "Oak", address: "", payer: { name: "N" }, waiver_state: st, money: {} });
+  const ga = waiverChecklistHtml(j("GA"), "conditional_progress");
+  assert.doesNotMatch(ga, /only once the payment clears/);
+  assert.match(ga, /90 days after its date/);
+  assert.match(ga, /Don't sign anything that says you were paid in full until the money is in/);
+  assert.match(waiverChecklistHtml(j("NY"), "conditional_progress"), /it counts only once the payment clears/);
+  assert.doesNotMatch(waiverChecklistHtml(j("NY"), "conditional_progress"), /paid in full/);
+});
+
+test("the helper and the Georgia form notes give the three ways a waiver takes effect", () => {
+  const read = (p) => JSON.parse(readFileSync(new URL(`../../helper/${p}`, import.meta.url), "utf8"));
+  const notes = read("waiver_forms.json").states.GA.notes.join(" ");
+  const find = (o) => (Array.isArray(o) ? o.map(find).find(Boolean) : o && typeof o === "object" ? (o.id === "what-waiver" ? o : Object.values(o).map(find).find(Boolean)) : null);
+  const answer = find(read("answers.json")).answer;
+  for (const text of [notes, answer]) {
+    assert.match(text, /90 days/);
+    assert.match(text, /acknowledg/);
+    assert.match(text, /paid in full/);
+    assert.match(text, /affidavit of nonpayment/);
+    assert.doesNotMatch(text, /only takes effect if the payment clears/);
+  }
+});

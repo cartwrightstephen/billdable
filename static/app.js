@@ -349,7 +349,7 @@ function listenForActions() {
     // The line under the waiver type follows the type picked (R6-10).
     if (e.target.id && e.target.id.startsWith("waiver-kind-")) {
       const hint = app.querySelector(`[data-waiver-hint="${e.target.id.slice("waiver-kind-".length)}"]`);
-      if (hint) hint.textContent = waiverHint(e.target.value);
+      if (hint) hint.textContent = waiverHint(e.target.value, hint.dataset.state || "");
       waiverTypeChanged(e.target.id.slice("waiver-kind-".length), e.target.value);
     }
     if (e.target.dataset && e.target.dataset.companySwitch) companySwitch(e.target);
