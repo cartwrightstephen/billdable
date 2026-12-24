@@ -48,23 +48,29 @@ async function waitUntil(p, fn, arg, { timeout = 30_000 } = {}) {
 // Chromium can pick on the select a redraw is replacing: the pick is lost, there and nowhere else
 // (steps 65, 82, 91 and 95 each met it). So the first pick after a page is opened waits for the page
 // to settle, and is made again if it didn't stick.
+// Both ways a step picks: p.selectOption(selector, ...) and p.locator(selector).selectOption(...).
+const fresh = new WeakSet();   // pages opened and not picked on yet
+async function pickSettled(p, box, pick) {
+  if (!fresh.has(p)) return pick();
+  fresh.delete(p);
+  await p.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});   // a step may be holding an answer back
+  let picked = await pick();
+  for (let i = 0; i < 5; i += 1) {
+    await p.waitForTimeout(100);
+    if (await box().count() !== 1 || picked.includes(await box().inputValue())) break;
+    picked = await pick();
+  }
+  return picked;
+}
+let locatorsToo = false;
 function pickOnceSettled(p) {
   const goto = p.goto.bind(p), pick = p.selectOption.bind(p);
-  let fresh = false;
-  p.goto = async (...args) => { const r = await goto(...args); fresh = true; return r; };
-  p.selectOption = async (selector, ...args) => {
-    if (!fresh) return pick(selector, ...args);
-    fresh = false;
-    await p.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});   // a step may be holding an answer back
-    let picked = await pick(selector, ...args);
-    for (let i = 0; i < 5; i += 1) {
-      await p.waitForTimeout(100);
-      const box = p.locator(selector);
-      if (await box.count() !== 1 || picked.includes(await box.inputValue())) break;
-      picked = await pick(selector, ...args);
-    }
-    return picked;
-  };
+  p.goto = async (...args) => { const r = await goto(...args); fresh.add(p); return r; };
+  p.selectOption = (selector, ...args) => pickSettled(p, () => p.locator(selector), () => pick(selector, ...args));
+  if (locatorsToo) return;
+  locatorsToo = true;
+  const Locator = Object.getPrototypeOf(p.locator("select")), pickOn = Locator.selectOption;
+  Locator.selectOption = function (...args) { return pickSettled(this.page(), () => this, () => pickOn.apply(this, args)); };
 }
 const newContext = browser.newContext.bind(browser);
 browser.newContext = async (...options) => {
