@@ -12,7 +12,7 @@ async function api(p, path, body) {
 const ok = (r) => { assert.equal(r.status, 200, JSON.stringify(r.data)); return r.data; };
 const day = (back = 0) => { const d = new Date(Date.now() - back * 86400000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 
-export default async function ({ BASE, step, signedInPage, signFirst, confirmDialog }) {
+export default async function ({ BASE, step, browser, errors, signedInPage, signFirst, confirmDialog }) {
   async function job(p, name, more = {}) {
     const st = ok(await api(p, "/api/jobs", { name, address: "12 Magnolia St, Atlanta, GA 30303", customer: `${name} GC`, approver: "Lee Park", ap_email: "ap@georgia99.example",
       phone: "(404) 555-0190", contract_cents: 4_000_000, retainage_pct: 10, client_type: "gc", new_customer: true, approver_confirmed: true, ...more }));
@@ -94,12 +94,12 @@ export default async function ({ BASE, step, signedInPage, signFirst, confirmDia
     await p.goto(`${BASE}/money/pay-app/${j.id}/${inv}`);
     await card.getByText("its 90 days go on").waitFor();
     await card.locator('[data-what="returned"]').click();
-    await card.getByText("the client gave it back").waitFor();
+    await card.getByText("the client gave it back, recorded by").waitFor();
     // Said by mistake: put right, then given back after all.
     await card.getByRole("button", { name: "It is still with the client" }).click();
     await card.getByText("its 90 days go on").waitFor();
     await card.locator('[data-what="returned"]').click();
-    await card.getByText("the client gave it back").waitFor();
+    await card.getByText("the client gave it back, recorded by").waitFor();
     assert.equal((await read(p, j.id)).invoices.find((i) => i.id === inv).waiver_out, false);
     await p.context().close();
   });
@@ -306,6 +306,27 @@ export default async function ({ BASE, step, signedInPage, signFirst, confirmDia
     await row.getByText("Confirmed with the certifier").waitFor();
     assert.match(await row.innerText(), /Current/);
     ok(await api(p, `/api/compliance/docs/${doc}/delete`, {}));
+    await p.context().close();
+  });
+
+  // The live demo, on its own server as 86-demo.mjs; read-only there (as in production) saves nothing.
+  const DEMO = process.env.DURACASH_DEMO_URL_UNDER_TEST || "";
+  if (DEMO) await step("Georgia: the demo shows a pay app's waiver card, and a read-only one refuses a change in words", async () => {
+    const p = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+    p.on("pageerror", (e) => errors.push(e.message));
+    await p.goto(DEMO + "/");
+    ok(await api(p, "/api/auth/demo", {}));
+    const jobs = [];
+    for (const j of ok(await api(p, "/api/state")).jobs) jobs.push(ok(await api(p, `/api/jobs/${j.id}`)).job);
+    const [j, inv] = jobs.flatMap((x) => x.invoices.map((i) => [x, i])).find(([, i]) => i.waiver_ask);
+    await p.goto(`${DEMO}/money/pay-app/${j.id}/${inv.id}`);
+    const card = p.locator("#waiver-said-card");
+    await card.getByRole("button", { name: "Answer" }).last().click();
+    await card.locator('[data-field="waiver_answer"]').selectOption("no");
+    await card.locator('[data-action="waiver-said-save"]').click();
+    await p.locator("body", { hasText: /No lien waiver was signed|read-only demo/ }).waitFor();
+    await p.goto(`${DEMO}/jobs/compliance`);
+    await p.locator(`[data-more="lien-${j.id}"]`).waitFor();
     await p.context().close();
   });
 }
