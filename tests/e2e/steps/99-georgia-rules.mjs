@@ -12,6 +12,13 @@ async function api(p, path, body) {
 const ok = (r) => { assert.equal(r.status, 200, JSON.stringify(r.data)); return r.data; };
 const day = (back = 0) => { const d = new Date(Date.now() - back * 86400000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 
+// No sideways scroll on a phone. Fonts are wider on some machines, so what sticks out is named.
+const fitsPhone = async (p) => {
+  const [page, out] = await p.evaluate(() => [document.documentElement.scrollWidth - innerWidth, [...document.querySelectorAll("body *")]
+    .filter((e) => e.getBoundingClientRect().right > innerWidth + 1).map((e) => `${e.tagName} ${e.id || e.className}`).slice(0, 8)]);
+  assert.ok(page <= 1, `no sideways scroll on a phone: ${page}px too wide, ${out.join(", ")}`);
+};
+
 export default async function ({ BASE, step, browser, errors, signedInPage, signFirst, confirmDialog }) {
   async function job(p, name, more = {}) {
     const st = ok(await api(p, "/api/jobs", { name, address: "12 Magnolia St, Atlanta, GA 30303", customer: `${name} GC`, approver: "Lee Park", ap_email: "ap@georgia99.example",
@@ -44,7 +51,7 @@ export default async function ({ BASE, step, browser, errors, signedInPage, sign
     card = await openCard(p, j.id);
     assert.equal(await card.locator('.lien-bond [data-key="copy"]').isChecked(), true);
     assert.equal((await read(p, j.id)).prompt_pay.owner, "public", "prompt pay has the same answer");
-    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "no sideways scroll on a phone");
+    await fitsPhone(p);
     // 10% on a state or local job is said on the job page, and not changed.
     await p.goto(`${BASE}/jobs/${j.id}`);
     await p.locator(".retainage-public", { hasText: "13-10-80" }).first().waitFor();
@@ -153,7 +160,7 @@ export default async function ({ BASE, step, browser, errors, signedInPage, sign
     await card.locator('[data-field="waiver_dated_on"]').fill(day(62));
     await card.locator('[data-action="waiver-said-save"]').click();
     await one(`dated ${fmt(day(62))}`).waitFor();
-    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "no sideways scroll on a phone");
+    await fitsPhone(p);
     // One row each on the lien dates; Done on one leaves the other.
     let liens = await openCard(p, id);
     await affidavits(liens).nth(1).waitFor();
@@ -177,7 +184,7 @@ export default async function ({ BASE, step, browser, errors, signedInPage, sign
     await liens.locator('[data-action="compliance-waiver-ended"]').click();
     await liens.getByText("paid or given back, recorded by").waitFor();
     assert.equal(await affidavits(liens).count(), 2);
-    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "no sideways scroll on a phone");
+    await fitsPhone(p);
     await p.context().close();
   });
 
@@ -223,7 +230,7 @@ export default async function ({ BASE, step, browser, errors, signedInPage, sign
     await card.locator('[data-what="returned"]').waitFor();
     assert.equal(await card.locator('[data-what="settled"]').count(), 0, "the release pay app isn't paid");
     assert.equal(await clocks(), 1);
-    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "no sideways scroll on a phone");
+    await fitsPhone(p);
     ok(await api(p, `/api/jobs/${id}/match-payment`, { amount_cents: rel.amount_cents, reference: "retainage", invoice_id: rel.id }));
     assert.equal(await clocks(), 0, "paid in full");
     await p.context().close();
