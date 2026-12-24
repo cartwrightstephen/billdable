@@ -223,7 +223,7 @@ Internal only: clients get email, never texts (`sms.py`, `reminders.py`, page: M
 
 ## Calendar feed
 
-`GET /api/calendar/<token>.ics` is an iCalendar feed of follow-ups due, expected approvals, sends, payments, waivers, closeouts and open jobs' anticipated end dates. Google Calendar, Apple Calendar and Outlook can subscribe to it; the URL carries a secret instead of a login. Calendar apps refresh subscribed feeds on their own schedule. The feed and the Calendar page say these are contract and follow-up dates, not legal deadlines. Lien deadlines are on Jobs, Compliance (below), not in the feed; Duracash computes no prompt-pay dates.
+`GET /api/calendar/<token>.ics` is an iCalendar feed of follow-ups due, expected approvals, sends, payments, waivers, closeouts and open jobs' anticipated end dates. Google Calendar, Apple Calendar and Outlook can subscribe to it; the URL carries a secret instead of a login. Calendar apps refresh subscribed feeds on their own schedule. The feed and the Calendar page say these are contract and follow-up dates, not legal deadlines. Lien deadlines are on Jobs, Compliance (below), not in the feed; Georgia prompt pay dates are on each pay app and job page (`prompt_pay.py`, `docs/georgia-prompt-pay.md`), not in the feed either.
 
 ## Compliance documents and lien deadlines
 

@@ -5073,9 +5073,9 @@ JOB_ACTIONS = {
         _text(c.body, "stage", "final"), c.actor, period_end=_text(c.body, "period_to"), notes=_text(c.body, "notes"))),
     # Dismiss a Dashboard reminder (Nov 26): no job record that day, a change order with no work.
     # Georgia prompt pay (prompt_pay.py): the answers about the job, and one pay app's dates.
-    "prompt-pay": (False, lambda h, st, j, i, c: prompt_pay.set_terms(st, j, c.body, c.actor)),
+    "prompt-pay": (False, lambda h, st, j, i, c: prompt_pay.set_terms(st, j, c.body, c.actor, h._viewer_today())),
     "prompt-pay-dates": (True, lambda h, st, j, i, c: prompt_pay.set_dates(st, j, i, c.body, c.actor, h._viewer_today())),
-    "dismiss-row": (False, lambda h, st, j, i, c: domain.dismiss_row(st, j, _text(c.body, "key"), c.actor)),
+    "dismiss-row": (False, lambda h, st, j, i, c: domain.dismiss_row(st, j, _text(c.body, "key"), c.actor, h._viewer_today())),
     "paperwork": (False, lambda h, st, j, i, c: domain.set_job_paperwork(st, j, c.body, c.actor,
                                                                          may_override=profiles.has_perm(c.user, "send_payapps", st))),
     "delete": (False, lambda h, st, j, i, c: domain.delete_job(st, j, c.actor)),

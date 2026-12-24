@@ -541,10 +541,11 @@ flowchart TD
     B -->|"Yes"| C{"Who hired you?"}
     C -->|"A contractor or another sub"| D["'Clock not started: enter when they were paid'"]
     C -->|"The owner"| D2["'Clock not started: enter when they received it'; 'Same day it was sent' fills the box to check"]
-    D --> E["'When was (client) paid?', 'How do you know?', 'How much was for your work (optional)'; 'Save'"]
+    D --> E["'When was (client) paid?', 'How do you know?', 'How much was for your work (optional)'; a day before the pay app went also needs the tick that the money was for this work; 'Save'"]
     D2 --> E2["'When did (client) receive it?'; 'Save'"]
     E --> F["Payment due, Days late, Interest (an estimate, $0 without the notice), 'What this rests on', the not-legal-advice note"]
     E2 --> F
+    F -->|"All they were paid is passed on, or the rest is held back"| N["'Nothing past due' and why; no row, no reminder"]
     F -->|"Really late"| G["One Dashboard row for the job, 'Past due': 'See the dates' or 'Dismiss'; in the daily email once"]
     F --> H["'Copy a polite reminder': copied, never sent"]
     F -->|"A payment comes in"| I["Record a payment says 'Accepting a payment on PA-x may end your right to interest on it.' and never stops it"]

@@ -3672,7 +3672,7 @@ def cos_without_work(state: dict[str, Any], job: dict[str, Any]) -> list[dict[st
     return out
 
 
-def dismiss_row(state: dict[str, Any], job_id: str, key: str, actor: str = "owner") -> dict[str, Any]:
+def dismiss_row(state: dict[str, Any], job_id: str, key: str, actor: str = "owner", today: date | None = None) -> dict[str, Any]:
     """Dismiss a Dashboard row that only reminds (no job record that day, a change order with no
     work): kept by its key, so the same row for another day comes back. Old ones are let go."""
     job = _job(state, job_id)
@@ -3681,9 +3681,12 @@ def dismiss_row(state: dict[str, Any], job_id: str, key: str, actor: str = "owne
         raise GateError("That reminder can't be dismissed.")
     kept = state.setdefault("dismissed_rows", {})
     cutoff = (datetime.now(timezone.utc) - timedelta(days=60)).isoformat()
-    for k in [k for k, v in kept.items() if str((v or {}).get("at") or "") < cutoff]:
+    # A pay app past due stays past due, so its dismissal is kept while its job is open.
+    live = tuple(f"{prompt_pay.KIND}:{j['id']}:" for j in state.get("jobs", []) if not j.get("closed"))
+    for k in [k for k, v in kept.items() if str((v or {}).get("at") or "") < cutoff and not k.startswith(live)]:
         kept.pop(k, None)
-    kept[str(key)[:120]] = {"by": actor, "at": utcnow()}
+    kept[str(key)[:120]] = {"by": actor, "at": utcnow(),
+                            **({"covers": prompt_pay.covers(state, job, today or datetime.now(timezone.utc).date())} if kind == prompt_pay.KIND else {})}
     audit(state, job_id, "row_dismissed", f"{actor} dismissed the reminder on {job['name']}: " + ("no job record that day." if kind == "no_record" else "a pay app past due." if kind == prompt_pay.KIND else "change order with no work recorded."), actor)
     return job
 

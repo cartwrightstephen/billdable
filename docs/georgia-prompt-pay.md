@@ -14,21 +14,23 @@ O.C.G.A. 13-11-1 to 13-11-11. Researched December 24, 2026. **Not legal advice.*
 | Holidays | The federal holiday table in `liens.py`, observed days included. A day the Governor adds is not in it. | 1-4-1 |
 | Interest | 1 percent a month from the day after the due date, on the smaller of what is unpaid and what the payer got for this work, less what is held back or disputed. Simple. | 13-11-7(a) |
 | Part months | Whole months, then the days left over the days in that part month, to the nearest cent. **Our choice:** the Act says "pro rata fraction" and no more. | |
+| What is owed | A sub is owed what the payer got for its work. When all of that has been passed on, or all that is left is held back or disputed, nothing is called late: the card says "Nothing past due" and why, there is no Dashboard row, and no reminder. A reminder asks only for the part that is payable. A contract's own date can still be late when it does not depend on their being paid. | 13-11-4(b), 13-11-5 |
+| Paid before the pay app went | Accepted once the person ticks that the money was for this work. No day before the pay app went is late or earns interest, and the card says the research found no rule for how the 10 days run then. | Not settled; attorney question 11 |
 | Notice | No notice with the pay app, no interest: days late show, interest is $0, and the page says why. | 13-11-7(a) |
 | A payment accepted | It releases the interest on that payment. A paid pay app shows $0, "likely ended". Record a payment says so first and never stops anyone. | 13-11-7(a) |
 | The contract's own terms | Its payment days and rate lead. The Act's date shows as a reference. | 13-11-7(b) |
 
-**No dates or interest, and why, when:** residential of 12 or fewer units (13-11-10); a county under 10,000 people or a city under 2,500 (13-11-2); a contract made before January 1, 1995 (13-11-11); a federal owner (the Act does not mention them); any state but Georgia. Retainage billed to an owner shows none either: the research did not cover a date for it.
+**No dates or interest, and why, when:** residential of 12 or fewer units (13-11-10); a county under 10,000 people or a city under 2,500 (13-11-2); a contract made before January 1, 1995 (13-11-11); a federal owner (the Act does not mention them); any state but Georgia. Retainage billed to an owner shows none either. For private work the research found no fixed date. State and local public work has its own rule, 13-10-80 (read in the November 2022 text), for contracts from July 1, 2022: the owner pays within 30 days after substantial completion and the invoice and documents, less 200 percent of the value of incomplete items. The app does not work that date out, because it depends on facts it does not have and the rule leaves out state DOT road contracts and contracts under a value threshold or 45 days.
 
-If something needed is not known, the app asks for it. It reads who hired you, the owner and a homeowner's house from the client's type and the lien dates' answers, and asks only what is left.
+If something needed is not known, the app asks for it. When the state typed on the lien dates and the address's state differ and one is Georgia, it asks which is right and shows no figures. It reads who hired you, the owner and a homeowner's house from the client's type and the lien dates' answers, and asks only what is left.
 
 ### Choices the research leaves open
 
-- **Which contract date leads:** the days typed on the job page, else the payment due date printed on the pay app (the client's payment terms). "It sets no payment days" goes back to the Act's date.
+- **Which contract date leads:** the days typed on the job page, else the payment due date printed on the pay app, labelled as from the client's payment terms, with a hint to add this contract's own days. "It sets no payment days" goes back to the Act's date.
 - **A contract date before the client was paid:** interest counts from the Act's date, not before they had the money. With pay when paid or pay if paid, days late do too.
-- **A contract that says it replaces the Act:** the Act's date and interest are hidden; the contract's date and days late show.
+- **A contract that says it replaces the Act:** the Act's date and interest are hidden; the contract's date and days late show, without waiting for the day the client was paid unless the contract counts from it or says pay when paid.
 - **A rate in the contract** is used, but still only with the notice.
-- **Contract days but no rate:** the 1 percent shows, with a line that the Act ties it to a payer who breaks the terms willfully.
+- **Contract days but no rate:** the 1 percent shows as "up to", "only if they broke your contract's payment days willfully", wherever the figure shows.
 
 ## Worked examples
 
@@ -55,6 +57,8 @@ The text is stored on the pay app as it goes. A pay app already sent never chang
 ## The note on every page with a date or interest
 
 > This is an estimate based on Georgia's Prompt Pay Act and the dates you entered. It is not legal advice. Your contract, a dispute over the work, or whether your client has been paid can change the due date and the interest. Accepting a payment may end your right to interest on it. Talk to a Georgia attorney before you make a claim or rely on these numbers.
+
+The daily email names a late pay app once: the first morning it is late, or the morning after someone entered what made it late. Dismissing the Dashboard row covers every pay app it named, until one of them goes again or its due date changes.
 
 The Dashboard row and the daily email say only that a pay app is past due by the dates entered. They show no legal date and no interest.
 
@@ -86,3 +90,4 @@ The Dashboard row and the daily email say only that a pay app is past due by the
 8. Does a pay-when-paid clause without clear condition language only delay payment for a reasonable time?
 9. How are mixed-use, condo and townhome projects counted against the 12 units? Are federal jobs covered?
 10. Which time limit applies, and can the 1.5 percent in 7-4-16 be used instead? The app shows neither.
+11. If the payer got the money for this work before the sub sent its pay app, when do the 10 days start, and from what day does interest run? The app counts nothing before the day the pay app went.

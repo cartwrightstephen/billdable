@@ -62,6 +62,20 @@ export default async function ({ browser, BASE, step, signedInPage }) {
     await card.locator('[data-action="prompt-pay-dates"]').click();
     await card.getByText("Payment due, Georgia's Prompt Pay Act").waitFor();
     assert.match(await card.innerText(), /Not due yet/);
+    // A day before it went is asked about; $0 is kept, shown again, and nothing is called due.
+    await card.locator(".prompt-pay-dates > summary").click();
+    await p.fill(`#ppdates-${invId}-paid`, "2020-01-06");
+    await card.locator('[data-action="prompt-pay-dates"]').click();
+    await p.locator(`#ppdates-${invId}-paid-err`, { hasText: "If the money was for this work" }).waitFor();
+    await p.check(`#ppdates-${invId}-early`);
+    await p.fill(`#ppdates-${invId}-cents`, "0");
+    await card.locator('[data-action="prompt-pay-dates"]').click();
+    await card.getByText("they have not been paid for this work").first().waitFor();
+    assert.match(await card.innerText(), /Nothing past due/);
+    assert.doesNotMatch(await card.innerText(), /Payment due/);
+    if (!(await p.locator(`#ppdates-${invId}-cents`).isVisible())) await card.locator(".prompt-pay-dates > summary").click();
+    assert.match(await p.locator(`#ppdates-${invId}-cents`).inputValue(), /^\$?0\.00$/);
+    assert.equal(await p.locator(`#ppdates-${invId}-early`).isChecked(), true);
     assert.match(await card.innerText(), NOTE);
     await p.context().close();
   });
@@ -124,6 +138,21 @@ export default async function ({ browser, BASE, step, signedInPage }) {
     await p.locator('[data-action="toggle-form"][data-form="match"]').first().click();
     await p.locator("#match-accept", { hasText: "may end your right to interest" }).waitFor();
     assert.equal(await p.locator('[data-action="match"]').isEnabled(), true, "it never stops the payment");
+    // The payments import: the same line follows the tick box in place, both ways.
+    const inv = ok(await api(p, `/api/jobs/${jobId}`)).job.invoices[0];
+    await p.goto(`${BASE}/data/import`);
+    await p.fill("#qbo-csv", `Date,Customer,Num,Amount\n${today()},Someone,77,${(inv.amount_cents / 100).toFixed(2)}\n`);
+    await p.click('[data-action="qbo-read"]');
+    const pick = p.locator("select[data-qbo-pick]").first();
+    await p.locator("#import-accept").waitFor({ state: "attached" });
+    if (await pick.count()) await pick.selectOption({ label: await pick.locator("option", { hasText: inv.number }).first().innerText() });
+    const line = p.locator("#import-accept", { hasText: "may end your right to interest" });
+    await line.waitFor();
+    const tick = p.locator('[data-qbo-row="0"]');
+    await tick.uncheck();
+    await line.waitFor({ state: "detached" });
+    await tick.check();
+    await line.waitFor();
     const wide = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert.ok(wide <= 1, `the page scrolls sideways by ${wide}px`);
     await p.context().close();

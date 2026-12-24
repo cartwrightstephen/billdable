@@ -7,7 +7,7 @@ import { installFakeDom } from "./fakedom.mjs";
 installFakeDom();
 const core = await import("../../static/js/app-core.js");
 const page = await import("../../static/js/state.js");
-const { promptPayPayAppHtml, promptPayJobHtml, acceptingLine, acceptingImportHtml, actions } = await import("../../static/js/views/promptpay.js");
+const { promptPayPayAppHtml, promptPayJobHtml, acceptingLine, acceptingImportHtml, updateAcceptingImport, actions } = await import("../../static/js/views/promptpay.js");
 const { rowButtons } = await import("../../static/js/today.js");
 
 const NOTE = "This is an estimate based on the Act. It is not legal advice.";
@@ -91,7 +91,14 @@ test("accepting a payment: one line, only while interest shows", () => {
   const { inv } = setUp(late);
   assert.equal(acceptingLine(inv), "Accepting a payment on PA-01 may end your right to interest on it.");
   assert.match(acceptingImportHtml([{ invoice_id: "i1" }]), /may end your right/);
-  assert.equal(acceptingImportHtml([{ invoice_id: "i1", ticked: false }]), "");
+  assert.match(acceptingImportHtml([{ invoice_id: "i1", ticked: false }]), /id="import-accept"[^>]*><\/p>/, "empty, and there for a tick to fill");
+  const box = { textContent: "" }, real = document.getElementById;
+  document.getElementById = (id) => (id === "import-accept" ? box : null);
+  updateAcceptingImport([{ invoice_id: "i1", ticked: true }]);
+  assert.match(box.textContent, /PA-01 may end your right/);
+  updateAcceptingImport([{ invoice_id: "i1", ticked: false }]);
+  assert.equal(box.textContent, "");
+  document.getElementById = real;
   assert.equal(acceptingLine({ number: "PA-01", prompt_pay_view: { ...late, interest_cents: 0 } }), "");
   assert.equal(acceptingLine(undefined), "");
 });
@@ -99,4 +106,47 @@ test("accepting a payment: one line, only while interest shows", () => {
 test("the Dashboard row opens the pay app at its dates, and the action table is whole", () => {
   assert.match(rowButtons({ kind: "prompt_pay", job_id: "ja", invoice_id: "i1", key: "prompt_pay:ja:i1", button: "See the dates", text: "" }, ["record_payments"]), /data-action="open-payapp".*data-focus="#prompt-pay-card"[\s\S]*Dismiss/);
   for (const name of ["prompt-pay-answer", "prompt-pay-save", "prompt-pay-dates", "prompt-pay-use-sent", "prompt-pay-copy"]) assert.equal(typeof actions[name], "function");
+});
+
+test("$0 comes back in the box, blank stays blank", () => {
+  let { j, inv } = setUp({ ...late, entered: { ...late.entered, paid_cents: 0, withheld_cents: 0 } });
+  let html = promptPayPayAppHtml(j, inv);
+  assert.match(html, /id="ppdates-i1-cents"[^>]*value="\$?0\.00"/);
+  assert.match(html, /id="ppdates-i1-held"[^>]*value="\$?0\.00"/);
+  ({ j, inv } = setUp(late));
+  html = promptPayPayAppHtml(j, inv);
+  assert.doesNotMatch(html, /id="ppdates-i1-cents"[^>]*value="[^"]+"/);
+});
+
+test("a conditional 1% says so on the card and in the job's list", () => {
+  const { j, inv } = setUp({ ...late, due_from: "contract", contract: { due: "2026-02-02", from: "job", words: "" }, interest_only_if: "only if they broke your contract's payment days willfully" });
+  const only = /up to \$200\.00, only if they broke your contract(&#39;|')s payment days willfully/;
+  assert.match(promptPayPayAppHtml(j, inv), only);
+  assert.match(promptPayJobHtml(j), only);
+  assert.doesNotMatch(promptPayJobHtml(j), /about/);
+});
+
+test("the client's payment terms aren't called the contract's", () => {
+  const { j, inv } = setUp({ ...late, due_from: "client_terms", contract: { due: "2026-02-02", from: "client", words: "" } });
+  assert.match(promptPayPayAppHtml(j, inv), /Payment due, from the client's payment terms/);
+  assert.doesNotMatch(promptPayPayAppHtml(j, inv), /from your contract/);
+});
+
+test("nothing left to pay: why, no days late, no interest, never called due", () => {
+  const { j, inv } = setUp({ ...late, status: "nothing_left", days_late: 0, interest_cents: 0, reminder: "", why: "Nothing is past due by what you entered: all of what is unpaid is held back or disputed." });
+  const html = clean(promptPayPayAppHtml(j, inv));
+  assert.match(html, /held back or disputed\./);
+  assert.match(html, /The Act's date/);
+  assert.doesNotMatch(html, /Payment due|Days late|Interest, an estimate|prompt-pay-copy/);
+  assert.match(promptPayJobHtml(j), /all of what is unpaid is held back/);
+  assert.doesNotMatch(promptPayJobHtml(j), /\d late|Due /);
+});
+
+test("a day before the pay app went asks if the money was for this work", () => {
+  let { j, inv } = setUp(late);
+  assert.doesNotMatch(promptPayPayAppHtml(j, inv), /-early"/);
+  ({ j, inv } = setUp({ ...late, entered: { paid_on: "2026-02-10", paid_how: "x", paid_early: true }, early: "They were paid before this pay app went." }));
+  const html = clean(promptPayPayAppHtml(j, inv));
+  assert.match(html, /id="ppdates-i1-early"[^>]*checked/);
+  assert.match(html, /They were paid before this pay app went\./);
 });

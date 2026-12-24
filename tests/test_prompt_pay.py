@@ -2,10 +2,12 @@
 in the research (docs/georgia-prompt-pay.md), to the cent and by hand."""
 
 import json
+import random
 import re
 import sys
 import unittest
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from fractions import Fraction
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -261,7 +263,7 @@ class TheContract(unittest.TestCase):
         answers = {k: v for k, v in ANSWERS.items() if k != "pay_terms"}
         state, job, inv = make(answers, due_on="2026-03-23", terms_days=30)
         inv["prompt_pay"] = {"paid_on": "2026-03-02"}
-        self.assertEqual((look(state, "2026-05-01")["due"], look(state, "2026-05-01")["due_from"]), ("2026-03-23", "contract"))
+        self.assertEqual((look(state, "2026-05-01")["due"], look(state, "2026-05-01")["due_from"]), ("2026-03-23", "client_terms"))
         job["prompt_pay"]["pay_terms"] = "none"
         self.assertEqual(look(state, "2026-05-01")["due"], "2026-03-12")
 
@@ -350,7 +352,7 @@ class Saving(unittest.TestCase):
         with self.assertRaises(domain.GateError) as e:
             self.dates(state, paid_on="2026-03-02")
         self.assertIn("paid_how", e.exception.fields)
-        for bad in ("2026-04-13", "2026-02-19", "soon"):
+        for bad in ("2026-04-13", "soon"):
             with self.assertRaises(domain.GateError) as e:
                 self.dates(state, paid_on=bad, paid_how="Phone")
             self.assertIn("paid_on", e.exception.fields, bad)
@@ -414,7 +416,7 @@ class Dashboard(unittest.TestCase):
         self.assertEqual([r["invoice_id"] for r in rows], ["i2"])
         self.assertIn("PA-01", rows[0]["text"])
         job["invoices"].pop()
-        domain.dismiss_row(state, "j1", "prompt_pay:j1:i1", "Pat")
+        domain.dismiss_row(state, "j1", "prompt_pay:j1:i1", "Pat", D("2026-05-01"))
         self.assertEqual(self.rows(state, "2026-05-01"), [])
         self.assertIn("a pay app past due", state["audit"][0]["detail"] if "detail" in state["audit"][0] else json.dumps(state["audit"]))
         job["invoices"].append({**inv, "id": "i2", "number": "PA-02", "prompt_pay": {"paid_on": "2026-04-02"}})
@@ -424,8 +426,309 @@ class Dashboard(unittest.TestCase):
         state, job, inv = self.late()
         self.assertEqual(self.rows(state, "2026-05-01")[0]["digest_on"], "2026-03-13")
         inv["prompt_pay"]["entered_on"] = "2026-04-20"
-        self.assertEqual(self.rows(state, "2026-05-01")[0]["digest_on"], "2026-04-20", "known only then")
+        self.assertEqual(self.rows(state, "2026-05-01")[0]["digest_on"], "2026-04-21", "known after that morning's email went")
         self.assertIn("prompt_pay", domain.DIGEST_NOUNS)
+
+
+class ReviewDec24(unittest.TestCase):
+    """The independent review's findings, one test each (Dec 24)."""
+
+    def dates(self, state, today="2026-05-01", **body):
+        return prompt_pay.set_dates(state, "j1", "i1", {"paid_how": "Phone", **body}, "Pat", D(today))
+
+    def rows(self, state, day):
+        return [r for r in domain.today_rows(state, datetime(2026, 5, 1, 15, tzinfo=timezone.utc), D(day)) if r["kind"] == "prompt_pay"]
+
+    def digests(self, state, first, days=5):
+        """The mornings whose email names a pay app past due (11:00 UTC, when it goes)."""
+        out = []
+        for n in range(days):
+            day = D(first) + timedelta(days=n)
+            got = domain.daily_digest(state, "", datetime(day.year, day.month, day.day, 11, tzinfo=timezone.utc))
+            if got and "past due" in json.dumps(got):
+                out.append(day.isoformat())
+        return out
+
+    def nothing_left(self, state, words, day="2026-05-01"):
+        p = look(state, day)
+        self.assertEqual((p["status"], p["days_late"], p["interest_cents"], p["left_cents"], p["reminder"]), ("nothing_left", 0, 0, 0, ""))
+        self.assertIn(words, p["why"])
+        self.assertEqual(self.rows(state, day), [])
+
+    def test_zero_is_an_answer_and_blank_is_not(self):
+        state, job, inv = make()
+        self.dates(state, paid_on="2026-03-02", paid_cents=0, withheld_cents=0)
+        self.assertEqual((inv["prompt_pay"]["paid_cents"], inv["prompt_pay"]["withheld_cents"]), (0, 0))
+        self.nothing_left(state, "they have not been paid for this work")
+        self.dates(state, paid_on="2026-03-02", paid_cents="", withheld_cents=None)
+        self.assertNotIn("paid_cents", inv["prompt_pay"])
+        self.assertNotIn("withheld_cents", inv["prompt_pay"])
+        self.assertEqual(look(state, "2026-05-01")["interest_cents"], 32_667)
+        self.dates(state, paid_cents=0)
+        self.assertEqual(inv["prompt_pay"]["paid_cents"], 0, "kept with no day too")
+        self.assertIn("have not been paid", said(look(state, "2026-05-01")))
+        with self.assertRaises(domain.GateError) as e:   # not dropped without a word
+            self.dates(state, paid_cents=500)
+        self.assertIn("paid_on", e.exception.fields)
+
+    def test_zero_under_a_contract_date_that_stands_on_its_own(self):
+        state, job, inv = make({**ANSWERS, "pay_terms": "days", "contract_days": 30})
+        self.dates(state, paid_on="2026-03-02", paid_cents=0)
+        p = look(state, "2026-05-01")
+        self.assertEqual((p["status"], p["due"], p["left_cents"], p["interest_cents"]), ("late", "2026-03-22", 2_000_000, 0))
+        self.assertIn("they have not been paid for this work, so no interest", p["interest_why"])
+        for more in ({"contract_from": "paid"}, {"pay_clause": "when_paid"}):
+            job["prompt_pay"] = {**ANSWERS, "pay_terms": "days", "contract_days": 30, **more}
+            self.assertEqual(look(state, "2026-05-01")["status"], "nothing_left", more)
+
+    def test_all_they_were_paid_is_passed_on(self):
+        state, job, inv = make()
+        self.dates(state, paid_on="2026-03-02", paid_cents=1_500_000)
+        self.assertIn("$15,000.00 of PA-01", look(state, "2026-05-01")["reminder"], "only what they were paid for")
+        self.assertTrue(self.rows(state, "2026-05-01")[0]["text"].startswith("Part of PA-01"))
+        job["payments"].append({"id": "pay1", "invoice_id": "i1", "amount_cents": 1_500_000, "matched_at": "2026-03-05T12:00:00+00:00"})
+        inv["status"] = "partial"
+        self.nothing_left(state, "passed on all they were paid")
+        # The rest came on Apr 30, paid off: what was owed by Mar 12 had come on Mar 5.
+        job["payments"].append({"id": "pay2", "invoice_id": "i1", "amount_cents": 500_000, "matched_at": "2026-04-30T12:00:00+00:00"})
+        inv["status"] = "paid"
+        self.assertEqual((look(state, "2026-05-01")["status"], look(state, "2026-05-01")["days_late"]), ("paid_on_time", 0))
+
+    def test_all_of_it_held_back(self):
+        for answers, key in ((ANSWERS, "paid_on"), (OWNER_ANSWERS, "received_on"), ({**ANSWERS, "pay_terms": "days", "contract_days": 10}, "paid_on")):
+            state, job, inv = make(answers)
+            self.dates(state, **{key: "2026-03-02"}, withheld_cents=2_000_000, withheld_why="Bad work")
+            self.nothing_left(state, "held back or disputed")
+        state, job, inv = make()
+        self.dates(state, paid_on="2026-03-02", withheld_cents=500_000)
+        self.assertIn("$15,000.00 of PA-01", look(state, "2026-05-01")["reminder"])
+        state, job, inv = make()   # before any day too
+        self.dates(state, withheld_cents=2_000_000)
+        self.assertEqual(look(state, "2026-05-01")["reminder"], "")
+
+    def test_paid_before_the_pay_app_went(self):
+        state, job, inv = make()   # sent Feb 20
+        with self.assertRaises(domain.GateError) as e:
+            self.dates(state, paid_on="2026-02-02")
+        self.assertIn("If the money was for this work, tick", e.exception.fields["paid_on"])
+        self.dates(state, paid_on="2026-02-02", paid_early=True)
+        self.assertIs(inv["prompt_pay"]["paid_early"], True)
+        p = look(state, "2026-03-20")
+        self.assertEqual((p["statute"]["due"], p["due"], p["days_late"], p["interest_from"]), ("2026-02-12", "2026-02-20", 28, "2026-02-21"))
+        self.assertEqual(p["interest_cents"], 20_000, "one month from the day it went")
+        self.assertIn("ask a Georgia attorney", p["early"])
+        self.assertEqual(look(state, "2026-02-20")["status"], "running")
+        self.dates(state, paid_on="2026-03-02", paid_early=True)
+        self.assertNotIn("paid_early", inv["prompt_pay"], "only on a day that is early")
+        state, job, inv = make(OWNER_ANSWERS)
+        with self.assertRaises(domain.GateError):
+            self.dates(state, received_on="2026-02-18", paid_early=True)
+
+    def test_the_clients_terms_are_not_called_the_contracts(self):
+        state, job, inv = make({k: v for k, v in ANSWERS.items() if k != "pay_terms"}, due_on="2026-03-23", terms_days=30)
+        self.dates(state, paid_on="2026-03-02")
+        p = look(state, "2026-05-01")
+        self.assertEqual((p["due_from"], p["contract"]["from"]), ("client_terms", "client"))
+        self.assertIn("If this job's contract sets its own payment days", said(p))
+        self.assertIn("the client's payment terms", p["interest_only_if"])
+
+    def test_one_percent_on_contract_days_is_only_if_willful(self):
+        state, job, inv = make({**ANSWERS, "pay_terms": "days", "contract_days": 30, "contract_from": "paid"})
+        self.dates(state, paid_on="2026-03-02")
+        self.assertEqual(look(state, "2026-05-01")["interest_only_if"], "only if they broke your contract's payment days willfully")
+        job["prompt_pay"]["rate_bp"] = 100
+        self.assertEqual(look(state, "2026-05-01")["interest_only_if"], "")
+        job["prompt_pay"] = dict(ANSWERS)
+        self.assertEqual(look(state, "2026-05-01")["interest_only_if"], "")
+
+    def test_a_contract_that_replaces_the_act_keeps_its_own_clock(self):
+        own = {**ANSWERS, "replaces_act": True, "pay_terms": "days", "contract_days": 30}
+        state, job, inv = make(own)
+        p = look(state, "2026-05-01")
+        self.assertEqual((p["status"], p["due"], p["days_late"], p["interest_cents"]), ("late", "2026-03-22", 40, 0))
+        self.assertEqual(len(self.rows(state, "2026-05-01")), 1)
+        for more, words in (({"contract_from": "paid"}, "counts its days from the day they were paid"), ({"pay_clause": "if_paid"}, "says pay if paid"),
+                            ({"hired": "owner"}, "the day they received the pay app")):
+            job["prompt_pay"] = {**own, **more}
+            p = look(state, "2026-05-01")
+            self.assertEqual(p["status"], "not_started", more)
+            self.assertIn(words, said(p))
+            self.assertNotIn("13-11-4", said(p))
+
+    def test_why_the_interest_is_zero(self):
+        state, job, inv = make({**ANSWERS, "rate_bp": 0})
+        self.dates(state, paid_on="2026-03-02")
+        p = look(state, "2026-05-01")
+        self.assertEqual((p["interest_cents"], p["interest_why"]), (0, "Your contract sets the late interest at 0%, so none is estimated."))
+
+    def test_the_doc_names_the_public_retainage_rule(self):
+        doc = (Path(__file__).resolve().parents[1] / "docs/georgia-prompt-pay.md").read_text()
+        self.assertIn("13-10-80", doc)
+        self.assertNotIn("did not cover a date", doc)
+        self.assertIn("If the payer got the money for this work before the sub sent its pay app", doc)
+
+    def test_the_email_names_one_already_late_when_it_was_entered(self):
+        state, job, inv = make()
+        self.dates(state, today="2026-04-20", paid_on="2026-03-02")
+        self.assertEqual(self.digests(state, "2026-04-20"), ["2026-04-21"], "that day's email had gone")
+        self.dates(state, today="2026-04-25", paid_on="2026-03-02", notice=True)
+        self.assertEqual(self.digests(state, "2026-04-20", 10), ["2026-04-21"], "said once")
+        state, job, inv = make()
+        self.dates(state, today="2026-03-05", paid_on="2026-03-02")
+        self.assertEqual(self.digests(state, "2026-03-05", 20), ["2026-03-13"])
+
+    def test_the_email_names_one_late_from_the_jobs_answers(self):
+        state, job, inv = make({**ANSWERS, "pay_terms": "days", "contract_days": 90})
+        self.dates(state, today="2026-03-05", paid_on="2026-03-02")
+        prompt_pay.set_terms(state, "j1", dict(ANSWERS), "Pat", D("2026-04-20"))
+        self.assertEqual(self.digests(state, "2026-04-20"), ["2026-04-21"])
+        prompt_pay.set_terms(state, "j1", {**ANSWERS, "rate": "2"}, "Pat", D("2026-04-28"))
+        self.assertEqual(self.digests(state, "2026-04-20", 12), ["2026-04-21"], "an answer that made nothing late says nothing again")
+
+    def test_a_dismissal_ends_when_it_goes_again_or_the_day_changes(self):
+        state, job, inv = make()
+        self.dates(state, paid_on="2026-03-02")
+        domain.dismiss_row(state, "j1", "prompt_pay:j1:i1", "Pat", D("2026-05-01"))
+        self.assertEqual(self.rows(state, "2026-05-01"), [])
+        self.dates(state, paid_on="2026-04-15")
+        self.assertEqual(len(self.rows(state, "2026-05-01")), 1, "a corrected day")
+        domain.dismiss_row(state, "j1", "prompt_pay:j1:i1", "Pat", D("2026-05-01"))
+        inv.update(sent_on="2026-03-01", sent_at="2026-03-01T15:00:00+00:00")   # revised and sent again, the id kept
+        self.assertEqual(len(self.rows(state, "2026-05-01")), 1)
+
+    def test_a_dismissal_lasts_and_covers_every_pay_app_it_named(self):
+        state, job, inv = make()
+        inv["prompt_pay"] = {"paid_on": "2026-03-02"}
+        two = {**inv, "id": "i2", "number": "PA-02", "prompt_pay": {"paid_on": "2026-04-02"}}
+        job["invoices"].append(two)
+        domain.dismiss_row(state, "j1", "prompt_pay:j1:i2", "Pat", D("2026-05-01"))
+        two["status"] = "paid"
+        self.assertEqual(self.rows(state, "2026-05-01"), [], "PA-01 was named in it")
+        state["dismissed_rows"]["prompt_pay:j1:i2"]["at"] = "2026-01-01T00:00:00+00:00"
+        domain.dismiss_row(state, "j1", "no_record:j1:2026-04-30", "Mo")
+        self.assertEqual(self.rows(state, "2026-05-01"), [], "another reminder dismissed doesn't bring it back")
+
+    def test_two_states(self):
+        for typed, address in (("GA", "1 Oak St, Nashville, TN 37201"), ("TN", "1 Oak St, Atlanta, GA 30301")):
+            state, job, inv = make()
+            self.dates(state, paid_on="2026-03-02")
+            job["address"] = address
+            state["compliance"] = {"liens": {"j1": {"state": typed}}}
+            p = look(state, "2026-05-01")
+            self.assertEqual(p["status"], "ask")
+            self.assertIn(f"its lien dates say {typed}", p["missing"][0]["label"])
+            self.assertEqual(self.rows(state, "2026-05-01"), [])
+        job["address"] = ""
+        self.assertIn("typed on its lien dates", look(state, "2026-05-01")["why"])
+
+
+# ---------- an independent calculator, written from the research note and not from prompt_pay.py ----------
+
+def nth(y, m, weekday, n):
+    days = [date(y, m, 1) + timedelta(days=k) for k in range(31) if (date(y, m, 1) + timedelta(days=k)).month == m]
+    return [d for d in days if d.weekday() == weekday][n]
+
+
+def holidays(y):
+    out = {nth(y, 1, 0, 2), nth(y, 2, 0, 2), nth(y, 5, 0, -1), nth(y, 9, 0, 0), nth(y, 10, 0, 1), nth(y, 11, 3, 3)}
+    for d in (date(y, 1, 1), date(y, 6, 19), date(y, 7, 4), date(y, 11, 11), date(y, 12, 25), date(y + 1, 1, 1)):
+        out |= {d, d - timedelta(days=1) if d.weekday() == 5 else d + timedelta(days=1) if d.weekday() == 6 else d}
+    return out
+
+
+def note_due(trigger, days):
+    d = trigger + timedelta(days=days)
+    while d.weekday() > 4 or d in holidays(d.year):
+        d += timedelta(days=1)
+    return d
+
+
+def note_interest(base, due, as_of, monthly):
+    """base x rate x (full months since due + leftover days / days in that part month)."""
+    def month_on(n):
+        total = due.month - 1 + n
+        for day in range(due.day, 0, -1):
+            try:
+                return date(due.year + total // 12, total % 12 + 1, day)
+            except ValueError:
+                pass
+    n = 0
+    while month_on(n + 1) <= as_of:
+        n += 1
+    exact = base * monthly * (n + Fraction((as_of - month_on(n)).days, (month_on(n + 1) - month_on(n)).days))
+    return int(exact + Fraction(1, 2))
+
+
+def note_says(c):
+    """{late, days, interest, asks for} for a case, by the note and the founders' answers to the review."""
+    owner = c["hired"] == "owner"
+    act = None if c["replaces"] or not c["trigger"] else note_due(c["trigger"], 15 if owner else 10)
+    tied = c["clause"] or c["from"] == "paid"   # the contract waits for their being paid
+    if c["days"]:
+        start = (c["trigger"] if owner or c["from"] == "paid" else c["sent"])
+        main = start and start + timedelta(days=c["days"])
+    else:
+        main = act
+    if not c["trigger"] and not (c["replaces"] and main and not c["clause"]):
+        return None
+    if c["days"] and c["clause"]:
+        main = max(main, act or c["trigger"])
+    main = max(main, c["sent"])
+    unpaid = c["amount"] - c["received"]
+    got = unpaid if owner or c["paid_cents"] is None else max(0, min(unpaid, c["paid_cents"] - c["received"]))
+    under_act = max(0, got - (c["held"] or 0))
+    asks = under_act if not c["days"] or tied else max(0, unpaid - (c["held"] or 0))
+    late = max(0, (c["today"] - main).days) if asks else 0
+    interest = 0
+    if late and c["notice"] and act:
+        since = act if not owner and main < c["trigger"] else main
+        rate = Fraction(1, 100) if c["rate"] is None else Fraction(c["rate"][0], 10_000) / (12 if c["rate"][1] == "year" else 1)
+        interest = note_interest(under_act, max(since, c["sent"]), c["today"], rate) if c["today"] > since else 0
+    return {"late": late > 0, "days": late, "interest": interest, "asks": asks}
+
+
+class RandomCases(unittest.TestCase):
+    def test_against_the_notes_own_calculator(self):
+        rng = random.Random(1311)
+        seen = {}
+        for n in range(4000):
+            sent = date(2026, 1, 1) + timedelta(days=rng.randrange(700))
+            amount = rng.choice([1, 99, 123_457, 2_000_000, 5_000_000])
+            owner = rng.random() < 0.25
+            days = rng.choice([0, 0, 7, 30, 45])
+            some = lambda *extra: rng.choice([None, 0, amount, amount // 2, amount // 3, *extra])
+            c = {"hired": "owner" if owner else rng.choice(["contractor", "lower"]), "sent": sent, "amount": amount, "days": days,
+                 "trigger": None if rng.random() < 0.1 else sent + timedelta(days=rng.randrange(0, 60) if owner else rng.randrange(-30, 60)),
+                 "from": rng.choice(["payapp", "paid"]) if days and not owner else "", "clause": rng.random() < 0.3 and not owner,
+                 "replaces": bool(days) and rng.random() < 0.25, "rate": rng.choice([None, None, (0, "month"), (150, "month"), (1800, "year")]),
+                 "paid_cents": None if owner else some(amount * 2), "held": some(), "received": rng.choice([0, 0, amount // 3, amount // 2]), "notice": rng.random() < 0.8}
+            c["today"] = max(sent, c["trigger"] or sent) + timedelta(days=rng.randrange(0, 200))
+            answers = {**ANSWERS, "hired": c["hired"], **({"pay_terms": "days", "contract_days": days} if days else {}), **({"contract_from": "paid"} if c["from"] == "paid" else {}),
+                       **({"pay_clause": "when_paid"} if c["clause"] else {}), **({"replaces_act": True} if c["replaces"] else {}),
+                       **({"rate_bp": c["rate"][0], "rate_per": c["rate"][1]} if c["rate"] else {})}
+            state, job, inv = make(answers, amount, sent=sent.isoformat(), notice=c["notice"])
+            if c["received"]:
+                inv["status"] = "partial"
+                job["payments"].append({"id": "p", "invoice_id": "i1", "amount_cents": c["received"], "matched_at": f"{c['today']}T12:00:00+00:00"})
+            # Through the save, as the page sends it: a blank box is "", and 0 is 0.
+            blank = lambda v: "" if v is None else v
+            body = {"received_on" if owner else "paid_on": c["trigger"].isoformat() if c["trigger"] else "", "paid_how": "Phone", "paid_early": True,
+                    "paid_cents": blank(c["paid_cents"] if c["trigger"] else c["paid_cents"] and None), "withheld_cents": blank(c["held"])}
+            if not c["trigger"]:
+                c["paid_cents"] = c["paid_cents"] and None
+            prompt_pay.set_dates(state, "j1", "i1", body, "Pat", c["today"])
+            got, want = look(state, c["today"].isoformat()), note_says(c)
+            if want is None:
+                self.assertEqual((got["status"], got["days_late"], got["interest_cents"]), ("not_started", 0, 0), c)
+            else:
+                self.assertEqual({"late": got["status"] == "late", "days": got["days_late"], "interest": got["interest_cents"], "asks": got["left_cents"]}, want, (c, got))
+                self.assertEqual(got["status"] == "nothing_left", want["asks"] == 0, c)
+                self.assertEqual(bool(got["reminder"]), want["late"], c)
+                if want["late"]:
+                    self.assertIn(domain.money(want["asks"]), got["reminder"])
+            self.assertEqual(len(prompt_pay.dashboard_rows(state, job, c["today"])), int(bool(want and want["late"])), c)
+            seen[got["status"]] = seen.get(got["status"], 0) + 1
+        self.assertGreater(min(seen.get(k, 0) for k in ("late", "running", "nothing_left", "not_started")), 100, seen)
 
 
 class Wording(unittest.TestCase):
