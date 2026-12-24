@@ -52,7 +52,7 @@ def events(state: dict[str, Any]) -> list[dict[str, Any]]:
 
     for j in state.get("jobs", []):
         payer = payers.get(j.get("payer_id"), {})
-        add(j.get("completed_at"), f"{j['name']}: work complete", f"{j['id']}-done")
+        add(j.get("completed_on") or j.get("completed_at"), f"{j['name']}: work complete", f"{j['id']}-done")
         if not j.get("closed"):
             add(j.get("anticipated_end_on"), f"{j['name']}: anticipated end", f"{j['id']}-end")
         # One follow-up per job, on the day Today raises it (domain.follow_up_due): the oldest unpaid

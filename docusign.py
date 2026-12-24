@@ -744,17 +744,12 @@ def file_signed(state: dict[str, Any], env: dict[str, Any], info: dict[str, Any]
         signed_at = first.get("signed_at") or info.get("completed_at") or ""
         try:
             domain.approve_payapp(state, job_id, actor, env.get("user_id", ""), invoice_id=env.get("invoice_id"), seen=env.get("stamp"),
-                                  signature=signer_name, title=env.get("title") or "", user_agent="DocuSign", on=_signer_day(env, signed_at))
-            invoice = _draft(_job(state, job_id))
-            approval = next((a for a in invoice.get("approvals") or [] if a.get("id") == env.get("user_id")), None)
-            if approval is not None:
-                approval.update(method="docusign", envelope_id=env["id"], signed_at=signed_at)
+                                  signature=signer_name, title=env.get("title") or "", user_agent="DocuSign", on=_signer_day(env, signed_at),
+                                  via={"method": "docusign", "envelope_id": env["id"], "signed_at": signed_at})
         except domain.GateError as exc:
             note = f"Signed in DocuSign, but it doesn't count as the approval: {exc}"
         record_ids.append(file_one(signed, f"{label} (signed in DocuSign)", record_kind))
         record_ids.append(file_one(cert, f"{label}: DocuSign certificate of completion", "other"))
-        if approval_of(state, env) is not None:
-            approval_of(state, env)["record_ids"] = record_ids
     elif kind == "waiver":
         rid = file_one(signed, f"{label} (signed in DocuSign)", "waiver")
         record_ids += [rid, file_one(cert, f"{label}: DocuSign certificate of completion", "other")]
@@ -787,9 +782,3 @@ def file_signed(state: dict[str, Any], env: dict[str, Any], info: dict[str, Any]
                  f" (envelope {env['id']}). The signed copy and the certificate of completion are on the job's records."
                  + (f" {note}" if note else ""), actor)
     return {"record_ids": record_ids, "note": note}
-
-
-def approval_of(state: dict[str, Any], env: dict[str, Any]) -> dict[str, Any] | None:
-    job = next((j for j in state.get("jobs", []) if j["id"] == env.get("job_id")), None)
-    invoice = next((i for i in (job or {}).get("invoices", []) if i["id"] == env.get("invoice_id")), None)
-    return next((a for a in (invoice or {}).get("approvals") or [] if a.get("envelope_id") == env.get("id")), None)

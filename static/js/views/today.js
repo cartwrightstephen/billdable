@@ -419,7 +419,7 @@ export const views = {
     const todayKey = localDay(today);
     // The jobs being worked (J9): a finished job's dates are in its job file.
     openJobs(state.jobs).filter(j => calJobFilter === "all" || j.id === calJobFilter).forEach(j => {
-      if (j.completed_at) add(j.completed_at, `${j.code} work complete`, "paid", j.id);
+      if (j.completed_at) add(j.completed_on || j.completed_at, `${j.code} work complete`, "paid", j.id);
       // One follow-up per job, on the day Today raises it (followUpEvent).
       const follow = followUpEvent(j, today);
       if (follow) add(follow.day, `${j.code} follow-up`, follow.overdue ? "overdue" : "", j.id);

@@ -341,7 +341,8 @@ def _clean_name(raw: Any, limit: int = 120) -> str:
 
 def approve_payapp(state: dict[str, Any], job_id: str, actor: str = "owner", actor_id: str = "",
                    invoice_id: str | None = None, seen: str | None = None, signature: Any = None, title: Any = "",
-                   ip: str = "", user_agent: str = "", on: str = "") -> dict[str, Any]:
+                   ip: str = "", user_agent: str = "", on: str = "",
+                   via: dict[str, str] | None = None) -> dict[str, Any]:
     """One approver signs the open draft, as the version they looked at: invoice_id and seen
     (approval_view's stamp) are what the page showed, and a draft changed or replaced since is
     refused, as Review & send refuses a stale send (B13). None is for callers with no page.
@@ -349,7 +350,9 @@ def approve_payapp(state: dict[str, Any], job_id: str, actor: str = "owner", act
     before it goes. "The approval chain ... involve[s] application of a signature to a document"
     (Stephen, 18 Nov, answer 1): the typed full name is the signature, as a client's on a change
     order (sign_change_order); title is optional and printed with it. on: the signer's own day (own_day),
-    printed beside the signature; without one the day of its UTC time is."""
+    printed beside the signature; without one the day of its UTC time is. via: how it was signed when not here
+    (DocuSign's method, envelope and time), part of the signature the audit trail holds: added after, it
+    read as a signature changed since."""
     from domain import GateError, _open_job, audit, blocker_lines, utcnow, money
     job = _open_job(state, job_id)
     invoice = next((i for i in reversed(job["invoices"]) if i["status"] in {"draft", "awaiting_approval"}), None)
@@ -374,7 +377,7 @@ def approve_payapp(state: dict[str, Any], job_id: str, actor: str = "owner", act
     approvals = [a for a in invoice.get("approvals") or [] if a.get("id") != actor_id]
     approvals.append({"id": actor_id, "name": actor, "signed_name": signed, "title": _clean_name(title, 80), "at": utcnow(),
                       "stamp": approval_stamp(state, job, invoice), "consent": APPROVAL_CONSENT,
-                      "ip": str(ip or "")[:64], "user_agent": str(user_agent or "")[:200], **({"on": on} if on else {})})
+                      "ip": str(ip or "")[:64], "user_agent": str(user_agent or "")[:200], **({"on": on} if on else {}), **(via or {})})
     invoice["approvals"] = approvals
     audit(state, job_id, "payapp_approved", f"{actor} signed {invoice['number']} for {money(invoice['amount_cents'])} to go (signed as {signed}).", actor,
           record=(f"approval:{job_id}:{invoice['id']}:{actor_id}", approvals[-1]))
