@@ -65,7 +65,7 @@ def events(state: dict[str, Any]) -> list[dict[str, Any]]:
         for inv in j.get("invoices", []):
             if inv.get("status") == "void":
                 continue
-            add(domain.sent_day(inv), f"{inv['number']} sent ({j['name']})", f"{inv['id']}-sent")
+            add(domain.sent_day(inv), f"{inv['number']} {domain.went_words(inv)} ({j['name']})", f"{inv['id']}-sent")
             if inv.get("status") in {"sent", "partial"} and inv.get("sent_at"):
                 sent = _day(domain.sent_day(inv))
                 approve = int(payer.get("usual_approval_days") or 14) if str(payer.get("usual_approval_days") or "14").isdigit() else 14

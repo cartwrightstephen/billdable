@@ -1559,16 +1559,16 @@ def _period_end_day(value: Any) -> tuple[int, str]:
     return day, ""
 
 
-def payment_due_on(payer: dict[str, Any], sent_on: Any = "") -> str:
+def payment_due_on(payer: dict[str, Any], sent_on: Any = "", day: str = "") -> str:
     """When payment is due on a pay app going out today (or sent_on, YYYY-MM-DD, the sender's own
     day: local_today): the client's payment terms in calendar days from then (R4-04), moved to the
     next business day when it lands on a weekend or a US federal holiday (Nov 26). "" without terms.
-    Nov 26 + net 60 is Jan 25: the walkthrough's date was right, only shown as 2027-01-25."""
+    Nov 26 + net 60 is Jan 25: the walkthrough's date was right, only shown as 2027-01-25.
+    day: the day one submitted another way went, already checked (submission_details)."""
     terms = _int_or(payer.get("payment_terms_days"), None)
     if not terms:
         return ""
-    day = date.fromisoformat(local_today(sent_on))
-    return business_day_on_or_after(day + timedelta(days=terms)).isoformat()
+    return business_day_on_or_after(date.fromisoformat(day or local_today(sent_on)) + timedelta(days=terms)).isoformat()
 
 
 def _long_day(iso: Any) -> str:
@@ -1600,9 +1600,10 @@ def _need_waiver_answers(state: dict[str, Any], job: dict[str, Any], packet: lis
 def approve_and_send(
     state: dict[str, Any], job_id: str, actor: str = "owner", link_base: str | None = None, company_id: str = "",
     unconditional_override: str = "", reviewed: str | None = None, read_file: Any = None, soft_checks: Any = None,
-    today: Any = "", client_form_check: Any = None, check_only: bool = False,
+    today: Any = "", client_form_check: Any = None, check_only: bool = False, outside: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Send the open draft. check_only runs every check and stops before anything goes: the page
+    """Send the open draft. outside: it was submitted another way (domain/another_way.py), so the same
+    checks and dates, and no email to anyone. check_only runs every check and stops before anything goes: the page
     asks it first, so what stands in the way shows before "Email PA-x?" is asked (Nov 27 hunt). A signed unconditional waiver going with it is refused (M14) unless
     unconditional_override gives the reason (the server lets only an owner give one); the
     override is kept on the pay app and in the audit. reviewed is the stamp of what Review & send
@@ -1649,7 +1650,8 @@ def approve_and_send(
         raise GateError(f"{invoice['number']} changed since you opened it. Look it over again, then send." if reviewed
                         else f"Open {invoice['number']} and look it over, then send.", extra={"review_changed": True, "invoice_id": invoice["id"]})
     payer = _payer(state, job["payer_id"])
-    to = _send_to(payer)
+    went = submission_details(job, invoice, outside, today) if outside is not None else None
+    to = "" if went else _send_to(payer)
     _need_waiver_answers(state, job, invoice.get("packet") or [], invoice.get("extra_record_ids") or [], invoice.get("excluded_file_ids") or [], read_file)
     _no_early_final_waiver(job, _finals_going(job, invoice.get("packet") or [], invoice.get("extra_record_ids") or [],
                                               invoice.get("excluded_file_ids") or []), f"with {invoice['number']}")
@@ -1691,17 +1693,17 @@ def approve_and_send(
     # The signatures go with it as they are now; nothing after this changes them (Stephen, 18 Nov).
     freeze_approvals(state, job, invoice)
     invoice["status"] = "sent"
-    invoice["sent_at"] = utcnow()
+    invoice["sent_at"] = went.pop("sent_at") if went else utcnow()
     # The sender's own day (today, the page's date): the date printed on the pay app, and the day
     # a Georgia waiver going with it starts its 90 days. sent_at is UTC: a US evening is tomorrow there.
-    invoice["sent_on"] = local_today(today)
+    invoice["sent_on"] = went["on"] if went else local_today(today)
     invoice["approved_by"] = actor   # shown as "sent by" (R4-05)
     _settlements_follow(state, job, f"{invoice['number']} went out")
     # The contract as it went out: later change orders and releases don't change this pay app.
     invoice["contract_at_send"] = payapp_pdf.contract_terms(job)
     # The customer's payment terms set a due date from the day it goes out (R4-04), the sender's
     # own day (today), on a business day (Nov 26).
-    due = payment_due_on(payer, today)
+    due = payment_due_on(payer, today, day=invoice["sent_on"])
     if due:
         invoice["due_on"] = due
     # The first stage of the waiver (M13): the conditional type that went with the pay app.
@@ -1721,7 +1723,14 @@ def approve_and_send(
         invoice["unconditional_override"] = {"by": actor, "at": utcnow(), "reason": override,
                                              "record_ids": [r["id"] for r in unconditional]}
         audit(state, job_id, "unconditional_override",
-              f"{actor} sent {invoice['number']} with an unconditional waiver attached ({', '.join(r['label'] for r in unconditional)}): {override}.", actor)
+              f"{actor} {'submitted' if went else 'sent'} {invoice['number']} with an unconditional waiver attached ({', '.join(r['label'] for r in unconditional)}): {override}.", actor)
+    if went:
+        # Nobody is emailed, and no link to a client page is made: one is if a follow-up is sent.
+        invoice["submitted"] = {**went, "at": utcnow(), "by": actor, "file_ids": _packet_file_ids(state, job, invoice)}
+        job["external_status"] = f"{submitted_text(invoice)}, awaiting {payer['approver']}"
+        audit(state, job_id, "submitted_another_way",
+              f"{actor} recorded {invoice['number']} for {money(invoice['amount_cents'])}: {submitted_text(invoice)}. Duracash emailed nobody.", actor)
+        return job
     job["external_status"] = f"Submitted to {payer['name']}, awaiting {payer['approver']}"
     subject = pay_app_subject(state, job, invoice)
     files = _packet_file_ids(state, job, invoice)
@@ -1824,7 +1833,7 @@ def record_follow_up(
     lead = "Following up" if count == 1 else f"{ORDINALS[count]} follow-up" if count in ORDINALS else f"Follow-up {count}"
     subject = f"{lead}: {numbers} — {job['name']}"
     owed = [(inv, _owed_on(job, inv)) for inv in unpaid]
-    listing = "; ".join(f"{inv['number']} {money(cents)} sent {sent_day(inv)}" for inv, cents in owed)
+    listing = "; ".join(f"{inv['number']} {money(cents)} {went_words(inv)} {sent_day(inv)}" for inv, cents in owed)
     if len(owed) > 1:
         listing += f"; total {money(sum(cents for _, cents in owed))}"
     usual = _int_or(payer.get("usual_approval_days"), 14)
@@ -2331,8 +2340,9 @@ def set_waiver_type(state: dict[str, Any], job_id: str, record_id: str, kind: st
 
 
 def _sent_file_ids(state: dict[str, Any], job: dict[str, Any]) -> set[str]:
-    """Every file that has gone out in any email on this job, the pay-app emails included."""
-    return {fid for e in state.get("email_log", []) if e.get("job_id") == job["id"] for fid in e.get("attachments", [])}
+    """Every file that has gone out in any email on this job, the pay-app emails included, or with a
+    pay app submitted another way."""
+    return {fid for e in state.get("email_log", []) if e.get("job_id") == job["id"] for fid in e.get("attachments", [])} | submitted_file_ids(job)
 
 
 # The older job-level waiver (records from before per-pay-app waivers), as a waiver_for choice.
@@ -3017,7 +3027,7 @@ def payapp_figures(job: dict[str, Any], invoice: dict[str, Any]) -> dict[str, in
         earlier.add(inv.get("id"))
     received = sum(p["amount_cents"] for p in job.get("payments", []) if p.get("invoice_id") in earlier)
     # Less what went back by the time this one went out (a pay app not sent yet: by now).
-    sent = invoice.get("sent_at")
+    sent = locked_at(invoice)
     back = sum(int(s.get("returned_cents", s["cents"])) for s in job.get("overbilling_settled") or [] if not sent or str(s.get("at", "")) <= sent)
     figures["received_before"] = max(0, received - back)
     return figures
@@ -3549,7 +3559,7 @@ def today_rows(state: dict[str, Any], now: datetime | None = None, today: date |
         elif draft:
             changes = draft.get("pencil_status") == "corrections"
             said = {"agreed": "The client agreed to it. ", "corrections": f"The client wants changes{': ' + draft['pencil_note'] if draft.get('pencil_note') else ''}. Fix it, then "}.get(draft.get("pencil_status"), "")
-            email = "" if str(payer.get("ap_email") or "").strip() else f"{'add' if changes else 'Add'} the pay app email for {payer.get('name', 'the client')}, then "
+            email = "" if str(payer.get("ap_email") or "").strip() or client_takes(payer) != "email" else f"{'add' if changes else 'Add'} the pay app email for {payer.get('name', 'the client')}, then "
             what, to = f"{draft['number']} for {money(draft['amount_cents'])}", payer.get("approver") or payer.get("name", "")
             page = f"/money/pay-app/{job['id']}/{draft['id']}"
             # Its documents are in; the approvers sign this version before it can go (domain/jobrules.py).
@@ -3631,7 +3641,7 @@ def today_rows(state: dict[str, Any], now: datetime | None = None, today: date |
                 names = f"{_pay_app_list(unpaid)} are unpaid; the oldest" if len(unpaid) > 1 else oldest["number"]
                 since = f", last follow-up {_day_words(oldest['last_follow_up_at'])}" if oldest.get("last_follow_up_at") else ""
                 add(4, "follow_up", job, "Follow up", "copper",
-                    f"{names} was sent {_day_words(sent_day(oldest))}{since}. Emails {payer.get('ap_email') or 'the client'}.",
+                    f"{names} was {went_words(oldest)} {_day_words(sent_day(oldest))}{since}. Emails {payer.get('ap_email') or 'the client'}.",
                     "Send follow-up", invoice_id=oldest["id"], due=follow.date().isoformat())
             # Approved on the customer's page (R4-08): no follow-up until the day after the date they gave.
             elif promised:
@@ -4012,6 +4022,23 @@ def update_payer(state: dict[str, Any], payer_id: str, updates: dict[str, Any], 
             else:
                 errors[k] = "Pick yes or no for a lien waiver on each part payment."
             continue
+        if k == "takes_payapps":
+            # How they take pay apps: email is the default, kept by leaving it off the client.
+            if v in TAKES_PAYAPPS:
+                clean[k] = None if v == "email" else v
+            else:
+                errors[k] = "Pick how they take pay apps."
+            continue
+        if k == "portal_name":
+            clean[k] = " ".join(str(v or "").split())[:80] or None
+            continue
+        if k == "portal_url":
+            url, error = clean_portal_url(v)
+            if error:
+                errors[k] = error
+            else:
+                clean[k] = url or None
+            continue
         if k == "retainage_pct":
             # The client playbook's "Usual retainage %" (round 1, item 1): blank goes back to its type's.
             if v in (None, "") or (isinstance(v, str) and not v.strip()):
@@ -4071,6 +4098,15 @@ def update_payer(state: dict[str, Any], payer_id: str, updates: dict[str, Any], 
     if "role" in clean and "client_type" not in clean and payer.get("role") != clean["role"]:
         # Only Owner or GC sent (an older page): the type follows it.
         clean["client_type"] = "gc" if clean["role"] == "GC" else "owner"
+    takes = client_takes({"takes_payapps": clean["takes_payapps"]} if "takes_payapps" in clean else payer)
+    if takes != "portal" and "takes_payapps" in clean:
+        for k in ("portal_name", "portal_url"):   # a portal's name and link go with it
+            clean.pop(k, None)
+            if payer.get(k):
+                clean[k] = None
+        errors.pop("portal_url", None)
+    elif takes == "portal" and not (clean["portal_name"] if "portal_name" in clean else payer.get("portal_name")):
+        errors["portal_name"] = "Enter the portal's name, like Textura."
     if errors:
         raise GateError("Client playbook not saved.", fields=errors)
     changed = []
@@ -5063,7 +5099,11 @@ def void_draft(state: dict[str, Any], job_id: str, actor: str = "owner") -> dict
     draft["voided_at"] = utcnow()
     audit(state, job_id, "void_draft", f"{actor} voided draft {draft['number']} ({money(draft['amount_cents'])}).", actor)
     went = (draft.get("revisions") or [None])[-1]
-    if went:
+    if went and went.get("submitted"):
+        # Submitted another way: withdrawn there by the person, as with Pull back. Nobody is emailed.
+        audit(state, job_id, "void_draft", f"{draft['number']} was withdrawn. {submitted_text(went)}; Duracash emailed nobody, "
+              f"so it still has to be withdrawn there.{_qbo_left_open(draft)}", actor)
+    elif went:
         # It went to the client before it came back to be revised (domain/revise.py): they still
         # hold it, so they are told it is withdrawn, as with Pull back, and its number isn't used again.
         payer = _payer(state, job["payer_id"])
@@ -5127,8 +5167,8 @@ def _reason(text: Any) -> str:
 def void_sent_pay_app(state: dict[str, Any], job_id: str, invoice_id: str, reason: str, actor: str = "owner") -> dict[str, Any]:
     """Pull back a pay app that went out with a mistake, before anything was paid on it (R4-03).
     It is kept as void with the reason, its number is not used again, and the customer gets an
-    email saying it is withdrawn (their page for it already says so). The work on it is unbilled
-    again: on a dollar job still running, the total done so far goes back to what is billed, so
+    email saying it is withdrawn (their page for it already says so), unless it was submitted another
+    way. The work on it is unbilled again: on a dollar job still running, the total done so far goes back to what is billed, so
     progress can be entered again at a lower amount; on a schedule the quantities stay."""
     job = _open_job(state, job_id)
     invoice = next((inv for inv in job["invoices"] if inv["id"] == invoice_id), None)
@@ -5149,7 +5189,10 @@ def void_sent_pay_app(state: dict[str, Any], job_id: str, invoice_id: str, reaso
     if not reason:
         _refuse("", {"reason": "Enter why you are pulling it back, like a wrong quantity on line 3."})
     payer = _payer(state, job["payer_id"])
-    to = _send_to(payer)
+    # Submitted another way: Duracash didn't send it, so it doesn't write to anyone that it is
+    # withdrawn. The person does that where they submitted it, and the page says so.
+    outside = bool(invoice.get("submitted"))
+    to = "" if outside else _send_to(payer)
     invoice["status"] = "void"
     invoice["voided_at"] = utcnow()
     invoice["voided_reason"] = reason
@@ -5162,6 +5205,11 @@ def void_sent_pay_app(state: dict[str, Any], job_id: str, invoice_id: str, reaso
         if co["id"] in carried and co.get("included_in_billing"):
             co["included_in_billing"] = False
     _back_to_suggested(job)
+    if outside:
+        audit(state, job_id, "void_sent", f"{actor} pulled back {invoice['number']} ({money(invoice['amount_cents'])}): {reason}. "
+              f"{submitted_text(invoice)}; Duracash emailed nobody, so it still has to be withdrawn there." + _qbo_left_open(invoice), actor)
+        _settlements_follow(state, job, f"{invoice['number']} was pulled back")
+        return job
     subject = f"Pay application {invoice['number']} withdrawn — {job['name']}"
     body = (
         f"{payer.get('approver') or payer['name']},\n\n"
@@ -8109,3 +8157,4 @@ from .paydate import *  # noqa: E402,F401,F403
 from .revise import *  # noqa: E402,F401,F403
 from .payapp_core import *  # noqa: E402,F401,F403
 from .takeoff import *  # noqa: E402,F401,F403
+from .another_way import *  # noqa: E402,F401,F403

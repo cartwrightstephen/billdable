@@ -448,7 +448,7 @@ export const views = {
       const follow = followUpEvent(j, today);
       if (follow) add(follow.day, `${j.code} follow-up`, follow.overdue ? "overdue" : "", j.id);
       j.invoices.forEach(inv => {
-        if (inv.sent_at) add(sentDay(inv), `${inv.number} sent`, "", j.id);
+        if (inv.sent_at) add(sentDay(inv), `${inv.number} ${inv.submitted ? "submitted" : "sent"}`, "", j.id);
         if (inv.status === "sent" && inv.sent_at) {
           const appr = toDate(sentDay(inv));
           appr.setDate(appr.getDate() + (j.payer.usual_approval_days || 14));

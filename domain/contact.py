@@ -22,6 +22,8 @@ CONTACT_EMAIL_WORDS = {
 # The client-page events in the audit trail.
 CONTACT_PAGE_WORDS = {"payer_received": "Marked received on the client page", "payer_approved": "Approved on the client page",
                       "payer_question": "Asked a question on the client page"}
+# A pay app submitted outside Duracash (another_way.py): no email, so its row in the audit trail is the contact.
+CONTACT_OUTSIDE = "Pay app submitted another way"
 RECENT_CONTACT = 5
 _ACTOR_TAIL = re.compile(r"\s*\(([^()]*)\)\s*$")
 # The audit row says where it happened; the label already does.
@@ -66,6 +68,9 @@ def contact_log(state: dict[str, Any], job_id: str, limit: int | None = RECENT_C
             if text.startswith("Spoke to "):
                 text = "Conversation with " + text[len("Spoke to "):]
             out.append({"at": row.get("at", ""), "kind": "call", "label": "Conversation", "text": text, "by": row.get("actor", ""), "status": ""})
+        elif action == "submitted_another_way":
+            out.append({"at": row.get("at", ""), "kind": "submitted", "label": term_text(CONTACT_OUTSIDE, style),
+                        "text": str(row.get("detail", "")).split(" recorded ", 1)[-1], "by": row.get("actor", ""), "status": ""})
         elif action in CONTACT_PAGE_WORDS:
             out.append({"at": row.get("at", ""), "kind": "client_page", "label": CONTACT_PAGE_WORDS[action],
                         "text": term_text(_PAGE_WORDS.sub("", str(row.get("detail", ""))), style), "by": "", "status": ""})

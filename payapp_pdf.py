@@ -205,6 +205,37 @@ def summary(job: dict[str, Any], invoice: dict[str, Any]) -> dict[str, int]:
     }
 
 
+def sheet_rows(job: dict[str, Any], invoice: dict[str, Any]) -> list[dict[str, Any]]:
+    """The continuation sheet's rows, the one source of a pay app's figures by line: this PDF, the
+    client's own forms (gcforms.py), the client's page and the figures to type into a portal
+    (domain/another_way.py) all read them. Each schedule line; then overhead and profit as of this pay
+    app, so the totals match line 4; then change orders billed while unsigned, which have no line on
+    this sheet and which line 4 counts (one still unsigned as of this pay app says so). Without a
+    schedule, the pay app's own lines, with only what they bill."""
+    sheet = invoice.get("sov_sheet") or invoice.get("sov_lines") or []
+    pct_ret = int(invoice.get("retainage_pct", job.get("retainage_pct")) or 0)   # as held on this pay app (R4-07)
+    if not sheet:
+        return [{"item": "", "description": line.get("label", ""), "scheduled": None, "previous": None,
+                 "this_period": line.get("amount_cents", 0), "stored": None, "qty": "", "to_date": None, "pct": None,
+                 "balance": None, "retainage": None} for line in invoice.get("lines", [])]
+    rows = [{"item": str(e.get("item", "")), "description": e.get("description", ""), "qty": sov.qty_to_date(e), **sov.sheet_columns(e, pct_ret)}
+            for e in sheet]
+
+    def added(description: str, sched: int, prev: int, this: int) -> None:
+        to = prev + this
+        rows.append({"item": "", "description": description, "scheduled": sched, "previous": prev, "this_period": this, "stored": 0, "qty": "",
+                     "to_date": to, "pct": (100 * to) // sched if sched else 0, "balance": sched - to, "retainage": sov.retainage_on(to, pct_ret)})
+    terms = terms_for(job, invoice)
+    if terms["op_bp"]:
+        live = [inv for inv in job.get("invoices", []) if inv.get("status") in LIVE]
+        earlier = live[: live.index(invoice)] if invoice in live else live
+        added(f"Overhead and profit {terms['op_bp'] / 100:g}%", terms["op_scheduled_cents"], sum(inv.get("op_cents", 0) for inv in earlier), invoice.get("op_cents", 0))
+    unsigned = {co["id"] for co in terms["pending_cos"]}
+    for row in sov.co_rows(job, invoice):
+        added(f"CO {row['number']}" + (" (unsigned)" if row["co_id"] in unsigned else ""), row["scheduled_cents"], row["previous_cents"], row["this_cents"])
+    return rows
+
+
 def render(company: dict[str, Any] | str, job: dict[str, Any], payer: dict[str, Any], invoice: dict[str, Any],
            approvals: list[dict[str, Any]] | None = None, anchors: bool = False) -> bytes:
     """`company` is the company record (name, address, phone, license) or, for older callers, its name.
@@ -253,7 +284,7 @@ def render(company: dict[str, Any] | str, job: dict[str, Any], payer: dict[str, 
         ("TO", [payer.get("name", ""), payer.get("approver", ""), payer.get("ap_email", "")]),
         ("FROM", [company_name, company.get("address", ""),
                   " · ".join(x for x in [company.get("phone", ""), f"Lic. {company['license']}" if company.get("license") else ""] if x)
-                  or (f"Sent by {invoice['approved_by']}" if invoice.get("approved_by") else "")]),
+                  or (f"{'Submitted' if invoice.get('submitted') else 'Sent'} by {invoice['approved_by']}" if invoice.get("approved_by") else "")]),
         ("PROJECT", [job.get("name", ""), job.get("address", ""), f"Contract {job['contract_number']}" if job.get("contract_number") else ""]),
     ]
     col = (PAGE_W - 2 * MARGIN) / 3
@@ -406,41 +437,13 @@ def render(company: dict[str, Any] | str, job: dict[str, Any], payer: dict[str, 
             y -= 12
 
         totals = [0, 0, 0, 0, 0, 0]  # scheduled, previous, this period, stored, to date, retainage
-        for e in sheet:
-            c = sov.sheet_columns(e, pct_ret)
-            put([_fit(e.get("item", ""), widths[0]),
-                 *(f"{c[k] / 100:,.2f}" for k in ("scheduled", "previous", "this_period", "stored")),
-                 _fit(sov.qty_to_date(e), widths[6]), f"{c['to_date'] / 100:,.2f}",
-                 f"{c['pct']}%", f"{c['balance'] / 100:,.2f}", f"{c['retainage'] / 100:,.2f}"], e["description"])
+        for r in sheet_rows(job, invoice):
+            put([_fit(r["item"], widths[0]),
+                 *(f"{r[k] / 100:,.2f}" for k in ("scheduled", "previous", "this_period", "stored")),
+                 _fit(r["qty"], widths[6]), f"{r['to_date'] / 100:,.2f}",
+                 f"{r['pct']}%", f"{r['balance'] / 100:,.2f}", f"{r['retainage'] / 100:,.2f}"], r["description"])
             for i, k in enumerate(("scheduled", "previous", "this_period", "stored", "to_date", "retainage")):
-                totals[i] += c[k]
-        terms = terms_for(job, invoice)
-        bp = terms["op_bp"]
-        if bp:
-            # Overhead and profit as its own row, as of this pay app, so the totals match line 4.
-            live = [inv for inv in job.get("invoices", []) if inv.get("status") in LIVE]
-            earlier = live[: live.index(invoice)] if invoice in live else live
-            op_prev = sum(inv.get("op_cents", 0) for inv in earlier)
-            op_this = invoice.get("op_cents", 0)
-            op_sched = terms["op_scheduled_cents"]
-            op_to = op_prev + op_this
-            op_ret = sov.retainage_on(op_to, pct_ret)
-            put(["", f"{op_sched / 100:,.2f}", f"{op_prev / 100:,.2f}", f"{op_this / 100:,.2f}", "0.00", "", f"{op_to / 100:,.2f}",
-                 f"{(100 * op_to) // op_sched if op_sched else 0}%", f"{(op_sched - op_to) / 100:,.2f}", f"{op_ret / 100:,.2f}"],
-                f"Overhead and profit {bp / 100:g}%")
-            for i, v in enumerate((op_sched, op_prev, op_this, 0, op_to, op_ret)):
-                totals[i] += v
-        # Change orders billed while unsigned have no line on this sheet: each gets its own row, so
-        # the totals match line 4 (which counts them). One still unsigned as of this pay app says so.
-        unsigned = {co["id"] for co in terms["pending_cos"]}
-        for row in sov.co_rows(job, invoice):
-            sched, prev, this, to = row["scheduled_cents"], row["previous_cents"], row["this_cents"], row["to_date_cents"]
-            ret = sov.retainage_on(to, pct_ret)
-            name = f"CO {row['number']} (unsigned)" if row["co_id"] in unsigned else f"CO {row['number']}"
-            put(["", f"{sched / 100:,.2f}", f"{prev / 100:,.2f}", f"{this / 100:,.2f}", "0.00", "", f"{to / 100:,.2f}",
-                 f"{(100 * to) // sched if sched else 0}%", f"{(sched - to) / 100:,.2f}", f"{ret / 100:,.2f}"], name)
-            for i, v in enumerate((sched, prev, this, 0, to, ret)):
-                totals[i] += v
+                totals[i] += r[k]
         page.line(MARGIN, y + 8, PAGE_W - MARGIN, y + 8)
         page.text(MARGIN, y - 4, row_text(["", "Totals", *(f"{t / 100:,.2f}" for t in totals[:4]), "", f"{totals[4] / 100:,.2f}", "",
                                            f"{(totals[0] - totals[4]) / 100:,.2f}", f"{totals[5] / 100:,.2f}"]), "F3", size)

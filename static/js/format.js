@@ -161,7 +161,7 @@ export function invoicePill(inv) {
   const st = unesc(inv.status || "");
   const colour = st === "paid" ? "green" : ["sent", "approved", "partial"].includes(st) ? "amber" : st === "void" ? "" : "copper";
   // The last pay app on a finished job (R4-04) says so beside its status.
-  return `<span class="pill ${colour}">${waitingForSignature(inv) ? "Waiting for signature" : INVOICE_WORDS[st] || words(st)}</span>${inv.final && st !== "void" ? ` <span class="pill">Final</span>` : ""}`;
+  return `<span class="pill ${colour}">${waitingForSignature(inv) ? "Waiting for signature" : inv.submitted && st === "sent" ? "Submitted" : INVOICE_WORDS[st] || words(st)}</span>${inv.final && st !== "void" ? ` <span class="pill">Final</span>` : ""}`;
 }
 
 export function companyLine(c) {

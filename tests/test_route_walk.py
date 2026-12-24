@@ -128,6 +128,7 @@ EXAMPLES = {
     ("GET", r"/api/jobs/([^/]+)/waiver-form/(interim|final)\.pdf"): ["/api/jobs/{job}/waiver-form/interim.pdf"],
     ("GET", r"/api/jobs/([^/]+)/payapp/([^/]+)\.csv"): ["/api/jobs/{job}/payapp/{inv}.csv"],
     ("GET", r"/api/jobs/([^/]+)/payapp/([^/]+)/page"): ["/api/jobs/{job}/payapp/{inv}/page"],
+    ("GET", r"/api/jobs/([^/]+)/payapp/([^/]+)/figures"): ["/api/jobs/{job}/payapp/{inv}/figures"],
     ("GET", r"/api/jobs/([^/]+)/co/([^/]+)/page"): ["/api/jobs/{cojob}/co/{co}/page"],
     ("GET", r"/api/helper/review"): ["/api/helper/review"],
     ("GET", r"/api/admin/companies"): ["/api/admin/companies"],

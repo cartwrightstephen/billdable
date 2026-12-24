@@ -88,7 +88,7 @@ def _received_by_pay_app(job: dict[str, Any]) -> dict[str, int]:
 
 def payapps_rows(state: dict[str, Any]) -> list[list[str]]:
     """Every pay app but a deleted draft or one pulled back (Cancelled), drafts included."""
-    rows = [["Number", "Job", "Client", "Period to", "Amount", "Retainage", "Status", "Final", "Sent", "Received", "Paid on"]]
+    rows = [["Number", "Job", "Client", "Period to", "Amount", "Retainage", "Status", "Final", "Sent", "Received", "Paid on", "Submitted another way"]]
     for job in state.get("jobs", []):
         net = _received_by_pay_app(job)
         for inv in job.get("invoices", []):
@@ -98,8 +98,8 @@ def payapps_rows(state: dict[str, Any]) -> list[list[str]]:
             paid_on = max((_day(p.get("matched_at")) for p in pays), default="") if inv.get("status") == "paid" else ""
             rows.append([text(inv.get("number")), text(job.get("name")), text(_client(state, job)), _day(inv.get("period_to")),
                          dollars(inv.get("amount_cents")), dollars(inv.get("retainage_cents")),
-                         PAYAPP_WORDS.get(inv.get("status"), text(inv.get("status"))), "Yes" if inv.get("final") else "",
-                         domain.sent_day(inv), dollars(net.get(inv["id"], 0)), paid_on])
+                         "Submitted" if inv.get("submitted") and inv.get("status") == "sent" else PAYAPP_WORDS.get(inv.get("status"), text(inv.get("status"))), "Yes" if inv.get("final") else "",
+                         domain.sent_day(inv), dollars(net.get(inv["id"], 0)), paid_on, text(domain.submitted_text(inv))])
     return rows
 
 

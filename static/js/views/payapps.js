@@ -16,9 +16,11 @@ import { localDay } from "../tasks.js";
 import { companyGapsHtml } from "../setup.js";
 import { QBO_READY, qboCsvLink, OWNER_SENDS, emailUnconfirmed, confirmFirstHtml } from "./money.js";
 import { shortPayCardHtml, owedText, emailFailed, sendsTo } from "./job.js";
-import { beforeYouSendHtml, supportingDocsHtml, missingDocsHtml, softChecksHtml, softWaiting } from "./paperwork.js";
+import { beforeYouSendHtml, emailTextHtml, supportingDocsHtml, missingDocsHtml, softChecksHtml, softWaiting } from "./paperwork.js";
 import { sendConfirmText } from "../payapp-text.js";
 import { complianceSendWarningHtml } from "./compliance.js";   // the soft gate: an expired COI the client needs (compliance stream)
+import { sendWaysHtml, submittedHtml, figuresHtml, undoOutsideText } from "./another-way.js";   // submitted through a portal, on paper...
+import { clientTakes, submittedText, wentText } from "../submitted.js";
 import { importedNoteHtml, storedBackupHtml, payappRetainageHtml } from "./job-payapp-core.js";
 
 export { sendConfirmText, deleteDraftText } from "../payapp-text.js";
@@ -57,7 +59,7 @@ function pencilReviewHtml(j, inv, noEmail, locked) {
 
 // What a refused send (or its check) puts on the page: a file read only now brings its warning
 // and the way past it; a pay app changed since it was opened is looked at again.
-async function sendRefused(id, r) {
+export async function sendRefused(id, r) {
   if (r && r.data && (r.data.unconditional_waiver || r.data.waiver_question)) { await load(); render(); }
   if (r && r.data && r.data.review_changed) {
     await load();
@@ -79,7 +81,7 @@ function pullBackHtml(j, i) {
   const key = `voidsent-${i.id}`;
   if (!formOpen[key]) return `<button class="btn small secondary danger-text" data-action="toggle-form" data-form="${key}" aria-expanded="false">${termText("Pull back this pay app…")}</button>`;
   return `<div class="pull-back" data-form-key="${key}"><h3>Pull back ${i.number}</h3>
-    <p class="sub">${termText("For a pay app that went out with a mistake.")} ${j.payer.name || "The client"} is emailed that it is withdrawn; you can then bill again.</p>
+    <p class="sub">${termText("For a pay app that went out with a mistake.")} ${undoOutsideText(i) || `${j.payer.name || "The client"} is emailed that it is withdrawn;`} ${i.submitted ? "You" : "you"} can then bill again.</p>
     ${formErrorLine(key)}<div class="form-row">
       ${field({ form: key, name: "reason", id: `voidsent-reason-${i.id}`, label: "Why pull it back", required: true, placeholder: "Wrong quantity on line 3", wide: true })}
       <button class="btn small danger" data-action="void-sent" data-id="${j.id}" data-inv="${i.id}">Pull back ${i.number}</button>
@@ -93,7 +95,7 @@ function reviseHtml(j, i) {
   const key = `revise-${i.id}`;
   if (!formOpen[key]) return `<button class="btn small secondary" data-action="toggle-form" data-form="${key}" aria-expanded="false">${termText("Revise this pay app…")}</button>`;
   return `<div class="revise-form" data-form-key="${key}"><h3>Revise ${i.number}</h3>
-    <p class="sub">${termText("It goes back to a draft with the same number, to correct and send again. The version that went out, its PDF and figures, stays in its history.")} ${j.payer.name || "The client"} isn't emailed until you send it again, and it needs approving again.</p>
+    <p class="sub">${termText("It goes back to a draft with the same number, to correct and send again. The version that went out, its PDF and figures, stays in its history.")} ${undoOutsideText(i, true) || `${j.payer.name || "The client"} isn't emailed until you send it again,`} ${i.submitted ? "It" : "and it"} needs approving again.</p>
     ${formErrorLine(key)}<div class="form-row">
       ${field({ form: key, name: "reason", id: `revise-reason-${i.id}`, label: "What needs correcting", required: true, placeholder: "Quantity on line 3", wide: true })}
       <button class="btn small" data-action="revise" data-id="${j.id}" data-inv="${i.id}">Revise ${i.number}</button>
@@ -107,9 +109,9 @@ function revisionsHtml(inv) {
   if (!revs.length) return "";
   return `<div class="card payapp-revisions"><h2>Earlier versions</h2>
     ${revs.slice().reverse().map(r => `<details class="revision" data-more="rev-${inv.id}-${r.n}"${moreDetails[`rev-${inv.id}-${r.n}`] ? " open" : ""}>
-      <summary>Revision ${r.n} · sent ${fmtDate(sentDay(r))} · ${money(r.amount_cents)} · back to draft ${fmtDate(r.at)}${r.by ? ` by ${r.by}` : ""}</summary>
+      <summary>Revision ${r.n} · ${wentText(r)} · ${money(r.amount_cents)} · back to draft ${fmtDate(r.at)}${r.by ? ` by ${r.by}` : ""}</summary>
       <p class="sub">Why: ${r.reason}</p>
-      ${r.file_id ? `<p><a class="btn secondary small" href="/api/files/${r.file_id}" target="_blank" rel="noopener">Open the PDF as sent</a></p>` : `<p class="sub">Its PDF couldn't be saved.</p>`}
+      ${r.file_id ? `<p><a class="btn secondary small" href="/api/files/${r.file_id}" target="_blank" rel="noopener">Open the PDF as ${r.submitted ? "submitted" : "sent"}</a></p>` : `<p class="sub">Its PDF couldn't be saved.</p>`}
       ${r.figures ? payappSummaryHtml({ figures: r.figures }) : ""}
       ${(r.lines || []).map(l => `<div class="money-row"><span>${l.label}</span><span>${money(l.amount_cents)}</span></div>`).join("")}
     </details>`).join("")}
@@ -241,8 +243,9 @@ function numbersHtml(j, inv) {
       <div class="card">
         <h2>Approval</h2>
         ${(inv.signatures || []).map(p => `<div class="money-row"><span class="label">Approved by ${p.name}</span><span>${signedText(p)}</span></div>`).join("")}
-        <div class="money-row"><span class="label">Sent by</span><span>${inv.approved_by || "—"}</span></div>
-        <div class="money-row"><span class="label">Sent</span><span>${fmtWhen(inv.sent_at, inv.sent_on)}</span></div>
+        <div class="money-row"><span class="label">${inv.submitted ? "Submitted by" : "Sent by"}</span><span>${inv.approved_by || "—"}</span></div>
+        ${inv.submitted ? `<div class="money-row"><span class="label">How it went</span><span>${submittedText(inv)}</span></div>`
+          : `<div class="money-row"><span class="label">Sent</span><span>${fmtWhen(inv.sent_at, inv.sent_on)}</span></div>`}
         ${inv.period_to ? `<div class="money-row"><span class="label">Period to</span><span>${fmtDate(inv.period_to)}</span></div>` : ""}
         ${inv.due_on ? `<div class="money-row"><span class="label">Payment due</span><span>${fmtDate(inv.due_on)}</span></div>` : ""}
         <div class="money-row"><span class="label">Received by the client</span><span>${inv.received_at ? `${inv.received_by || "the client"}, ${fmtDateTime(inv.received_at)}` : inv.sent_at ? "Not confirmed yet" : "—"}</span></div>
@@ -283,6 +286,17 @@ export const views = {
     const locked = emailUnconfirmed();
     // The client's payment terms set the due date from the day it goes out (R4-04).
     const terms = Number(unesc(String(j.payer.payment_terms_days || ""))) || 0;
+    const blocked = !!(missing || softWaiting(inv) || (j.blockers || []).length || ((inv.approval || {}).waiting || []).length || (inv.approval || {}).blocked);
+    // Who the email goes to and its subject. For a client who takes pay apps another way these go in
+    // the Email it instead fold (another-way.js), so the page doesn't read as if it will be emailed.
+    const byEmail = clientTakes(j.payer) === "email" || !may("submit-another-way");
+    const emailTo = !draft ? "" : `<div class="money-row"><span class="label">To</span><span>${j.payer.approver ? j.payer.approver + " · " : ""}${j.payer.ap_email || '<span class="blocker">no email yet</span>'}</span></div>
+        ${noEmail ? `<div class="send-email" data-form-key="sendemail">${formErrorLine("sendemail")}
+          <div class="form-grid">${field({ form: "sendemail", name: "ap_email", id: "send-email", label: "Email for pay apps", helpKey: "ap_email", type: "email", autocomplete: "off", placeholder: "name@example.com" })}</div>
+          <button class="btn small secondary" data-action="save-send-email" data-id="${j.payer_id}">Save email</button>
+        </div>` : ""}
+        <div class="money-row"><span class="label" data-help="copy">Also email (CC)</span><span>${copies || "Nobody"}</span></div>`;
+    const emailSubject = !draft ? "" : `<div class="money-row"><span class="label">Subject</span><span>${subjectPreview(j, inv)}</span></div>`;
     // The server's date (domain.payment_due_on): from today, on a business day (Nov 26).
     const dueIso = terms ? unesc((inv.email_preview || {}).due_on || "") || new Date(Date.now() + terms * 86400000).toISOString().slice(0, 10) : "";
     return `
@@ -291,14 +305,16 @@ export const views = {
       <p class="sub">${invoicePill(inv)} <a href="${pathFor("job", j.id)}" data-action="open-job" data-id="${j.id}">${j.name}</a> · ${money(inv.amount_cents)}</p>
       ${predictedHtml(inv)}
       ${inv.sent_at && inv.status !== "void" ? undeliveredHtml(inv) : ""}
-      ${inv.revised_at && draft ? `<p class="notice revised-note">Back to a draft for revision ${fmtDate(inv.revised_at)}. Correct it, then approve and send it again.</p>` : ""}
+      ${inv.revised_at && draft ? `<p class="notice revised-note">Back to a draft for revision ${fmtDate(inv.revised_at)}. ${undoOutsideText((inv.revisions || []).slice(-1)[0] || {}, true) || "Correct it, then approve and send it again."}</p>` : ""}
       ${inv.revised_at && draft && inv.qbo && inv.qbo.invoice_id ? `<p class="notice qbo-revised-note">QuickBooks invoice will be updated when you send it again: invoice ${inv.qbo.doc_number || inv.qbo.invoice_id} still shows ${money(inv.qbo.total_cents || 0)} until then. Once ${inv.number} has gone, Send to QuickBooks updates that same invoice.</p>` : ""}
       ${fromDaily ? `<p class="sov-daily payapp-daily">Updated from job records on ${fmtDate(fromDaily)}</p>` : ""}
-      ${inv.status === "void" && inv.voided_reason ? `<p class="notice pulled-back">Pulled back ${fmtDate(inv.voided_at)}${inv.voided_by ? " by " + inv.voided_by : ""}: ${inv.voided_reason}. The client was told nothing is due on it.</p>` : ""}
+      ${inv.status === "void" && inv.voided_reason ? `<p class="notice pulled-back">Pulled back ${fmtDate(inv.voided_at)}${inv.voided_by ? " by " + inv.voided_by : ""}: ${inv.voided_reason}. ${undoOutsideText(inv) || "The client was told nothing is due on it."}</p>` : ""}
       ${inv.final_override ? `<p class="override-note final-override">${finalOverrideText(inv.final_override)}</p>` : ""}
       ${importedNoteHtml(inv)}
+      ${inv.status !== "void" ? submittedHtml(j, inv) : ""}
       <p><a class="btn secondary small" href="/api/jobs/${j.id}/payapp/${inv.id}.pdf" target="_blank" rel="noopener">Open the PDF</a></p>
       ${inv.status !== "void" ? payappFormsHtml(j, inv) : ""}
+      ${!draft ? figuresHtml(j, inv) : ""}
       ${QBO_READY.has(inv.status) && !inv.imported ? qboPushHtml(j, inv) : ""}
       ${QBO_READY.has(inv.status) && !inv.imported ? `<p>${qboCsvLink(j.id, inv.id)} <span class="sub">A file to import in QuickBooks: Sales, Invoices, Import invoices.</span></p>` : ""}
       ${inv.status === "void" && currentDraft ? `<p class="notice"><a href="${pathFor("payapp-detail", j.id, currentDraft.id)}" data-action="open-payapp" data-job="${j.id}" data-inv="${currentDraft.id}">Go to the current draft, ${currentDraft.number}</a></p>` : ""}
@@ -306,30 +322,28 @@ export const views = {
       ${draft ? `<div class="card send-check">
         <h2>Review &amp; send</h2>
         ${reviewAgain && reviewAgain.jobId === j.id ? `<p class="form-error review-again" role="alert">${esc(reviewAgain.text)}</p>` : ""}
-        <div class="money-row"><span class="label">To</span><span>${j.payer.approver ? j.payer.approver + " · " : ""}${j.payer.ap_email || '<span class="blocker">no email yet</span>'}</span></div>
-        ${noEmail ? `<div class="send-email" data-form-key="sendemail">${formErrorLine("sendemail")}
-          <div class="form-grid">${field({ form: "sendemail", name: "ap_email", id: "send-email", label: "Email for pay apps", helpKey: "ap_email", type: "email", autocomplete: "off", placeholder: "name@example.com" })}</div>
-          <button class="btn small secondary" data-action="save-send-email" data-id="${j.payer_id}">Save email</button>
-        </div>` : ""}
-        <div class="money-row"><span class="label" data-help="copy">Also email (CC)</span><span>${copies || "Nobody"}</span></div>
+        ${byEmail ? emailTo : ""}
         <div class="money-row"><span class="label">Amount</span><span>${money(inv.amount_cents)}</span></div>
         <div class="money-row"><span class="label">Period to</span><span>${inv.period_to ? fmtDate(inv.period_to) : "—"}</span></div>
         ${terms ? `<div class="money-row"><span class="label">Payment due</span><span>${fmtDate(dueIso)}, ${terms} days after it goes out</span></div>` : ""}
-        <div class="money-row"><span class="label">Subject</span><span>${subjectPreview(j, inv)}</span></div>
+        ${byEmail ? emailSubject : ""}
         ${inv.final ? `<p class="sub final-note">${termText("The final pay app: the PDF is marked FINAL APPLICATION.")}</p>` : ""}
         ${payappRetainageHtml(j, inv)}
         ${missingDocsHtml(j, inv)}
         ${softChecksHtml(j, inv)}
-        ${beforeYouSendHtml(j, inv)}
+        ${beforeYouSendHtml(j, inv, byEmail)}
         ${complianceSendWarningHtml(j)}
         ${approvalHtml({ ...inv, job_id: j.id })}
         ${companyGapsHtml(state.company)}
         ${retainageZeroHtml(j)}
+        ${sendWaysHtml(j, inv, { blocked,
+          email: `${byEmail ? "" : emailTo + emailSubject + emailTextHtml(inv)}
         ${firstSend && !noEmail ? `<p class="notice">First pay app to ${j.payer.name}. Check the email above; a typo sends it to a stranger.${can("company") ? ` Change it in <button class="linkish tall" data-action="nav" data-view="playbook">Client playbook</button>.` : ""}</p>` : ""}
         ${noEmail ? `<p class="blocker">${termText("Add the email pay apps go to, then send.")}</p>` : ""}
-        ${locked ? confirmFirstHtml(termText("the pay app")) : ""}
-        ${may("send") ? `<button class="btn" data-action="send" data-id="${j.id}" data-reviewed="${(inv.email_preview || {}).stamp || ""}"${missing || softWaiting(inv) || (j.blockers || []).length || noEmail || locked || ((inv.approval || {}).waiting || []).length || (inv.approval || {}).blocked ? ' data-blocked="1"' : ""}>Approve & send to ${j.payer.ap_email || "the client"}</button>` : OWNER_SENDS}
+        ${locked ? confirmFirstHtml(termText("the pay app")) : ""}`,
+          button: may("send") ? `<button class="btn" data-action="send" data-id="${j.id}" data-reviewed="${(inv.email_preview || {}).stamp || ""}"${blocked || noEmail || locked ? ' data-blocked="1"' : ""}>Approve & send to ${j.payer.ap_email || "the client"}</button>` : OWNER_SENDS })}
       </div>` : ""}
+      ${draft ? figuresHtml(j, inv) : ""}
       ${storedBackupHtml(j, inv)}
       ${supportingDocsHtml(j, inv)}
       ${!draft ? `<div class="card">
@@ -493,7 +507,8 @@ export const actions = {
     const i = j && j.invoices.find(x => x.id === inv);
     const v = formValues(key);
     if (refuseForm(key, v.reason ? {} : { reason: "Enter why you are pulling it back, like a wrong quantity on line 3." })) return;
-    if (j && !(await askConfirm(`Pull back ${unesc(i ? i.number : termText("this pay app"))}? An email to ${sendsTo(j)} says it is withdrawn and nothing is due on it.`, "Pull back", true))) return;
+    const undo = undoOutsideText(i || {});
+    if (j && !(await askConfirm(`Pull back ${unesc(i ? i.number : termText("this pay app"))}? ${undo ? unesc(undo) : `An email to ${sendsTo(j)} says it is withdrawn and nothing is due on it.`}`, "Pull back", true))) return;
     await post(`/api/jobs/${id}/void-sent/${inv}`, { reason: v.reason }, { formKey: key, close: key });
   },
   // Revise (domain/revise.py): a reason, a confirm, then it is a draft again.
@@ -503,7 +518,7 @@ export const actions = {
     const i = j && j.invoices.find(x => x.id === inv);
     const v = formValues(key);
     if (refuseForm(key, v.reason ? {} : { reason: "Enter what needs correcting, like the quantity on line 3." })) return;
-    if (j && !(await askConfirm(`Put ${unesc(i ? i.number : termText("this pay app"))} back to a draft to revise it? The version sent stays in its history. Nothing is emailed until you send it again.`, "Revise"))) return;
+    if (j && !(await askConfirm(`Put ${unesc(i ? i.number : termText("this pay app"))} back to a draft to revise it? The version ${i && i.submitted ? "submitted" : "sent"} stays in its history. ${unesc(undoOutsideText(i || {}, true)) || "Nothing is emailed until you send it again."}`, "Revise"))) return;
     const r = await post(`/api/jobs/${id}/revise/${inv}`, { reason: v.reason }, { formKey: key, close: key });
     if (!r || !r.ok || !r.data.draft_change) return;
     // A field total corrected since it went: it was drafted again at that total, or says why it wasn't.

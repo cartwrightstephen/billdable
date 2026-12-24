@@ -557,6 +557,14 @@
   {"q": "I recorded the wrong payment, how do I fix it?", "seed": "take-off-payment", "demo": "take-off-payment"},
   {"q": "The check bounced, what do I do?", "seed": "take-off-payment", "demo": "take-off-payment"},
   {"q": "Undo a payment", "seed": "take-off-payment", "demo": "take-off-payment"},
-  {"q": "I recorded a payment on the wrong pay app", "seed": "take-off-payment", "demo": "take-off-payment"}
+  {"q": "I recorded a payment on the wrong pay app", "seed": "take-off-payment", "demo": "take-off-payment"},
+  {"q": "My client takes pay apps through a portal", "seed": "another-way", "demo": "another-way"},
+  {"q": "How do I record a pay app I submitted in Textura?", "seed": "another-way", "demo": "another-way"},
+  {"q": "I submitted it another way", "seed": "another-way", "demo": "another-way"},
+  {"q": "My client wants a paper pay app", "seed": "another-way", "demo": "another-way"},
+  {"q": "I already sent the pay app myself", "seed": "another-way", "demo": "another-way"},
+  {"q": "Copy the figures into a portal", "seed": "another-way", "demo": "another-way"},
+  {"q": "GCPay", "seed": "another-way", "demo": "another-way"},
+  {"q": "Textura", "seed": "another-way", "demo": "another-way"}
  ]
 }

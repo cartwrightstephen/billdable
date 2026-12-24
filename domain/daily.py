@@ -1117,13 +1117,13 @@ def _billed_since(job: dict[str, Any], rec: dict[str, Any]) -> dict[str, Any] | 
     day it is for, which is often a day gone by: a pay app that went before then can't have billed it.
     Quantities an Edit put on or changed count from that Edit (quantities_at; Dec 23 hunt: added by an
     Edit after a pay app went, they could never be corrected or deleted)."""
-    from domain import DRAFT_STATUSES
+    from domain import DRAFT_STATUSES, locked_at
     import sov
     if not _added_rows(rec):
         return None
     saved = str(rec.get("quantities_at") or (rec.get("imported") or {}).get("at") or (_daily_job_record(job, rec) or {}).get("added_at") or rec.get("at") or "")
     return next((inv for inv in sov.live_invoices(job) if inv.get("status") not in DRAFT_STATUSES
-                 and max(str(inv.get("created_at") or ""), str(inv.get("sent_at") or "")) >= saved), None)
+                 and max(str(inv.get("created_at") or ""), locked_at(inv)) >= saved), None)
 
 
 def delete_job_record(state: dict[str, Any], job_id: str, daily_id: str, actor: str, report: dict[str, Any] | None = None,

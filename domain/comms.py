@@ -100,7 +100,7 @@ def inbox_page(state: dict[str, Any], offset: int, limit: int, source: str = "",
 def sent_payapps_page(state: dict[str, Any], offset: int, limit: int, job_id: str = "") -> dict[str, Any]:
     """Every pay app that went out, newest first, for the Export page: each downloads as its PDF
     and as the QuickBooks invoice file, closed jobs' too (I1)."""
-    from . import WENT_OUT, sent_day
+    from . import WENT_OUT, sent_day, submitted_text
     rows = []
     for job in state.get("jobs", []):
         if job_id and job["id"] != job_id:
@@ -110,6 +110,6 @@ def sent_payapps_page(state: dict[str, Any], offset: int, limit: int, job_id: st
                 rows.append({"job_id": job["id"], "job": job.get("name", ""), "closed": bool(job.get("closed")),
                              "invoice_id": inv["id"], "number": inv.get("number", ""), "status": inv.get("status", ""),
                              "amount_cents": inv.get("amount_cents", 0), "sent_at": inv.get("sent_at", ""),
-                             "sent_on": sent_day(inv)})
+                             "sent_on": sent_day(inv), "submitted": submitted_text(inv)})
     rows.sort(key=lambda r: r["sent_at"], reverse=True)
     return {"entries": rows[offset:offset + limit], "total": len(rows), "offset": offset, "limit": limit}

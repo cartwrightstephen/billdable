@@ -12,6 +12,7 @@ import { state, me, formOpen, onSessionEnd } from "../state.js";
 import { post, render, emptyState, can, nav, moreDetails, fileLink } from "../app-core.js";
 import { approverBoxes, approverIds, approverNames, ownersLine, forgetApprovers } from "../approvers.js";
 import { clientFormsHtml } from "./gcforms.js";
+import { takesFieldsHtml, takesText } from "./another-way.js";
 import { sameCustomerBox, showSameCustomer, hideSameCustomer, keptNames, deletePayerHtml, payerJobCount, contractImportHtml, contractMark, forgetClosedContract } from "./jobs.js";
 
 // Who approves this client's pay apps before they go (Stephen, 10 Nov, decision 8): the company's
@@ -64,6 +65,7 @@ function clientReadOnlyHtml(p, key, f) {
     ${row("Client type", missing.includes("client_type") ? "" : clientTypeLabel(p))}
     ${row("Who signs off on your bills", missing.includes("approver") ? "" : p.approver)}
     ${row("Email for pay apps", p.ap_email)}
+    ${row("How they take pay apps", takesText(p))}
     ${row("Phone", p.phone)}
     ${row("Days between follow-ups", p.follow_up_days)}
     ${row("Pay apps due by", p.payapp_due_day ? `day ${p.payapp_due_day} of the month` : "")}
@@ -276,6 +278,7 @@ export const views = {
               ${f({ name: "approver", label: "Who signs off on your bills", helpKey: "approver", placeholder: "Sam Jones", value: signerDefaulted(p) ? "" : unesc(clean(p.approver)) })}
               ${f({ name: "ap_email", label: "Email for pay apps", helpKey: "ap_email", type: "email", autocomplete: "off", rule: "email", value: unesc(clean(p.ap_email)) })}
               ${f({ name: "phone", label: "Phone", helpKey: "customer_phone", type: "tel", autocomplete: "off", rule: "phone", value: unesc(clean(p.phone)) })}
+              ${takesFieldsHtml(p, f)}
               ${f({ name: "payapp_due_day", label: "Pay apps due by (day of the month)", helpKey: "payapp_due_day", inputmode: "numeric", autocomplete: "off", value: String(p.payapp_due_day || "") })}
               ${f({ name: "payment_terms_days", label: "Payment terms, days", helpKey: "payment_terms_days", inputmode: "numeric", autocomplete: "off", value: String(p.payment_terms_days || "") })}
               ${/* Money stays in this open section (Round 1, items 1 and 18). Blank: the client type's. */ ""}
