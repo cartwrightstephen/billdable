@@ -1959,6 +1959,7 @@ def match_payment(
     again_of: dict[str, Any] | None = None,
     separate: bool | None = None,
     path: str = "typed",
+    parts: Any = (),
 ) -> dict[str, Any]:
     """Record money received against a pay app. `received_on` (YYYY-MM-DD) is the date the books
     show, for imports; without it the payment is dated now. `qbo_payment_id` is QuickBooks' id
@@ -1968,7 +1969,8 @@ def match_payment(
     records again (takeoff.py). separate: False asks first when a payment already recorded may be
     this one (samepay.py), naming it; True is a person's answer that they are two; None doesn't ask.
     path: which way it comes in, for what is asked then (samepay.LIKE): "typed" by a person, or
-    "apply" for a row of Import."""
+    "apply" for a row of Import. parts: the payments recorded from the other lines of one request, when
+    each line names its own pay app: one check paying several, a line for each, isn't asked about."""
     job = _open_job(state, job_id)
     qbo_payment_id = str(qbo_payment_id or "").strip()[:40] or None
     if qbo_payment_id:
@@ -2013,9 +2015,14 @@ def match_payment(
     if separate is False:
         facts = pay_facts(ref=reference, cents=amount_cents, day=received_on or utcnow(), qbo_id=qbo_payment_id, pay_app=invoice["number"], sent=sent_day(invoice))
         # The rest of a split check (payimport.js) is a part of it by its own words.
-        like = recorded_like(state, job, invoice["id"], facts, "rest" if facts["rest"] else path)
+
+        def its_part(how: str, m: dict[str, Any]) -> bool:
+            return how == "amount" and m["payment"].get("invoice_id") != invoice["id"] and any(m["payment"] is p for p in parts) \
+                and (m["facts"]["numbers"], m["facts"]["day"]) == (facts["numbers"], facts["day"])
+
+        like = recorded_like(state, job, invoice["id"], facts, "rest" if facts["rest"] else path, but=its_part)
         if like:
-            ask_same_payment(like[1])
+            ask_same_payment(*like)
     # Two QuickBooks payments with different ids are two payments, even with one reference ("ACH").
     def used_here(ref: str) -> bool:
         return any(p.get("reference") == ref and not (qbo_payment_id and p.get("qbo_payment_id") and p["qbo_payment_id"] != qbo_payment_id) for p in job["payments"])
@@ -2933,7 +2940,7 @@ def record_retainage_payment(
     if separate is False:
         like = recorded_like(state, job, "", pay_facts(ref=reference, cents=amount_cents, day=utcnow()), "typed")
         if like:
-            ask_same_payment(like[1])
+            ask_same_payment(*like)
     job["retainage_released_cents"] = job.get("retainage_released_cents", 0) + amount_cents
     now = utcnow()
     legacy = _legacy_waiver_pending(job)

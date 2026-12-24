@@ -460,6 +460,7 @@ def set_waiver_signed(state: dict[str, Any], job_id: str, which: str, body: dict
         if rec is None:
             rec = {"id": key, "answer": ""}
             recs.append(rec)
+        rec["turn"] = int(rec.get("turn") or 0) + 1   # each change made to it: the page sends the one it was showing (waiversigned.js seen)
         return rec
 
     def say(rec: dict[str, Any], answer: str) -> None:
@@ -590,7 +591,7 @@ def waiver_signed_view(state: dict[str, Any], job: dict[str, Any], out: dict[str
 
     def listed(book: list[dict[str, Any]]) -> list[dict[str, Any]]:
         names = {w["id"]: _label(w) for w in book}
-        return [{"id": w["id"], "label": names[w["id"]], "live": w["live"], "answer": w["rec"].get("answer", ""), "assumed": bool(w.get("assumed")), "old": bool(w["rec"].get("old")),
+        return [{"id": w["id"], "label": names[w["id"]], "live": w["live"], "turn": int(w["rec"].get("turn") or 0), "answer": w["rec"].get("answer", ""), "assumed": bool(w.get("assumed")), "old": bool(w["rec"].get("old")),
                  "went": w["n"] > 0 or bool(w["files"]) or w["id"][:1] == "x", "file": bool(w["files"]), "date_known": w["date_known"],
                  **{k: w["rec"].get(k, "") for k in ("kind", "dated_on", "signed_on", "by", "at")},
                  "ended": {**{k: w["rec"]["ended"].get(k, "") for k in ("what", "by", "at")}, "replaced_by": names.get(w["rec"]["ended"].get("replaced_by", ""), "")} if w["rec"].get("ended") else None,

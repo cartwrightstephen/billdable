@@ -34,7 +34,7 @@ export default async function ({ browser, BASE, step, signedInPage, errors }) {
   const photo = (name = "IMG_0412.png") => ({ name, mimeType: "image/png", buffer: png });
 
   const company = async (viewport) => {
-    const ctx = await browser.newContext({ viewport });
+    const ctx = await browser.newContext({ viewport, serviceWorkers: "block" });   // so that a step can hold an answer
     const p = await ctx.newPage();
     p.on("pageerror", (e) => errors.push(e.message));
     await p.goto(url + "/");
@@ -181,7 +181,7 @@ export default async function ({ browser, BASE, step, signedInPage, errors }) {
       await p.context().close();
     });
 
-    await step("New job record with a photo waiting: Edit on another record asks first, and a job finished meanwhile isn't swapped for the other one", async () => {
+    await step("New job record with a photo waiting: Edit on another record leaves it with its own, and a job finished meanwhile isn't swapped for the other one", async () => {
       set("text", PAGE);
       const { p, id } = await company({ width: 1024, height: 900 });
       const call = (path, body) => p.evaluate(async ([a, b]) => { const r = await fetch(a, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) }); return { status: r.status, data: await r.json() }; }, [path, body]);
@@ -200,8 +200,8 @@ export default async function ({ browser, BASE, step, signedInPage, errors }) {
       await p.locator("details.job-records").waitFor();
       await p.evaluate(() => document.querySelectorAll("details.job-records, details.record-group").forEach((d) => { d.open = true; }));
       await p.locator('[data-action="daily-edit"]').first().click();
-      await dialog.getByText("isn't saved yet").waitFor();
-      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await p.locator("#daily-notes").waitFor();
+      assert.deepEqual([await dialog.count(), await p.locator(".day-page").count()], [0, 0], "nothing to ask: the photo isn't on this one");
       assert.equal(await waiting(fid), 200, "still there");
       // The job is finished from another tab while its record is being written.
       await go("/jobs/daily");
@@ -219,6 +219,80 @@ export default async function ({ browser, BASE, step, signedInPage, errors }) {
       await p.evaluate(async () => { const m = await import("/js/app-core.js"); if (m.load) await m.load(); m.render(); });
       assert.equal(await p.inputValue("#daily-job"), "", `not ${other}`);
       assert.equal(await p.inputValue("#daily-ts-hours-0"), "8", "and it is still there");
+      await p.context().close();
+    });
+
+    await step("A photo of the page stays with the record it was added to: another job's, a refusal, a reload, Start over, a save and signing out", async () => {
+      set("mode", ""); set("text", PAGE);
+      const { p, id } = await company({ width: 1024, height: 900 });
+      const birch = await p.evaluate(async () => (await (await fetch("/api/jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Birch porch", address: "4 Birch St", customer: "Birch Owner",
+        client_type: "owner", approver: "Lou Vance", phone: "(404) 555-0100", ap_email: "lou@example.com", contract_cents: 500000 }) })).json()).jobs.find((j) => j.name === "Birch porch").id);
+      await open(p, id);
+      const on = (job) => p.evaluate(async (job) => { const m = await import("/js/app-core.js"); m.nav("job", job); (await import("/js/views/index.js")).actions["daily-for-job"]({}, job); m.render(); }, job);
+      const pages = () => p.locator(".day-page").count();
+      const files = async (job) => p.evaluate(async (j) => (await (await fetch(`/api/jobs/${j}`)).json()).job.records.filter((r) => (r.file_ids || []).length).length, job);
+      const add = async (name) => { const up = p.waitForResponse((r) => r.url().includes("day_page=1")); await p.setInputFiles("#day-page-file", photo(name)); const f = (await (await up).json()).day_page.id; await p.locator(".day-page [role=status]", { hasText: "Its words are" }).waitFor({ timeout: 45_000 });
+        const keep = p.locator("dialog.confirm-dialog").getByRole("button", { name: "Keep what I typed" });
+        await keep.waitFor({ timeout: 1000 }).then(() => keep.click()).catch(() => {}); return f; };
+      const save = p.getByRole("button", { name: "Save job record" });
+      await add("Elm.png");
+      await p.fill("#daily-notes", "Elm words");
+      // Not saved, and another job's record opened: it isn't there, nor after a reload, and it isn't filed with it.
+      await on(birch);
+      assert.equal(await pages(), 0, "not on Birch");
+      await p.fill("#daily-notes", "Birch words");
+      await open(p, birch);
+      assert.equal(await pages(), 0, "nor after a reload");
+      await on(id);
+      assert.equal(await p.inputValue("#daily-notes"), "Elm words");
+      assert.equal(await pages(), 1, "back on Elm");
+
+      // Saved, and Birch's opened and saved meanwhile: its Save goes, and says so. Then Elm's is refused.
+      let go; const gate = new Promise((r) => { go = r; });
+      await p.route(`**/api/jobs/${id}/daily-record`, async (route) => { await gate; await route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "Not now." }) }); });
+      await save.click();
+      await on(birch);
+      assert.equal(await p.inputValue("#daily-notes"), "Birch words");
+      await save.click();
+      await p.locator("#toast", { hasText: "Birch porch" }).waitFor();
+      assert.equal((await p.evaluate(async () => (await (await fetch("/api/state")).json()).daily_records)).filter((r) => r.notes === "Birch words").length, 1, "the second record is saved while the first is on its way");
+      await p.fill("#daily-notes", "Birch again");
+      go();
+      await p.locator("#toast", { hasText: "Not saved: your job record for Elm addition" }).waitFor();
+      await p.unroute(`**/api/jobs/${id}/daily-record`);
+      assert.equal(await pages(), 0, "the refused one's photo stays off this form");
+      assert.equal(await p.inputValue("#daily-notes"), "Birch again");
+      const mine = await add("Birch.png");
+      assert.equal(await pages(), 1);
+
+      // Elm's is there with its own, and saves with it; Birch's stays.
+      await on(id);
+      await p.locator(".day-page", { hasText: "Elm.png" }).waitFor();
+      assert.equal(await pages(), 1);
+      await save.click();
+      await p.locator(".saved-result", { hasText: "the photo of the page" }).waitFor();
+      assert.deepEqual([await files(id), await files(birch)], [1, 0]);
+      await on(birch);
+      await p.locator(".day-page", { hasText: "Birch.png" }).waitFor();
+
+      // Start over takes only this record's.
+      await on(id); const elm = await add("Elm two.png");
+      const start = p.locator('[data-action="typed-over"]').first();
+      await p.fill("#daily-notes", "Elm more");
+      await on(birch); await on(id);   // picked up again: that is where Start over is
+      await start.click();
+      await p.locator("dialog.confirm-dialog .confirm-actions .btn:not(.secondary)").click();
+      await p.waitForFunction(() => !document.querySelector(".day-page"));
+      const there = (f) => p.evaluate(async (f) => (await fetch(`/api/day-pages/${f}`)).status, f);
+      assert.deepEqual([await there(elm), await there(mine)], [404, 200]);
+      await on(birch); assert.equal(await pages(), 1);
+
+      // Signed out: the next one in the same browser is shown none.
+      await p.locator("#logout").evaluate((b) => b.click());
+      const yes = p.locator("dialog.confirm-dialog .confirm-actions .btn:not(.secondary)");
+      await yes.waitFor({ timeout: 3000 }).then(() => yes.click()).catch(() => {});
+      await p.waitForFunction(() => !document.querySelector("#daily-said"));
+      assert.equal(await p.evaluate(() => Object.keys(localStorage).filter((k) => k.includes("day-pages")).map((k) => localStorage.getItem(k)).join("")), "");
       await p.context().close();
     });
 

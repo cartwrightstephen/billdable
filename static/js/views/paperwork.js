@@ -6,12 +6,13 @@ import { RECORD_KINDS, isBlocked, coBlockers, WAIVER_KINDS, waiverKindLabel, wai
 import { US_STATES } from "../validate.js";
 import { pathFor } from "../routes.js";
 import { askConfirm } from "../dom.js";
-import { draftValue, clearForm, formValues } from "../forms.js";
+import { draftValue, formValues } from "../forms.js";
 import { termText } from "../terms.js";
 import { state, me, currentJobId, currentDetailId, formOpen, onSessionEnd } from "../state.js";
-import { may, can, perms, render, toast, post, load, backButton, emptyState, nav, fileLink, mayOpenFile } from "../app-core.js";
+import { may, can, perms, render, toast, post, load, backButton, emptyState, nav, fileLink, mayOpenFile, notSaved } from "../app-core.js";
 import { docusignWaiver } from "./docusign.js";
 import { waiverSaidFields, waiverSaidBody, waiverSignedCardHtml, lastSaid } from "./waiversigned.js";
+import { nameOf } from "../savenames.js";
 
 const DRAFT = ["draft", "awaiting_approval"];
 // What was typed in a reason box, kept when the page is drawn again under it (a signature just saved).
@@ -597,9 +598,8 @@ export const actions = {
   "resolve": async (el, id) => {
     const box = document.getElementById(`resolve-reason-${el.dataset.item}`);
     const reason = (box?.value || "").trim();   // a blank one is refused under the button
-    const said = waiverSaidBody(formValues(`resolve-${el.dataset.item}`));   // on a Georgia lien waiver: was one signed
-    const r = await post(`/api/jobs/${id}/resolve/${el.dataset.item}`, { reason, ...said }, reason && "waiver_answer" in said ? { formKey: `resolve-${el.dataset.item}` } : {});
-    if (r && r.ok) { clearForm(`resolve-${el.dataset.item}`); formOpen[`resolve-${el.dataset.item}`] = false; render(); }
+    const key = `resolve-${el.dataset.item}`;   // on a Georgia lien waiver, was one signed goes with it
+    await post(`/api/jobs/${id}/resolve/${el.dataset.item}`, { reason, ...waiverSaidBody(formValues(key)) }, { formKey: key, close: key });
   },
   // A flagged document's confirm is its own step, and says what didn't match (Decision 6).
   // What was on the screen goes with it: a newer file that took over asks for its own look (redrawn here).
@@ -631,6 +631,7 @@ export const actions = {
     const read = await post(`/api/jobs/${id}/packet-recheck/${item}`, { shown }, { quiet: true });
     if (!read || await changed(read) || !read.ok) return read;
     const problems = (read.data.check_problems || []).map(unesc);
+    if (read.data.check_status === "flagged" && !read.mine) { toast(notSaved(nameOf(`/api/jobs/${id}/packet-confirm/${item}`).what, ["Look at what didn't match first."], "confirmed")); return null; }
     if (read.data.check_status === "flagged" && !(el.dataset.looked && problems.every(t => onScreen.has(t)))) {
       lookAgain = { item, text: "Look at what didn't match, then confirm." };
       await load();
@@ -646,8 +647,7 @@ export const actions = {
   "packet-soft-check": (el, id) => post(`/api/jobs/${id}/packet-soft-check/${el.dataset.item}`, { answer: el.dataset.answer || "" }, { quiet: true }),
   "packet-skip": async (el, id) => {
     const reason = (document.getElementById(`skip-reason-${el.dataset.item}`)?.value || "").trim();
-    const r = await post(`/api/jobs/${id}/packet-skip/${el.dataset.item}`, { reason, ...(el.dataset.wholeClient ? { whole_client: true } : {}) });
-    if (r && r.ok) clearForm(`skip-${el.dataset.item}`);
+    await post(`/api/jobs/${id}/packet-skip/${el.dataset.item}`, { reason, ...(el.dataset.wholeClient ? { whole_client: true } : {}) }, { formKey: `skip-${el.dataset.item}` });
   },
   // A record of the period put on a missing item, or sent with the pay app as it is (M3, M4).
   "attach-from-period": async (el, id) => {
@@ -689,7 +689,6 @@ export const actions = {
     const reason = (box?.value || "").trim();
     if (!reason) { toast("Enter why it goes with this pay app."); box?.focus(); return; }
     if (!(await askConfirm("Send it with the unconditional waiver? It gives up your lien rights before you are paid.", "Send anyway", true))) return;
-    const sent = await post(`/api/jobs/${id}/send`, { unconditional_override: reason, reviewed: el.dataset.reviewed || "" });
-    if (sent && sent.ok) clearForm(`override-${el.dataset.inv}`);
+    await post(`/api/jobs/${id}/send`, { unconditional_override: reason, reviewed: el.dataset.reviewed || "" }, { formKey: `override-${el.dataset.inv}` });
   },
 };

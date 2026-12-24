@@ -119,7 +119,7 @@ test("a payment that may be recorded already is asked about, and sent again only
       return sent.at(-1).separate ? { status: 200, body: state } : { status: 409, body: { error: "$900.00 (88) is already recorded.", same_payment: true } };
     });
     const said = await answering(label, () => off.postAsking("/api/jobs/j1/match-payment", { amount_cents: 90000 }));
-    assert.deepEqual([said[0], sent.length, sent.at(-1).separate], ["$900.00 (88) is already recorded.", times, times === 2 ? true : undefined]);
+    assert.deepEqual([said[0], sent.length, sent.at(-1).separate], ["Your $900.00 payment for Oak porch: $900.00 (88) is already recorded.", times, times === 2 ? true : undefined]);
   }
   dom.answers = [];
 });

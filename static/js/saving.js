@@ -3,34 +3,50 @@
 // another filling of the form meanwhile, so everything after the tap goes by the save, and touches the form only while
 // save.mine() says it is still the one on the page, and stops once save.ended.
 import { startSave, endSave, isMine } from "./typed.js";
-import { formDraft } from "./forms.js";
+import { fillingOf } from "./forms.js";
 import { showSaving } from "./dom.js";
 import { state, onSessionEnd } from "./state.js";
 import { render } from "./app-core.js";
 
-const forms = {};          // form -> {card, button: their selectors, words(): what the button says otherwise}
+const forms = {};          // form -> {card: its selector, button(card), words(): what the button says otherwise}. Without one, from the button tapped.
 const going = new Set();   // {form, mark: typed.js startSave, mine()}
 // Signed out meanwhile: the rest of it isn't sent as whoever signs in next, and nothing of it is said to them.
 onSessionEnd(() => { for (const s of going) s.ended = true; going.clear(); });
-export function savesForm(form, spec) { forms[form] = spec; }
+export function savesForm(form, { card, button, words }) { forms[form] = { card, button: (el) => el.querySelector(button), words }; }
+// el: the button of a form that says nothing of itself above. After a redraw it is the one in the card with the same data.
+function savesFrom(form, el) {
+  const said = el ? el.textContent : "", same = JSON.stringify(Object.entries((el && el.dataset) || {}).sort());
+  return { card: `[data-form-key="${form}"]`, words: () => said, button: (card) => [...card.querySelectorAll("[data-action]")].find(b => JSON.stringify(Object.entries(b.dataset).sort()) === same) || null };
+}
 // The one on the page is being saved: also for the drawn HTML (dom.js savingAttrs), as a redraw makes a new card.
 export const isGoing = (form) => [...going].some(s => s.form === form && s.mine());
 
-function show(form) {
-  const f = forms[form], card = typeof document === "undefined" ? null : document.querySelector(f.card);
-  if (card) showSaving(card, card.querySelector(f.button), isGoing(form), f.words());
+function show(form, f) {
+  const card = typeof document === "undefined" ? null : document.querySelector(f.card);
+  if (card) showSaving(card, f.button(card), isGoing(form), f.words());
+}
+// After every redraw (app.js render): the new card is as the old one was.
+export function showGoing() { for (const s of going) show(s.form, s.spec); }
+
+// Not to be typed in, the card let go of the focus: it comes back to the button, unless something else took it.
+function refocus(spec, visit) {
+  const at = document.activeElement, card = fillingOf() === visit && (!at || at === document.body) ? document.querySelector(spec.card) : null;
+  const button = card && spec.button(card);
+  if (button) button.focus({ preventScroll: true });
 }
 
-// Runs fn(save) and lifts it on every ending, a thrown error too. mine: for a form that typed.js doesn't tell apart.
-export async function whileSaving(form, fn, mine = null) {
-  const mark = startSave(form), draft = mark || mine ? null : (formDraft[form] ||= {});
-  const save = { form, mark, mine: mine || (mark ? () => isMine(mark) : () => formDraft[form] === draft) };
+// Runs fn(save) and lifts it on every ending, a thrown error too. mine: for a form that typed.js doesn't tell apart, where
+// its filling (forms.js) doesn't say it either. from: the button tapped, for a form without savesForm.
+export async function whileSaving(form, fn, mine = null, from = null) {
+  const mark = startSave(form), filling = fillingOf(form), visit = fillingOf(), spec = forms[form] || savesFrom(form, from);
+  const save = { form, mark, spec, mine: mine || (mark ? () => isMine(mark) : () => fillingOf(form) === filling) };
   going.add(save);
-  show(form);
+  show(form, spec);
   try { return await fn(save); } finally {
     going.delete(save);
     endSave(mark);
-    show(form);
+    show(form, spec);
+    refocus(spec, visit);
     if (state && document.querySelector(".typed-saving")) render();   // the line that said it was saving
   }
 }

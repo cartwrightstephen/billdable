@@ -227,8 +227,7 @@ export const actions = {
       errors.paid_on = `That is before this pay app went, ${fmtDate(sent)}. If the money was for this work, tick the box that says so and save again.`;
     }
     if (refuseForm(f, errors)) return;
-    const r = await post(`/api/jobs/${id}/prompt-pay-dates/${el.dataset.inv}`, body, { formKey: f });
-    if (r && r.ok) { delete moreDetails[f]; render(); }
+    await post(`/api/jobs/${id}/prompt-pay-dates/${el.dataset.inv}`, body, { formKey: f, then: () => { delete moreDetails[f]; } });
   },
   // The day it was sent, put in the box for the person to look at and save.
   "prompt-pay-use-sent": (el) => {

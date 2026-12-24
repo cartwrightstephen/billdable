@@ -449,6 +449,26 @@ def _loose_affidavit(state: dict[str, Any], job_id: str) -> dict[str, Any]:
     return {"filed_on": "" if any(t.get("filed") for t in mine) else done, "skipped": AFFIDAVIT in (saved.get("skipped") or []) and not mine}
 
 
+def _row_change(saved: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+    """The whole body for a change to one row (set_job_liens): the saved answers with that row's in them."""
+    full = {k: saved.get(k) or "" for k in ("state", *liens.DATE_INPUTS) if k != "waiver_signed_on"}
+    full.update({k: body[k] for k in ("affidavit", "later_work") if k in body})
+    mark, step = body.get("mark"), body.get("bond_step")
+    if isinstance(mark, dict):
+        key = str(mark.get("key") or "")
+        done, skipped = {k: v for k, v in (saved.get("done") or {}).items() if k != key}, [k for k in saved.get("skipped") or [] if k != key]
+        if mark.get("filed_on"):
+            done[key] = mark["filed_on"]
+        elif mark.get("skip"):
+            skipped.append(key)
+            if (saved.get("done") or {}).get(key):
+                done[key] = saved["done"][key]
+        full.update(done=done, skipped=skipped)
+    if isinstance(step, dict):
+        full["bond"] = [k for k in saved.get("bond") or [] if k != step.get("key")] + ([step.get("key")] if step.get("on") else [])
+    return full
+
+
 def _stale_box(saved: str, body: dict[str, Any], on: str, settled: bool) -> bool:
     """Whether the waiver date box is to be left alone: the person didn't change it, or the page sent no
     waiver_was (what the box was showing) with a blank. One changed on a page that showed another date than the
@@ -508,12 +528,17 @@ def _set_affidavit(state: dict[str, Any], job: dict[str, Any], out: dict[str, An
 
 
 def set_job_liens(state: dict[str, Any], job_id: str, body: dict[str, Any], actor: str, today: date | None = None) -> dict[str, Any]:
-    """Save a job's lien inputs. Blank dates clear; tier blank is "from the client's type"."""
+    """Save a job's lien inputs. Blank dates clear; tier blank is "from the client's type". row: a button on one
+    row, or one step of the bond checklist. Only that changes, whatever else the page it came from was showing:
+    mark {key, filed_on, skip or undo}, bond_step {key, on}, affidavit or later_work."""
     today = today or datetime.now(timezone.utc).date()
     job = next((j for j in state.get("jobs", []) if j["id"] == job_id), None)
     if not job:
         raise _gate("Job not found.")
     saved = section(state)["liens"].get(job_id) or {}
+    row = body.get("row") is True
+    if row:
+        body = _row_change(saved, body)
     out: dict[str, Any] = {}
     code = _text(body, "state").upper()
     if code and not re.fullmatch(r"[A-Z]{2}", code):
@@ -527,6 +552,8 @@ def set_job_liens(state: dict[str, Any], job_id: str, body: dict[str, Any], acto
     if said and said not in jobowner.OWNERS:
         raise _gate("Pick who owns the property.", {"owner": "Pick who owns the property."})
     out["tier"] = tier
+    if row:
+        out["tier"] = saved.get("tier") or ""   # as it is; who hired you isn't answered by a row
     if not said and tier != "public" and (saved.get("tier") == "public" or saved.get("public")):
         out["public"] = True   # said to be public before, and nobody has said which kind since
     for key in liens.DATE_INPUTS:
@@ -583,7 +610,7 @@ def set_job_liens(state: dict[str, Any], job_id: str, body: dict[str, Any], acto
             later[rid] = {"as": kind, "day": record_days[rid], "by": actor, "at": _now()}
     if later:
         out["later_work"] = later
-    out["updated_at"], out["updated_by"] = _now(), actor
+    out["updated_at"], out["updated_by"], out["turn"] = _now(), actor, int(saved.get("turn") or 0) + 1   # turn: the page sends the one it was showing (seen)
     import prompt_pay
     from domain import job_state, stop_waivers
     gone = stop_waivers(state, job, body.get("waivers_stop_ok") is True, "the job is no longer in Georgia") if (code or job_state(job)) != "GA" else ""

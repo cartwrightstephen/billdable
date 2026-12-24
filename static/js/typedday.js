@@ -10,7 +10,7 @@ import { putBackSends } from "./sends.js";
 import { state, onSessionEnd } from "./state.js";
 import { render, nav } from "./app-core.js";
 import { blankWords } from "./daywords.js";
-import { pagesFilled } from "./daypage.js";
+import { dropPages, pagesFilled, pagesMoved, pagesSlot } from "./daypage.js";
 import { teamUsers } from "./views/jobs.js";
 import { daily, resetDaily, rememberDailyJob, lumpSum, OTHER_PERSON, SECTIONS, RECORD_SECTIONS } from "./views/daily.js";
 import { keepsForm, mayKeep, startTyped, isLive, isOpening, liveSlot, isSavingSlot, newSlot, typedList, pickedUp, putBackSafely, texts, rowsOf, mapOf, textOf } from "./typed.js";
@@ -209,7 +209,9 @@ export function pickUpDay(last, openJobs) {
     files.set(before, daily.files);
     Object.assign(daily, { checked: new Set(), open: new Set(), photosDone: new Set(), rows: { co: 1, crew: 1 }, files: {}, uploaded: [] });
   } else if (hit && hit.slot === before) files.set(before, daily.files);
-  if (!hit || !putBack(hit)) startTyped("daily", newSlot());
+  // A photo of a page with no words beside it is work too: its record goes on.
+  const kepts = kept.map(e => e.slot), photos = !hit && isOpening() && !formDraft.daily ? pagesSlot(last, kepts) || pagesSlot(unesc(defaultJobId(openJobs, esc(last))), kepts) : "";
+  if (!hit || !putBack(hit)) startTyped("daily", photos && !isSavingSlot("daily", photos) ? photos : newSlot());
   daily.slot = liveSlot("daily");
 }
 
@@ -222,7 +224,7 @@ export function typedDayHtml() {
 
 keepsForm("daily", {
   pack,
-  moved: (slot) => { daily.slot = typedOn.slot = slot; },
+  moved: (slot) => { pagesMoved(daily.slot, slot); daily.slot = typedOn.slot = slot; },
   // Left open past midnight: said when the page is still on the day it was begun.
   says: () => {
     const now = localDay(new Date()), day = (formDraft.daily || {}).date || typedOn.day;
@@ -235,7 +237,7 @@ keepsForm("daily", {
     nav("daily");
     if (!isLive("daily", entry.slot)) { clearLeft(); if (!putBack(entry)) startTyped("daily", newSlot()); daily.slot = liveSlot("daily"); render(); }
   },
-  startOver: () => { resetDaily(); clearForm("daily"); },
+  startOver: () => { dropPages(); resetDaily(); clearForm("daily"); },
 });
 // Two forms kept for the same job: nav opened the newest, and the older one was asked for.
 function clearLeft() { files.set(daily.slot, daily.files); }

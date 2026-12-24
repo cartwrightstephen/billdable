@@ -1,5 +1,6 @@
 // Talking to the server: JSON replies, the offline banner, and links that carry a token.
-import { sendOf, fileKey, askNumber, answers } from "./sends.js";
+import { sendOf, fileKey, askNumber, answers, stillGoing, STILL } from "./sends.js";
+import { session, sameSession, SessionEnded } from "./state.js";
 
 // The answer never came: it may have saved all the same. Saving again is safe (sends.js).
 export const UNSURE = "Couldn't confirm that it saved. Check your connection, then save again. It won't be recorded twice.";
@@ -38,11 +39,23 @@ export function readTokenFromUrl() {
   return { kind: m[1], token: m[2] };
 }
 
+// What is asked for in the middle of an action (what the final pay app would bill): {ok, status, data}, status 0 with no
+// answer. Signed out meanwhile, the action ends there (state.js SessionEnded), here and in the two below.
+export async function getJson(path) {
+  const at = session;
+  let res = null, data = {};
+  try { res = await fetch(path, { headers: dayHeader() }); data = await readJson(res); } catch (_) { /* no answer */ }
+  sameSession(at);
+  return { ok: !!res && res.ok, status: res ? res.status : 0, data };
+}
+
 // opts.form: the form it comes from (sends.js): saved again after no answer, it is recorded once.
 export async function postJson(path, body, { form = "" } = {}) {
-  const json = JSON.stringify(body || {});
+  const json = JSON.stringify(body || {}), at = session;
   // Signing in, passwords and codes: nothing of them is kept, not even to tell a repeat by.
-  const send = path.startsWith("/api/auth/") || path.startsWith("/api/account/") ? null : sendOf(path, { form, what: form ? "" : JSON.stringify({ ...body, password: undefined }) });
+  const words = JSON.stringify({ ...body, password: undefined }), secret = path.startsWith("/api/auth/") || path.startsWith("/api/account/");
+  if (!secret && stillGoing(path, words)) return { ok: false, status: 0, data: { error: STILL } };
+  const send = secret ? null : sendOf(path, { form, what: form ? "" : words, body: words });
   const number = askNumber();
   try {
     const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", ...dayHeader(), ...(send ? send.headers : {}) }, body: json });
@@ -50,8 +63,11 @@ export async function postJson(path, body, { form = "" } = {}) {
     if (send && res.ok) send.saved();
     else if (send && data.first_saved) send.first();
     else if (send && res.status < 500 && !data.still_saving) send.known(res.status === 409);
+    sameSession(at);
     return { ok: res.ok, status: res.status, data, res };
-  } catch (_) {
+  } catch (err) {
+    if (err instanceof SessionEnded) throw err;
+    sameSession(at);
     setNetBanner(true);
     return { ok: false, status: 0, data: { error: "Can't reach Duracash." } };
   } finally { if (send) send.over(); }
@@ -76,9 +92,10 @@ export async function inBatches(items, limit, fn, onDone = () => {}) {
 
 // A file (or text, sent as a .txt) as the raw body, its name in X-Filename, as the job record's
 // uploads and the contract reader take it. {ok, status, data}, like postJson; unsure: no answer came,
-// so it may be there. opts.form as postJson; opts.mark as sendOf; opts.signal stops it.
+// so it may be there. opts.form as postJson; opts.mark as sendOf; opts.signal stops it. A caller that has
+// a mark or a signal looks for itself whether the session ended.
 export async function sendFile(path, body, name, type = "", { form = "", mark = null, signal } = {}) {
-  const send = typeof body === "string" ? null : sendOf(path, { form, mark, what: fileKey(body) });
+  const send = typeof body === "string" ? null : sendOf(path, { form, mark, what: fileKey(body) }), at = mark || signal ? null : session;
   const number = askNumber();
   try {
     const res = await fetch(path, {
@@ -91,9 +108,12 @@ export async function sendFile(path, body, name, type = "", { form = "", mark = 
     if (send && res.ok && !path.startsWith("/api/import/file")) send.saved();
     else if (send && (res.ok || data.first_saved)) send.done();
     else if (send && res.status < 500 && !data.still_saving) send.known(res.status === 409);
+    if (at !== null) sameSession(at);
     setNetBanner(false);
     return { ok: res.ok, status: res.status, data, res, unsure: noAnswer(res, data) };
-  } catch (_) {
+  } catch (err) {
+    if (err instanceof SessionEnded) throw err;
+    if (at !== null) sameSession(at);
     if (!(signal && signal.aborted)) setNetBanner(true);
     return { ok: false, status: 0, data: { error: "Can't reach Duracash." }, unsure: true };
   } finally { if (send) send.over(); }

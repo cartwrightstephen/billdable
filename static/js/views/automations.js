@@ -6,7 +6,7 @@ import { esc, fmtDate } from "../format.js";
 import { titleWithInfo } from "../dom.js";
 import { routeFromPath } from "../routes.js";
 import { readJson, postJson } from "../net.js";
-import { formErrorLine, refuseForm, clearForm } from "../forms.js";
+import { formErrorLine, refuseForm, clearForm, stillOn } from "../forms.js";
 import { me, currentView, onSessionEnd } from "../state.js";
 import { DEMO_COMPANY_ID, render, toast, nav, finishHtml } from "../app-core.js";
 
@@ -111,10 +111,10 @@ export async function saveReminderPrefs() {
   const prefs = Object.fromEntries(data.kinds.map(k => [k.key, [...document.querySelectorAll(`input[data-reminder="${k.key}"]:checked`)].map(b => b.value)]));
   const same = data.kinds.every(k => (prefs[k.key] || []).join() === (data.prefs[k.key] || []).join());
   if (same) return true;
-  const r = await postJson("/api/reminders/prefs", { prefs });
+  const here = stillOn("reminders"), r = await postJson("/api/reminders/prefs", { prefs });
   if (!r.ok) { refuseForm("reminders", r.data.fields || { _form: r.data.error || "Not saved." }); return false; }
   data = r.data;
-  clearForm("reminders");
+  if (here()) clearForm("reminders");
   return true;
 }
 

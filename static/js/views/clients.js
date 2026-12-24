@@ -319,12 +319,11 @@ export const actions = {
   "client-approvers-save": async (el, id) => {
     const p = (state.payers || []).find(x => x.id === id) || {};
     const key = `clientappr-${id}`;
-    const r = await post(`/api/payers/${id}/approvers`, { user_ids: approverIds(`client-${id}`, Array.isArray(p.payapp_approvers) ? p.payapp_approvers : []) }, { formKey: key });
-    if (r && r.ok) { forgetApprovers(`client-${id}`); formOpen[key] = false; render(); }
+    await post(`/api/payers/${id}/approvers`, { user_ids: approverIds(`client-${id}`, Array.isArray(p.payapp_approvers) ? p.payapp_approvers : []) }, { formKey: key, close: key, then: () => forgetApprovers(`client-${id}`) });
   },
   "client-approvers-company": async (el, id) => {
-    const r = await post(`/api/payers/${id}/approvers`, { same_as_company: true }, { formKey: `clientappr-${id}` });
-    if (r && r.ok) { forgetApprovers(`client-${id}`); formOpen[`clientappr-${id}`] = false; render(); }
+    const key = `clientappr-${id}`;
+    await post(`/api/payers/${id}/approvers`, { same_as_company: true }, { formKey: key, close: key, then: () => forgetApprovers(`client-${id}`) });
   },
   "use-approval-days": async (el, id) => { await post(`/api/payers/${id}/update`, { usual_approval_days: Number(el.dataset.days) }); },
   "client-waiver-needed": async (el, id) => {
@@ -367,8 +366,7 @@ export const actions = {
     // Blank goes back to the client type's (domain.update_payer).
     if (updates.retainage_pct && !(/^\d+$/.test(updates.retainage_pct) && +updates.retainage_pct <= 20)) errors.retainage_pct = "Enter a retainage from 0 to 20 percent, or leave it blank.";
     if (refuseForm(key, errors)) return;
-    const r = await post(`/api/payers/${id}/update`, updates, { formKey: key });
-    if (r && r.ok) ticks.delete(key);
+    await post(`/api/payers/${id}/update`, updates, { formKey: key, then: () => ticks.delete(key) });
   },
   "save-client-missing": async (el, id) => {
     const key = `payer-${id}`, v = formValues(key), body = {};
@@ -396,9 +394,8 @@ export const actions = {
     if (paperwork && paperwork.none) body.no_paperwork = true;
     else if (paperwork && paperwork.text) body.packet = paperwork.text;
     for (const k of ["payapp_due_day", "payment_terms_days"]) if (!body[k]) delete body[k];
-    const r = await post("/api/payers", body, { formKey: "addpayer", close: "addpayer" });
-    if (r && !r.ok) showSameCustomer("addpayer", "ap", r.data);
-    if (r && r.ok) { delete keptNames.addpayer; ticks.delete("addpayer"); }
+    const r = await post("/api/payers", body, { formKey: "addpayer", close: "addpayer", then: () => { delete keptNames.addpayer; ticks.delete("addpayer"); } });
+    if (r && !r.ok && r.mine) showSameCustomer("addpayer", "ap", r.data);
   },
   // The job page's way to what its client is missing: that client's card, opened.
   "open-client-card": (el, id) => {

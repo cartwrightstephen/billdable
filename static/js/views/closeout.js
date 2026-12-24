@@ -246,21 +246,20 @@ export const actions = {
     const body = { ...(el.dataset.inv ? { invoice_id: el.dataset.inv } : {}), ...(el.dataset.release ? { release_id: el.dataset.release } : {}), ...(kind ? { kind } : {}) };
     const said = {};
     let r = await post(`/api/jobs/${id}/waiver`, { ...body, check_only: true }, { quiet: true, ownRefusal: true });
-    while (r && r.data && r.data.look_warning) {
+    while (r && r.mine && r.data && r.data.look_warning) {
       if (!(await askConfirm(r.data.error, r.data.confirm_label || "I opened it and it's right", true))) return;
       said.looked_at = r.data.record_id;
       r = await post(`/api/jobs/${id}/waiver`, { ...body, ...said, check_only: true }, { quiet: true, ownRefusal: true });
     }
     // Anything else it can't go for, or a check that didn't come back: say why and stop. The send
     // only ever follows the confirm.
-    if (!r || !r.ok) { if (r && r.status === 409) showRefused(r.data, el); return; }
+    if (!r || !r.ok) { if (r && r.status === 409 && r.mine) showRefused(r.data, el); return; }
     if (j) {
       const row = waiverRows(j).find(x => x.due && rowId(x) === key) || waiverRows(j).find(x => x.due);
       const what = row ? `${unesc(row.label)}${row.amount != null ? ", " + money(row.amount) : ""}` : j.name;
       if (!(await askConfirm(`Email the signed ${waiverTypeWords(kind || (row && row.kind) || "")} waiver for ${what} to ${sendsTo(j)}?`, "Send the waiver"))) return;
     }
-    const sent = await post(`/api/jobs/${id}/waiver`, { ...body, ...said });
-    if (sent && sent.ok) clearForm(`waiver-${key}`);
+    await post(`/api/jobs/${id}/waiver`, { ...body, ...said }, { then: () => clearForm(`waiver-${key}`) });
   },
   // All of the retainage, or the part typed in the box, once the job is done (M24).
   "retainage": async (el, id) => {

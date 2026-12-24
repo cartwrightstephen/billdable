@@ -3,17 +3,18 @@
 // what is waiting and everything received (C1); the file and paste boxes are on Import (data.js).
 import { esc, unesc, escDeep, money, fmtDate } from "../format.js";
 import { RECORD_KINDS, FILE_KINDS, SOURCE_LABELS, defaultJobId, jobFilterOptions, jobFilterShown, finalPayAppConfirm } from "../jobs.js";
-import { readJson, setNetBanner, inBatches, postJson, sendFile, UNSURE } from "../net.js";
+import { readJson, setNetBanner, inBatches, postJson, sendFile, UNSURE, getJson } from "../net.js";
 import { askConfirm } from "../dom.js";
 import { webcalUrl } from "../calendar.js";
 import { jobsInOrder, choiceJobs, choiceLine, pasteGuess, inboxPicks, inboxKindPick } from "../inbox.js";
 import { termText } from "../terms.js";
-import { draftValue, clearForm } from "../forms.js";
+import { draftValue, clearForm, stillOn } from "../forms.js";
 import { state, me, currentView, currentJobId, clearSession, onSessionEnd, formOpen } from "../state.js";
-import { load, toast, renderLanding, render, clearJobDetails, post, setState, DEMO_COMPANY_ID, emptyState, nav, listPage, listWaiting, can, may, fileLink, HIDDEN_TEXT_WORDS } from "../app-core.js";
+import { load, toast, renderLanding, render, clearJobDetails, post, setState, DEMO_COMPANY_ID, emptyState, nav, listPage, listWaiting, can, may, fileLink, HIDDEN_TEXT_WORDS, notSaved, LEFT, runAction } from "../app-core.js";
 import { moreButton } from "../dom.js";
 import { printSheet } from "./communications.js";
 import { stageRecordFiles, rememberDailyJob } from "./daily.js";
+import { nameOf } from "../savenames.js";
 
 // The confirm for "Mark job done" from a message. With an earlier pay app unpaid the final pay app
 // needs a reason (Stephen, 10 Nov, decision 6), asked on the job's Final pay app form.
@@ -498,9 +499,9 @@ export const actions = {
     // Which job? on Import: filed straight onto it; Not sure waits in the Inbox.
     const jobId = el.dataset.job || inboxUploadJob();
     if (!text.trim()) { toast("Paste some text first."); return; }
-    const ok = await postImport("/api/import/text" + (jobId ? "?file=1" : ""), { text, source, job_id: jobId });
+    const here = stillOn("paste"), ok = await postImport("/api/import/text" + (jobId ? "?file=1" : ""), { text, source, job_id: jobId });
     // Added: the box and its kind start over, as for the next paste.
-    if (ok) { clearForm("paste"); const box = document.querySelector("#paste-text"); if (box) box.value = ""; render(); }
+    if (ok && here()) { clearForm("paste"); const box = document.querySelector("#paste-text"); if (box) box.value = ""; render(); }
   },
   "inbox-file": async (el) => {
     const itemId = el.dataset.item;
@@ -533,26 +534,28 @@ export const actions = {
   "inbox-dismiss": async (el) => {
     const id = el.dataset.item;
     const r = await post(`/api/inbox/${id}/dismiss`, {}, { quiet: true });
-    if (r && r.ok) toast("Dismissed.", { label: "Undo", run: () => post(`/api/inbox/${id}/undo`) });
+    if (r && r.ok && r.mine) toast("Dismissed.", { label: "Undo", run: () => runAction(() => post(`/api/inbox/${id}/undo`), el) });
   },
   // The message may only sound like the job is done: filing it is the other way out.
   "inbox-mark-done": async (el) => {
     const it = (state.inbox || []).find(x => x.id === el.dataset.item);
     const j = it && state.jobs.find(x => x.id === it.says_done_job_id);
-    const res = j ? await fetch(`/api/jobs/${encodeURIComponent(j.id)}/final-preview`).catch(() => null) : null;
-    const preview = res && res.ok ? await res.json() : null;
+    const here = stillOn(), res = j ? await getJson(`/api/jobs/${encodeURIComponent(j.id)}/final-preview`) : null;
+    if (!here()) { toast(notSaved(nameOf(`/api/jobs/${(j || {}).id}/done`).what, [LEFT], "drafted")); return; }
+    const preview = res && res.ok ? res.data : null;
     const words = preview ? inboxDoneConfirm(j, preview)
       : { text: `Record ${unesc(j ? j.name : "the job")} as finished? ${termText("This bills the rest of the contract on a final pay app.")}`, button: termText("Final pay app") };
     const answer = await askConfirm(words.text, words.button, false, "Just file the message");
     if (!answer) return;
     if (answer === "alt") { if (it) await post(`/api/inbox/${it.id}/file`, { job_id: it.says_done_job_id, kind: cardKind(it.id) }); return; }
-    const r = await post(`/api/inbox/${el.dataset.item}/mark-done`, { kind: cardKind(el.dataset.item) });
-    const item = r && r.ok && (state.inbox || []).find(x => x.id === el.dataset.item);
-    if (!item) return;
-    nav("job", item.filed_job_id);
-    // An earlier pay app unpaid (decision 6): the server filed the message and left the job open,
-    // so the Final pay app form opens here for the reason.
-    if (doneFormNeeded(state.jobs.find(x => x.id === item.filed_job_id))) { formOpen.done = true; render(); }
+    await post(`/api/inbox/${el.dataset.item}/mark-done`, { kind: cardKind(el.dataset.item) }, { then: () => {
+      const item = (state.inbox || []).find(x => x.id === el.dataset.item);
+      if (!item) return;
+      nav("job", item.filed_job_id);
+      // An earlier pay app unpaid (decision 6): the server filed the message and left the job open,
+      // so the Final pay app form opens here for the reason.
+      if (doneFormNeeded(state.jobs.find(x => x.id === item.filed_job_id))) formOpen.done = true;
+    } });
   },
   "inbox-undo": (el) => post(`/api/inbox/${el.dataset.item}/undo`),
   // One row of Everything received on paper: who, when, how it came in, what became of it, its text and files.

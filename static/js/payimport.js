@@ -11,6 +11,10 @@ export const canRecord = (row) => Boolean(row.job_id && row.invoice_id);
 // Rows that get the pay-app select instead of a pill.
 export const needsPick = (row) => ["pick one", "no match", "not recorded"].includes(row.status) && (row.candidates || []).length > 0;
 
+// Why the row is as it is, and the payment recorded elsewhere that may be the same money (`also`, its
+// own field, so it stays on both lines of a split and on a row the server refused).
+export const whyText = (row) => [row.reason, row.also].filter(Boolean).join(" ");
+
 // A pay app picked from the row's select (its index in row.candidates); "" clears the pick.
 export function pickPayApp(row, index) {
   const c = index === "" || index == null ? null : (row.candidates || [])[+index];
@@ -44,6 +48,7 @@ export function picksFrom(rows, raw = (v) => v) {
       // Told it may be a payment already recorded, and a pay app picked all the same: another one.
       separate: Boolean(row.told && row.picked) || undefined,
       chosen: Boolean(row.qbo_id && (row.picked || row.chosen)) || undefined,   // a pay app QuickBooks may not have it on
+      named: Boolean(row.named_id && row.named_id === row.invoice_id) || undefined,   // its own words name this pay app
       reference: raw(row.ref), date: row.date, qbo_id: row.qbo_id ? raw(row.qbo_id) : undefined,
       // The whole QuickBooks payment: both lines of a split keep the id, and the server records up to this.
       qbo_total_cents: row.qbo_id ? row.qbo_total_cents : undefined }));

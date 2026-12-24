@@ -152,13 +152,11 @@ async function earlierSave(jobId) {
   const app = { number: v.number_1, period_to: v.period_to_1, lines, retainage: v.retainage_1 ? (centsFrom(v.retainage_1).cents / 100).toFixed(2) : "",
     paid: v.paid_1 ? (centsFrom(v.paid_1).cents / 100).toFixed(2) : "", paid_on: v.paid_on_1 || "",
     ...(sheet ? { sheet: { to_date_cents: sheet.to_date_cents, retainage_cents: sheet.retainage_cents } } : {}) };
-  const r = await post(`/api/jobs/${jobId}/earlier-payapps`, earlierMode === "summary" ? { summary: app } : { payapps: [app] }, { formKey: "earlier" });
-  if (r && r.ok) {
-    clearForm("earlier");
+  const summary = earlierMode === "summary";
+  await post(`/api/jobs/${jobId}/earlier-payapps`, summary ? { summary: app } : { payapps: [app] }, { formKey: "earlier", then: () => {
     carried = null;
-    if (earlierMode === "summary") formOpen.earlier = false;
-    render();
-  }
+    if (summary) formOpen.earlier = false;
+  } });
 }
 
 // ---------- retainage by line, and for this pay app ----------
@@ -275,22 +273,20 @@ export const actions = {
     const key = `payret-${el.dataset.inv}`;
     const pct = el.dataset.clear ? "" : (formValues(key).pct || "").replace(/%$/, "");
     if (!el.dataset.clear && !/^\d{1,2}$/.test(pct)) { refuseForm(key, { pct: "Enter a whole percent from 0 to 20." }); return; }
-    const r = await post(`/api/jobs/${id}/payapp-retainage`, { pct }, { formKey: key });
-    if (r && r.ok) {
+    await post(`/api/jobs/${id}/payapp-retainage`, { pct }, { formKey: key, then: () => {
       const draft = (state.jobs.find(x => x.id === id)?.invoices || []).find(i => ["draft", "awaiting_approval"].includes(i.status));
       if (draft) nav("payapp-detail", id, draft.id, { replace: true });
-    }
+    } });
   },
   "retainage-release": async (el, id) => {
     const v = formValues("retrelease");
     const amount = v.amount_cents ? centsFrom(v.amount_cents) : { cents: null, error: "" };
     if (refuseForm("retrelease", amount.error || (amount.cents !== null && amount.cents <= 0) ? { amount_cents: "Enter the retainage to bill in dollars, or leave it blank for all." } : {})) return;
-    const r = await post(`/api/jobs/${id}/retainage-release`, { amount_cents: amount.cents ?? "", stage: v.stage || "final", period_to: v.period_to || "" },
-      { formKey: "retrelease", close: "retrelease" });
-    if (r && r.ok) {
-      const draft = (state.jobs.find(x => x.id === id)?.invoices || []).find(i => ["draft", "awaiting_approval"].includes(i.status));
-      if (draft) nav("payapp-detail", id, draft.id);
-    }
+    await post(`/api/jobs/${id}/retainage-release`, { amount_cents: amount.cents ?? "", stage: v.stage || "final", period_to: v.period_to || "" },
+      { formKey: "retrelease", close: "retrelease", then: () => {
+        const draft = (state.jobs.find(x => x.id === id)?.invoices || []).find(i => ["draft", "awaiting_approval"].includes(i.status));
+        if (draft) nav("payapp-detail", id, draft.id);
+      } });
   },
   // "Yes" to "Any stored materials received this period to bill?": the Progress pay app page,
   // at the first stored materials box.

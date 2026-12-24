@@ -5,8 +5,9 @@
 import { money, fmtDate, unesc, escDeep } from "../format.js";
 import { field, formErrorLine, formValues, refuseForm, clearForm } from "../forms.js";
 import { formOpen, state, onSessionEnd } from "../state.js";
-import { render, post, may, toast, showRefused } from "../app-core.js";
+import { render, post, may, toast, showRefused, notSaved, about } from "../app-core.js";
 import { askConfirm } from "../dom.js";
+import { nameOf } from "../savenames.js";
 
 let asking = null;   // the payment whose confirm is open: {key, changes} (escaped)
 onSessionEnd(() => { asking = null; });
@@ -15,9 +16,12 @@ onSessionEnd(() => { asking = null; });
 // person says whether they are two.
 export async function postAsking(path, body, opts = {}) {
   const r = await post(path, body, { ...opts, ownRefusal: true });
-  if (!r || r.status !== 409) return r;
+  if (!r || r.status !== 409 || !r.mine) return r;   // gone on since: post has said it isn't recorded
   if (!r.data.same_payment) { if (!Object.keys(r.data.fields || {}).length || !opts.formKey) showRefused(r.data); return r; }
-  return (await askConfirm(r.data.error, "It's another payment")) ? post(path, { ...body, separate: true }, opts) : r;
+  const { what } = nameOf(path, body);
+  if (await askConfirm(about(what, r.data.error), "It's another payment")) return post(path, { ...body, separate: true }, opts);
+  toast(notSaved(what, [], "recorded"));
+  return r;
 }
 
 const keyOf = (j, p) => `takeoff-${j.id}-${p.id}`;
@@ -82,22 +86,20 @@ export const actions = {
   "takeoff-open": async (el, id) => {
     const { j, p, retainage } = find(el);
     if (!p) return;
-    const r = await post(`/api/jobs/${id}/payment-take-off`, { payment_id: unesc(p.id), retainage, check_only: true }, { quiet: true });
-    if (!r || !r.ok) return;
     const key = keyOf(j, p);
-    asking = { key, changes: escDeep(r.data.take_off.changes) };
-    clearForm(key);
-    formOpen[key] = true;
-    render();
-    document.getElementById(`${key}-reason`)?.focus();
+    const r = await post(`/api/jobs/${id}/payment-take-off`, { payment_id: unesc(p.id), retainage, check_only: true }, { quiet: true, looks: true, then: (d) => {
+      asking = { key, changes: escDeep(d.take_off.changes) };
+      clearForm(key);
+      formOpen[key] = true;
+    } });
+    if (r && r.ok) document.getElementById(`${key}-reason`)?.focus();
   },
   "takeoff-save": async (el, id) => {
     const { j, p, retainage } = find(el);
     if (!p) return;
     const key = keyOf(j, p), v = formValues(key);
     if (refuseForm(key, (v.reason || "").trim() ? {} : { reason: "Enter why it comes off, like the check bounced." })) return;
-    const r = await post(`/api/jobs/${id}/payment-take-off`, { payment_id: unesc(p.id), retainage, reason: v.reason }, { formKey: key, close: key, quiet: true });
-    if (r && r.ok) { asking = null; toast("Payment taken off."); }
+    await post(`/api/jobs/${id}/payment-take-off`, { payment_id: unesc(p.id), retainage, reason: v.reason }, { formKey: key, close: key, said: "Payment taken off.", then: () => { asking = null; } });
   },
   "takeoff-cancel": (el) => { formOpen[el.dataset.form] = false; asking = null; clearForm(el.dataset.form); render(); },
   "takeoff-again": async (el, id) => {

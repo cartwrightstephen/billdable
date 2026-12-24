@@ -6,17 +6,18 @@
 // on the Dashboard's To do (reminders.py, kind "compliance").
 // complianceSendWarningHtml is the soft gate the pay app page shows above Approve & send: the
 // client needs a certificate of insurance and the one on file has expired. It never blocks.
-import { unesc, escDeep, fmtDate } from "../format.js";
+import { esc, unesc, escDeep, fmtDate } from "../format.js";
 import { askConfirm } from "../dom.js";
 import { postUnlessWaiverOut } from "./waiversigned.js";
-import { field, formErrorLine, formValues, clearForm, tickBox, keptFileInput, chosenFile } from "../forms.js";
+import { field, formErrorLine, formValues, clearForm, tickBox, keptFileInput, chosenFile, stillOn, draftValue } from "../forms.js";
 import { readJson, sendFile, setNetBanner, ALREADY } from "../net.js";
 import { state, me, currentView, onSessionEnd } from "../state.js";
-import { post, render, toast, can, moreDetails, dayHeader, TRY_AGAIN } from "../app-core.js";
+import { post, runAction, render, toast, can, moreDetails, dayHeader, TRY_AGAIN } from "../app-core.js";
 
 let data = null;        // GET /api/compliance, escaped (escDeep)
 let loadedFor = null;   // the state it was asked for: a change answers with a new state, so it is asked again
 let asking = false;
+let sent = 0, had = 0;  // the saves made here, numbered as they were tapped, and the last one whose answer is in data
 let failedAt = 0;       // when it last couldn't be loaded, 0 once it was: the page offers Try again
 
 onSessionEnd(() => { data = null; loadedFor = null; failedAt = 0; });
@@ -39,6 +40,15 @@ export async function loadCompliance(force = false) {
   } catch (_) { setNetBanner(true); }
   finally { asking = false; }
   if (!ok) { failedAt = Date.now(); if (currentView === "compliance") render(); }
+}
+
+// Every change made here: its answer carries the page's data (took). One that comes after a later change's
+// answer doesn't have that one in it, so the page asks again. What may follow the save is post's (app-core.js).
+async function save(path, body, opts, how = post) {
+  const n = ++sent, r = await how(path, body, opts);
+  if (!r || !r.ok) return r;
+  if (n > had) { had = n; took(r.data); render(); } else await loadCompliance(true);
+  return r;
 }
 
 // A change's answer carries the page's data (server.py ctx.reply["compliance"]).
@@ -174,14 +184,15 @@ function deadlineRow(j, r, edit) {
   const doneable = ["due_soon", "upcoming", "passed"].includes(r.status) || (r.status === "waiting" && r.note);
   // Each waiver's affidavit is its own: its buttons say which (r.waiver), and one typed here can be ended here.
   const at = `data-job="${j.job_id}" data-key="${r.key}"${r.waiver ? ` data-waiver="${r.waiver}"` : ""}`, id = `lien-done-${j.job_id}-${r.key}${r.waiver ? `-${r.waiver.replace(/[^\w-]/g, "-")}` : ""}`;
+  const row = `row-${id}`;   // each row is a form of its own: its save touches nothing typed in another
   const about = r.about ? `, ${r.about}` : "";
   return `<tr${r.waiver ? ` data-waiver-row="${r.waiver}"` : ""}>
     <td><strong>${r.label}</strong>${r.about ? `<div><strong>${r.about}</strong></div>` : ""}<div class="sub">${r.cite}</div>${r.help ? `<div class="sub">${r.help}</div>` : ""}${r.note ? `<div class="sub">${r.note}</div>` : ""}</td>
     <td>${when}${r.from_on ? `<div class="sub">From ${r.from}${r.waiver ? "" : ","} ${fmtDate(r.from_on)}</div>` : ""}</td>
     <td>${pill(LIEN_PILL, r.status, extra)}</td>
     <td>${edit ? (r.status === "done" || r.status === "skipped"
-      ? `<button class="btn small secondary" data-action="compliance-lien-undo" ${at} aria-label="Undo${about}">Undo</button>`
-      : doneable ? `<div class="compliance-done"><input type="date" id="${id}" aria-label="Day ${r.label} was done${about}">
+      ? `<div data-form-key="${row}">${formErrorLine(row)}<button class="btn small secondary" data-action="compliance-lien-undo" ${at} aria-label="Undo${about}">Undo</button></div>`
+      : doneable ? `<div class="compliance-done" data-form-key="${row}">${formErrorLine(row)}<input type="date" id="${id}" data-field="done_on" value="${esc(draftValue(row, "done_on"))}" aria-label="Day ${r.label} was done${about}">
           <button class="btn small secondary" data-action="compliance-lien-done" ${at}>Done on</button>
           <button class="btn small secondary" data-action="compliance-lien-skip" ${at}>Not doing</button>${r.typed ? `
           <button class="btn small secondary" data-action="compliance-waiver-ended" ${at}>Paid or given back</button>` : ""}</div>` : "") : ""}</td>
@@ -214,7 +225,7 @@ const askOwnerHtml = (j) => !j.ask_owner || j.public ? "" : `<p class="notice li
 function bondHtml(j, edit) {
   if (!j.public) return "";
   const id = `bond-${j.job_id}`;
-  return `<div class="lien-bond" id="${id}"><h3>Public job: the payment bond</h3>
+  return `<div class="lien-bond" id="${id}" data-form-key="${id}"><h3>Public job: the payment bond</h3>
     <p class="sub">${j.bond_note || ""}</p>
     ${!j.owner ? `<p class="sub">Say below which kind of public owner it is.</p>` : ""}
     <ul class="plain-list">${(j.bond || []).map(b => `<li><label class="terms-check"><input type="checkbox" id="${id}-${b.key}" data-bond-step data-job="${j.job_id}" data-key="${b.key}"${b.done ? " checked" : ""}${edit ? "" : " disabled"}> ${b.text}</label></li>`).join("")}</ul></div>`;
@@ -230,7 +241,7 @@ function laterWorkHtml(j, edit) {
   const e = j.earlier_lien;
   return `<div class="notice lien-later" role="note"><strong>Work recorded after the job was marked done</strong>
     <p class="sub">A later repair or warranty visit may not count as your last day of work, so the lien date stays on the earlier day until you say what the visit was for. The earlier date is the safer one to file by.</p>
-    <ul class="plain-list">${later.map(r => `<li><div>${fmtDate(r.day)}${r.text ? `: ${r.text}` : ""}</div><div class="form-inline">${r.as ? `<span class="sub">${said[r.as]}, said by ${r.by}.</span>${edit ? button(r, "") : ""}`
+    <ul class="plain-list">${later.map(r => `<li><div>${fmtDate(r.day)}${r.text ? `: ${r.text}` : ""}</div><div class="form-inline" data-form-key="later-${r.id}">${r.as ? `<span class="sub">${said[r.as]}, said by ${r.by}.</span>${edit ? button(r, "") : ""}`
       : edit ? button(r, "contract") + button(r, "repair") : `<span class="sub">Someone who can edit jobs needs to say what it was for.</span>`}</div></li>`).join("")}</ul>
     ${e ? `<p><strong>Before the later visit, the lien was to be filed by ${fmtDate(e.file_by)}</strong> (last work ${fmtDate(e.last_on)}). File by that day if you can.</p>` : ""}</div>`;
 }
@@ -254,7 +265,7 @@ export function jobLienCard(j, edit) {
     </div><button class="btn small" data-action="compliance-lien-save" data-job="${j.job_id}">Save dates</button></div>` : "";
   // The day to file by is the server's one sentence (liens.affidavit_day_words), as on the To Do.
   const clocks = (j.waiver_clocks || []).length ? `<div class="sub waiver-clocks">Waivers out with the client, still unpaid:<ul class="plain-list">${j.waiver_clocks.map(c => `<li>${c.what}${c.pulled_back ? " (pulled back)" : ""}, ${c.went || "sent"} ${fmtDate(c.sent_on)}, takes effect ${fmtDate(c.takes_effect)} unless you file an affidavit of nonpayment. ${c.words || ""}${c.date_known === false ? " Sooner if the date on the waiver is earlier: enter it on the pay app." : ""}</li>`).join("")}</ul></div>` : "";
-  const ended = (j.typed_ended || []).map(t => `<p class="sub">Waiver dated ${fmtDate(t.dated_on)}: paid or given back, recorded by ${t.by}. ${edit ? `<button class="btn small secondary" data-action="compliance-waiver-ended" data-back="1" data-job="${j.job_id}" data-waiver="${t.waiver}">Undo</button>` : ""}</p>`).join("");
+  const ended = (j.typed_ended || []).map(t => `<p class="sub" data-form-key="ended-${j.job_id}-${t.waiver}">Waiver dated ${fmtDate(t.dated_on)}: paid or given back, recorded by ${t.by}. ${edit ? `<button class="btn small secondary" data-action="compliance-waiver-ended" data-back="1" data-job="${j.job_id}" data-waiver="${t.waiver}">Undo</button>` : ""}</p>`).join("");
   const shown = (j.deadlines || []).filter(r => !r.public);
   const body = !j.supported
     ? `<p class="sub">${j.state ? `Lien deadlines for ${j.state} aren't in Duracash yet.` : "Add the job's state to see its lien deadlines."} Only Georgia so far.</p>`
@@ -292,36 +303,31 @@ export function waiverBox(typed, shown) {
   return { waiver_signed_on: typed.waiver_signed_on, waiver_was: shown, ...(typed.waiver_another ? { waiver_another: true } : {}) };
 }
 
-function liensBody(jobId, change) {
-  const j = (data.jobs || []).find(x => x.job_id === jobId);
-  const saved = (j && j.saved) || {};
-  const typed = document.querySelector(`[data-form-key="lien-${jobId}"]`) ? formValues(`lien-${jobId}`) : {};
-  const body = { state: "", tier: "", owner: "", first_furnished_on: "", last_furnished_on: "", noc_filed_on: "", contest_received_on: "" };
-  for (const k of Object.keys(body)) body[k] = k in typed ? typed[k] : unesc(saved[k] || "");
-  body.done = Object.fromEntries(Object.entries(saved.done || {}).map(([k, v]) => [unesc(k), unesc(v)]));
-  body.skipped = (saved.skipped || []).map(unesc);
-  if (change) change(body);   // a button on one row: the waiver date box stays out of it
-  else Object.assign(body, waiverBox(typed, unesc(saved.waiver_signed_on || "")));
-  return body;
+// seen: which save of these answers the page was showing, so the same tap after they changed is another save, not the
+// one before sent again (sends.js).
+const savedOf = (el) => (data.jobs || []).find(x => x.job_id === unesc(el.dataset.job))?.saved || {};
+const liensAt = (el) => `/api/compliance/liens/${encodeURIComponent(unesc(el.dataset.job))}`;
+// Save dates: the form's boxes, whole.
+function saveLiens(el) {
+  const key = `lien-${unesc(el.dataset.job)}`, saved = savedOf(el), typed = formValues(key);
+  const body = { seen: saved.turn || 0 };
+  for (const k of ["state", "tier", "owner", "first_furnished_on", "last_furnished_on", "noc_filed_on", "contest_received_on"]) body[k] = k in typed ? typed[k] : unesc(saved[k] || "");
+  return save(liensAt(el), { ...body, ...waiverBox(typed, unesc(saved.waiver_signed_on || "")) }, { formKey: key }, postUnlessWaiverOut);
 }
-
-// One waiver's affidavit, or its end.
-const markWaiver = (el, change) => (b) => { b.affidavit = { waiver: unesc(el.dataset.waiver), ...change }; };
-
-async function saveLiens(el, change) {
-  const jobId = unesc(el.dataset.job);
-  const key = `lien-${jobId}`;
-  const r = await postUnlessWaiverOut(`/api/compliance/liens/${encodeURIComponent(jobId)}`, liensBody(jobId, change), { formKey: key });
-  if (r && r.ok) { took(r.data); render(); }
-}
+// One row's button, or one step of the bond checklist: only that goes (row: the server keeps all else as it is saved),
+// so what is typed in the boxes below stays typed, and two rows marked one after the other are both kept.
+const saveRow = (el, change) => save(liensAt(el), { row: true, seen: savedOf(el).turn || 0, ...change }, { formKey: el.closest("[data-form-key]").dataset.formKey });
+const mark = (el, change) => saveRow(el, el.dataset.waiver ? { affidavit: { waiver: unesc(el.dataset.waiver), ...change } } : { mark: { key: unesc(el.dataset.key), ...change } });
 
 // A step ticked on the bond checklist. A change, not a data-action: that click is taken over, and the tick with it.
 if (typeof document !== "undefined" && document.addEventListener) document.addEventListener("change", (e) => {
   const el = e.target;
   if (!el || !el.dataset || el.dataset.bondStep === undefined) return;
-  const had = ((data.jobs || []).find(x => x.job_id === unesc(el.dataset.job))?.bond || []).filter(b => b.done).map(b => unesc(b.key));
-  const key = unesc(el.dataset.key), on = el.checked;
-  saveLiens(el, b => { b.bond = [...had.filter(k => k !== key), ...(on ? [key] : [])]; });
+  const on = el.checked;
+  runAction(async () => {
+    const r = await saveRow(el, { bond_step: { key: unesc(el.dataset.key), on } });
+    if (!r || !r.ok) el.checked = !on;   // not saved: as it was
+  }, el);
 });
 
 export const actions = {
@@ -331,75 +337,58 @@ export const actions = {
     const body = formValues(f);
     body.additional_insured = !!body.additional_insured;
     const file = chosenFile(f, "file");   // read before the save, which forgets the form
-    const r = await post("/api/compliance/docs", body, { formKey: f, quiet: true });
+    // The form is empty and shut from here on, so the next document can be typed while this one's file goes up.
+    const r = await save("/api/compliance/docs", body, { formKey: f, said: file ? "Saved. Sending its file…" : "Saved", then: () => { moreDetails["cdoc-add"] = false; } });
     if (!r || !r.ok) return;
-    took(r.data);
     if (file) {
       const up = await sendFile(`/api/compliance/docs/${encodeURIComponent(r.data.doc_id)}/file`, file, file.name);
-      if (!up.ok) { toast(`Saved, but the file didn't upload: ${up.data.error || "try again"}`); await loadCompliance(true); return; }
+      if (!up.ok) { toast(`${body.holder ? `The document for ${body.holder} is saved` : "The document is saved"}, but its file didn't upload: ${up.data.error || "Try again."}`); await loadCompliance(true); return; }
       took(up.data);
+      toast(`${file.name} uploaded.`);
     }
-    clearForm(f);
-    moreDetails["cdoc-add"] = false;
-    toast("Saved");
     render();
   },
   "compliance-upload": async (el) => {
     const form = `cfile-${el.dataset.id}`;
     const file = chosenFile(form, "file");
     if (!file) { toast("Choose the file first."); document.getElementById(`cdoc-file-${el.dataset.id}`)?.focus(); return; }
-    const r = await sendFile(`/api/compliance/docs/${encodeURIComponent(unesc(el.dataset.id))}/file`, file, file.name);
+    const here = stillOn(form), r = await sendFile(`/api/compliance/docs/${encodeURIComponent(unesc(el.dataset.id))}/file`, file, file.name);
     if (!r.ok) { toast(r.data.error || "The file didn't upload."); return; }
-    clearForm(form);
+    if (here()) clearForm(form);
     took(r.data);
     toast(r.data.repeated ? ALREADY : "Uploaded");
     render();
   },
   "compliance-delete-doc": async (el) => {
     if (!(await askConfirm("Delete this document and its file? This can't be undone.", "Delete", true))) return;
-    const r = await post(`/api/compliance/docs/${encodeURIComponent(unesc(el.dataset.id))}/delete`, {});
-    if (r && r.ok) { took(r.data); render(); }
+    await save(`/api/compliance/docs/${encodeURIComponent(unesc(el.dataset.id))}/delete`, {});
   },
   "compliance-add-req": async () => {
     const f = "creq-new";
     const body = formValues(f);
     body.additional_insured = !!body.additional_insured;
-    const r = await post("/api/compliance/requirements", body, { formKey: f });
-    if (r && r.ok) { took(r.data); moreDetails["creq-add"] = false; render(); }
+    await save("/api/compliance/requirements", body, { formKey: f, then: () => { moreDetails["creq-add"] = false; } });
   },
   "compliance-delete-req": async (el) => {
-    const r = await post(`/api/compliance/requirements/${encodeURIComponent(unesc(el.dataset.id))}/delete`, {});
-    if (r && r.ok) { took(r.data); render(); }
+    await save(`/api/compliance/requirements/${encodeURIComponent(unesc(el.dataset.id))}/delete`, {});
   },
   "compliance-settings": async () => {
     const f = "csettings";
     const days = String(formValues(f).remind_days || "").split(/[,\s]+/).filter(Boolean);
-    const r = await post("/api/compliance/settings", { remind_days: days }, { formKey: f });
-    if (r && r.ok) { took(r.data); render(); }
+    await save("/api/compliance/settings", { remind_days: days }, { formKey: f });
   },
   "compliance-doc-checked": async (el) => {
     const f = `cdoc-check-${el.dataset.id}`;
-    const r = await post(`/api/compliance/docs/${encodeURIComponent(unesc(el.dataset.id))}/checked`, formValues(f), { formKey: f });
-    if (r && r.ok) { took(r.data); render(); }
+    await save(`/api/compliance/docs/${encodeURIComponent(unesc(el.dataset.id))}/checked`, formValues(f), { formKey: f });
   },
   "compliance-lien-save": (el) => saveLiens(el),
-  "compliance-later-work": (el) => saveLiens(el, b => { b.later_work = { [unesc(el.dataset.record)]: el.dataset.as }; }),
-  "compliance-waiver-ended": (el) => saveLiens(el, markWaiver(el, { ended: !el.dataset.back })),
+  "compliance-later-work": (el) => saveRow(el, { later_work: { [unesc(el.dataset.record)]: el.dataset.as } }),
+  "compliance-waiver-ended": (el) => mark(el, { ended: !el.dataset.back }),
   "compliance-lien-done": (el) => {
-    const key = unesc(el.dataset.key);
     const day = el.parentElement.querySelector('input[type="date"]')?.value || "";
-    if (!day) { toast("Enter the day it was done."); return; }
-    if (el.dataset.waiver) return saveLiens(el, markWaiver(el, { filed_on: day }));
-    return saveLiens(el, b => { b.done[key] = day; b.skipped = b.skipped.filter(k => k !== key); });
+    if (!day) { toast("Enter the day it was done."); return null; }
+    return mark(el, { filed_on: day });
   },
-  "compliance-lien-skip": (el) => {
-    const key = unesc(el.dataset.key);
-    if (el.dataset.waiver) return saveLiens(el, markWaiver(el, { skip: true }));
-    return saveLiens(el, b => { if (!b.skipped.includes(key)) b.skipped.push(key); });
-  },
-  "compliance-lien-undo": (el) => {
-    const key = unesc(el.dataset.key);
-    if (el.dataset.waiver) return saveLiens(el, markWaiver(el, { undo: true }));
-    return saveLiens(el, b => { delete b.done[key]; b.skipped = b.skipped.filter(k => k !== key); });
-  },
+  "compliance-lien-skip": (el) => mark(el, { skip: true }),
+  "compliance-lien-undo": (el) => mark(el, { undo: true }),
 };

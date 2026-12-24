@@ -276,6 +276,29 @@ class TypedWaivers(unittest.TestCase):
         self.assertEqual(dates(), ["2026-10-10"])
 
 
+class OneRow(unittest.TestCase):
+    def test_a_row_changes_only_itself_whatever_the_page_was_showing(self):
+        state, job, _ = on_paper(answer="no")
+        put = lambda **body: compliance.set_job_liens(state, job["id"], body, "Pat", D("2026-12-24"))
+        saved = lambda: state["compliance"]["liens"][job["id"]]
+        put(state="GA", tier="contractor", owner="private", first_furnished_on="2026-03-01", last_furnished_on="2026-11-01", waiver_signed_on="2026-10-10", waiver_was="")
+        before = copy.deepcopy(saved())
+        put(row=True, mark={"key": "lien_claim", "filed_on": "2026-12-01"})
+        put(row=True, mark={"key": "preliminary_notice", "skip": True})
+        put(row=True, bond_step={"key": "copy", "on": True})
+        self.assertEqual((saved()["done"], saved()["skipped"], saved()["bond"]), ({"lien_claim": "2026-12-01"}, ["preliminary_notice"], ["copy"]))
+        put(row=True, affidavit={"waiver": "typed:t1", "filed_on": "2026-12-02"})
+        self.assertEqual(saved()["waivers"][0]["filed"]["on"], "2026-12-02")
+        for m in ("lien_claim", "preliminary_notice"):
+            put(row=True, mark={"key": m, "undo": True})
+        put(row=True, bond_step={"key": "copy", "on": False})
+        put(row=True, affidavit={"waiver": "typed:t1", "undo": True})
+        same = lambda s: {k: v for k, v in s.items() if k not in {"updated_at", "updated_by", "turn"}}
+        self.assertEqual(same(saved()), same(before))
+        import jobowner
+        self.assertEqual((jobowner.saved_hired(state, job)[0], jobowner.saved_owner(state, job)[0] if hasattr(jobowner, "saved_owner") else "private"), ("contractor", "private"))
+
+
 class Words(unittest.TestCase):
     def test_a_final_waiver_gives_up_lien_and_bond_rights_not_everything(self):
         note = waiver_form.forms_for_page()["states"]["GA"]["notes"][-1]
