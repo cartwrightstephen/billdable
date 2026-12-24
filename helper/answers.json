@@ -2368,6 +2368,47 @@
       "follow_ups": [
         "What should I do today?"
       ]
+    },
+    {
+      "id": "prompt-pay",
+      "category": "Money",
+      "questions": [
+        "What is the Georgia Prompt Pay Act?",
+        "When does the GC have to pay me in Georgia?",
+        "Can I charge interest on a late pay app?",
+        "Where do I enter when the GC was paid?",
+        "How is late interest worked out?"
+      ],
+      "keywords": [
+        "prompt pay",
+        "prompt pay act",
+        "late interest",
+        "interest on a late",
+        "when the gc was paid"
+      ],
+      "answer": "On a sent pay app for a Georgia job, the Georgia prompt pay card shows when payment is due, the days late and an interest estimate. Hired by a general contractor, the clock starts the day their bank got the money for your work, so enter that day on the card; the day you sent the pay app never starts it. First answer the few questions on the job page's Georgia prompt pay card, like who owns the property and what your contract says. Interest is an estimate, and it is $0 unless a notice about interest went with the pay app. Accepting a payment may end your right to interest on it. It is not legal advice; talk to a Georgia attorney before you rely on the numbers.",
+      "handler": null,
+      "needs_job": false,
+      "actions": [],
+      "follow_ups": []
+    },
+    {
+      "id": "prompt-pay-notice",
+      "category": "Money",
+      "questions": [
+        "How do I put the interest notice on my pay apps?",
+        "Interest notice on pay apps"
+      ],
+      "keywords": [
+        "interest notice"
+      ],
+      "answer": "Settings, Company, 'Print the interest notice on Georgia pay apps'. It is off until someone turns it on, and the wording is waiting for an attorney's approval, so ask yours first. It goes on Georgia pay apps sent from then on; ones already sent don't change. If the notice went another way, like in your own letter, tick that on the pay app's Georgia prompt pay card.",
+      "handler": null,
+      "needs_job": false,
+      "actions": [],
+      "follow_ups": [
+        "What is the Georgia Prompt Pay Act?"
+      ]
     }
   ]
 }

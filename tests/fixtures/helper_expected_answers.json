@@ -549,6 +549,13 @@
   {"q": "is a follow up overdue", "seed": "followups-due", "demo": "followups-due"},
   {"q": "am I late on a follow up", "seed": "followups-due", "demo": "followups-due", "at_198422a": {"seed": "who-owes", "demo": "who-owes"}, "why": "B18: a follow-up or sending being late is the follow-ups answer"},
   {"q": "I'm late sending a pay app", "seed": "followups-due", "demo": "followups-due", "at_198422a": {"seed": "who-owes", "demo": "who-owes"}, "why": "B18: a follow-up or sending being late is the follow-ups answer"},
-  {"q": "is my pay app late to send?", "seed": "followups-due", "demo": "followups-due", "at_198422a": {"seed": "who-owes", "demo": "who-owes"}, "why": "B18: a follow-up or sending being late is the follow-ups answer"}
+  {"q": "is my pay app late to send?", "seed": "followups-due", "demo": "followups-due", "at_198422a": {"seed": "who-owes", "demo": "who-owes"}, "why": "B18: a follow-up or sending being late is the follow-ups answer"},
+  {"q": "What is the Georgia Prompt Pay Act?", "seed": "prompt-pay", "demo": "prompt-pay"},
+  {"q": "When does the GC have to pay me in Georgia?", "seed": "prompt-pay", "demo": "prompt-pay"},
+  {"q": "Can I charge interest on a late pay app?", "seed": "prompt-pay", "demo": "prompt-pay"},
+  {"q": "Where do I enter when the GC was paid?", "seed": "prompt-pay", "demo": "prompt-pay"},
+  {"q": "How is late interest worked out?", "seed": "prompt-pay", "demo": "prompt-pay"},
+  {"q": "How do I put the interest notice on my pay apps?", "seed": "prompt-pay-notice", "demo": "prompt-pay-notice"},
+  {"q": "Interest notice on pay apps", "seed": "prompt-pay-notice", "demo": "prompt-pay-notice"}
  ]
 }
