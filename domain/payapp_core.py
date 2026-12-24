@@ -55,7 +55,7 @@ import sov
 __all__ = [
     "MAX_LINE_RETAINAGE", "RELEASE_STAGES", "line_retainage_pct", "retainage_for", "set_line_retainage", "set_payapp_retainage",
     "import_earlier_payapps", "remove_earlier_payapps", "attach_history_file", "imported_invoices", "qbo_pushable",
-    "draft_retainage_release", "release_drafted_cents", "release_is_final", "final_for", "release_view",
+    "draft_retainage_release", "sheet_takes_line", "release_drafted_cents", "release_is_final", "final_for", "release_view",
     "stored_new_lines", "add_stored_item", "stored_backup_follows", "stored_backup_rows", "payapp_core_view",
     "not_on_release_draft", "not_imported",
 ]
@@ -569,15 +569,19 @@ def _standing_sheet(job: dict[str, Any]) -> list[dict[str, Any]]:
     for inv in sov.live_invoices(job):
         for entry in inv.get("sov_sheet") or inv.get("sov_lines") or []:
             last[entry["line_id"]] = entry
+    # A change order billed while unsigned was its own pay-app line, on no sheet: sov.billed counts
+    # it against its line, as the next progress pay app does, so page 1 and the sheet agree.
+    already = sov.billed(job)
     sheet = []
     for line in sov.lines(job):
         was = last.get(line["id"])
-        to_date = was["to_date_cents"] if was else 0
+        to_date, billed = (was["to_date_cents"] if was else 0), already["by_line"].get(line["id"], 0)
+        to_date = min(to_date, billed) if line["scheduled_cents"] < 0 else max(to_date, billed)
         stored = int((was or {}).get("stored_cents") or 0)
         entry = {
             "line_id": line["id"], "item": line.get("item", ""), "description": line["description"], "unit": line["unit"],
             "rate_cents": line["rate_cents"], "scheduled_cents": line["scheduled_cents"], "qty_milli_this": 0,
-            "qty_milli_to_date": (was or {}).get("qty_milli_to_date", 0), "qty_milli": line["qty_milli"],
+            "qty_milli_to_date": max((was or {}).get("qty_milli_to_date", 0), already["qty_by_line"].get(line["id"], 0)), "qty_milli": line["qty_milli"],
             "amount_cents": 0, "to_date_cents": to_date, "work_to_date_cents": to_date - stored, "prev_work_cents": to_date - stored,
             "work_this_cents": 0, "stored_cents": stored,
         }
@@ -585,6 +589,20 @@ def _standing_sheet(job: dict[str, Any]) -> list[dict[str, Any]]:
             entry["retainage_pct"] = was["retainage_pct"]
         sheet.append(entry)
     return sheet
+
+
+def sheet_takes_line(job: dict[str, Any], invoice: dict[str, Any], line_id: str) -> None:
+    """A schedule line made while this draft stays as it is (a change order signed under a release,
+    or under a draft the client is reviewing) goes on its sheet as it stands, nothing this period."""
+    sheet = invoice.get("sov_sheet")
+    entry = next((e for e in _standing_sheet(job) if e["line_id"] == line_id), None)
+    if not sheet or not entry or any(e["line_id"] == line_id for e in sheet):
+        return
+    entry["field_milli_at_draft"] = sov.field_total(next(l for l in sov.lines(job) if l["id"] == line_id))   # as draft_invoice keeps it
+    release = invoice.get("retainage_release")
+    if release and release["amount_cents"] >= release.get("held_cents", 0):
+        entry["retainage_pct"] = 0   # a release of all that is held holds nothing on any line
+    sheet.append(entry)
 
 
 def draft_retainage_release(state: dict[str, Any], job_id: str, amount_cents: Any = None, stage: str = "final", actor: str = "owner",

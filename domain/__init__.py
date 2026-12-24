@@ -987,6 +987,17 @@ def _redraft(state: dict[str, Any], job: dict[str, Any], open_draft: dict[str, A
     return draft_invoice(state, job["id"], actor="duracash", replaces=open_draft, period_end=period_end or open_draft.get("period_to") or "", notes=notes)
 
 
+def _typed_amounts_undone(job: dict[str, Any], draft: dict[str, Any]) -> bool:
+    """Whether drafting this draft again would drop the amounts typed on it: with them there is
+    nothing to bill, and without them there is (draft_invoice goes back to the suggested ones)."""
+    chosen = draft.get("sov_overrides") or {}
+    if not chosen or not sov.has_sov(job):
+        return False
+    pending = sum(co["amount_cents"] for co in unsigned_cos_in_billing(job))
+    return (sov.with_amounts(job, sov.this_period(job, skip=draft), chosen, skip=draft)["total_cents"] + pending <= 0
+            < sov.this_period(job, skip=draft)["total_cents"] + pending)
+
+
 def _with_client(draft: dict[str, Any] | None) -> bool:
     """The draft went to the client for their review and they haven't answered."""
     return bool(draft and draft.get("pencil_status") == "sent")
@@ -4603,8 +4614,27 @@ def approve_change_order(state: dict[str, Any], job_id: str, co_id: str, actor: 
     # A final draft not sent yet bills what is left, so it follows the change. One with the client
     # stays as they have it; if it goes out over the new total, close_blocker_items says so.
     draft = next((inv for inv in job["invoices"] if inv["status"] in DRAFT_STATUSES), None)
-    if job.get("work_status") == "complete" and draft and not _with_client(draft) and not any(l.get("co_id") == co_id for l in draft.get("lines", [])):
-        _redraft(state, job, draft, f"to follow CO {co['number']}")
+    on_draft = bool(draft) and any(l.get("co_id") == co_id for l in draft.get("lines", []))   # billed on it unsigned: sov.co_rows gives it its row
+    if draft and not on_draft:
+        line_id = f"sov-co-{co['number']}"
+        done = job.get("work_status") == "complete"
+        # A credit comes off the open draft, and a final draft bills what is left: both are drafted
+        # again, keeping the number, paperwork and amounts typed on it. Any other draft bills the
+        # same as before, so it stays, and its sheet gets the new line with nothing this period:
+        # page 1 reads the contract with this change order from now on. So does one that bills no
+        # work (a release), one the client has, and one whose typed amounts the credit would undo.
+        follows = not draft.get("retainage_release") and not _with_client(draft) and (done or (co["amount_cents"] < 0 and sov.has_sov(job)))
+        if follows and _typed_amounts_undone(job, draft):
+            follows = False
+            audit(state, job_id, "draft_kept", f"CO {co['number']}'s credit is more than the amounts typed on {draft['number']} bill, so {draft['number']} stays as it is and the credit comes off the next pay app.", "duracash")
+        if not follows:
+            sheet_takes_line(job, draft, line_id)
+        else:
+            _redraft(state, job, draft, f"to follow CO {co['number']}")
+            if not done and not any(inv["status"] in DRAFT_STATUSES for inv in job["invoices"]):
+                job["sov_replaced_draft"] = draft["id"]
+                audit(state, job_id, "draft_replaced", f"CO {co['number']}'s credit leaves nothing to bill on {draft['number']}, so it comes back when there is more "
+                                                       "to bill, with its number and supporting documents.", "duracash")
     _refresh_draft_gate(job, state)
     return job
 
