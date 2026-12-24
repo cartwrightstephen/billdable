@@ -11,6 +11,7 @@ import { pathFor } from "../routes.js";
 import { localDay } from "../tasks.js";
 import { recordFiles, saidHtml, sayDraftChange } from "./job-record.js";
 import { teamUsers } from "./jobs.js";
+import { checkFields } from "../validate.js";
 import { sendFile } from "../net.js";
 import { draftValue, clearForm, markClass, markHtml, formMarks, field, moneyField, formValues, formErrors, formDraft, refuseForm } from "../forms.js";
 import { termText } from "../terms.js";
@@ -153,7 +154,7 @@ export function crewRows(v, users = []) {
   return out;
 }
 export function crewTotal(rows) {
-  const total = rows.reduce((sum, r) => sum + (sovNum(r.hours) || 0), 0);
+  const total = rows.reduce((sum, r) => sum + Math.max(0, sovNum(r.hours) || 0), 0);
   return +total.toFixed(2);
 }
 function timeSheetHtml(s) {
@@ -171,7 +172,7 @@ function timeSheetHtml(s) {
     return `<div class="crew-row form-grid">
       ${field({ form: "daily", name: `ts_pick_${n}`, id: `daily-ts-pick-${n}`, label: "Crew member", options: rowOptions, value: other && !pick ? OTHER_PERSON : "", attrs: 'data-crew-pick="1"' })}
       ${other ? field({ form: "daily", name: `ts_name_${n}`, id: `daily-ts-name-${n}`, label: "Name", placeholder: "Independent contractor, day labor" }) : ""}
-      ${field({ form: "daily", name: `ts_hours_${n}`, id: `daily-ts-hours-${n}`, label: "Hours", inputmode: "decimal", attrs: 'data-crew-hours="1" pattern="[0-9]*[.]?[0-9]*"' })}
+      ${field({ form: "daily", name: `ts_hours_${n}`, id: `daily-ts-hours-${n}`, label: "Hours", inputmode: "decimal", rule: "hours", attrs: 'data-crew-hours="1"' })}
       ${removeButton("crew", n, "crew member")}
     </div>`;
   }).join("");
@@ -200,6 +201,7 @@ function sectionOpen(s) {
 // Progress photos and anything else to Other documents, each section opened (Yusuf, 10 Nov: the
 // drop area is on New job record only).
 export function stageRecordFiles(files) {
+  if (sending) { toast("The record is still saving. Add these files once it has saved."); return; }
   const list = [...(files || [])];
   const images = list.filter(f => /^image\//.test(f.type || ""));
   const rest = list.filter(f => !/^image\//.test(f.type || ""));
@@ -326,7 +328,7 @@ export const views = {
       <h1>${ed ? "Edit job record" : "New job record"}</h1>
       ${daily.saved ? `<p class="saved-result" role="status">Saved to <a href="${pathFor("job", daily.saved.jobId)}" data-action="open-job" data-id="${daily.saved.jobId}">${daily.saved.jobName}</a>: ${esc(daily.saved.words)}.${esc(daily.saved.added || "")}</p>` : ""}
       ${ed ? `<p class="sub">Changing the job record of ${fmtDate(ed.day)} on ${j ? j.name : "this job"}. Remove takes a row off; what has a file stays on the job records.</p>` : ""}
-      <div class="card" data-form-key="daily">
+      <div class="card" data-form-key="daily"${savingAttrs()}>
         ${openJobs.length && !ed ? dayWordsHtml() : ""}
         ${ed && dailySaid(ed) ? saidHtml(dailySaid(ed)) : ""}
         ${openJobs.length ? `<div class="form-grid">
@@ -343,7 +345,7 @@ export const views = {
         ${recordChipsHtml()}
         <div class="dropzone small record-drop pointer-only">Drop files here</div>
         ${RECORD_SECTIONS.filter(sectionOpen).map(s => recordSectionHtml(s, j)).join("")}
-        <div class="form-inline"><button class="btn" data-action="daily-save">${ed ? "Save changes" : "Save job record"}</button>
+        <div class="form-inline"><button class="btn" data-action="daily-save">${saveWords(ed)}</button>
           ${ed ? `<button class="btn secondary" data-action="daily-edit-cancel">Cancel</button>` : ""}</div>` : emptyState("No open jobs", "", `<button class="btn" data-action="onb-newjob">New job</button>`)}
       </div>
       <div class="card">
@@ -370,10 +372,10 @@ function recordEditView(ed, j) {
   return `
       <h1>Edit record</h1>
       <p class="sub">Changing ${esc(ed.label)} on ${j ? j.name : "this job"}.</p>
-      <div class="card" data-form-key="daily">
+      <div class="card" data-form-key="daily"${savingAttrs()}>
         <div class="form-grid">${field({ form: "daily", name: "date", id: "daily-date", label: "Date", type: "date", value: ed.day || localDay(new Date()), attrs: `max="${localDay(new Date())}"` })}</div>
         ${RECORD_SECTIONS.filter(s => daily.open.has(s.key) || (s.key === "time_sheets" && ed.recordIds.time_sheets_0)).map(s => recordSectionHtml(s, j)).join("")}
-        <div class="form-inline"><button class="btn" data-action="daily-save">Save changes</button>
+        <div class="form-inline"><button class="btn" data-action="daily-save">${saveWords(ed)}</button>
           <button class="btn secondary" data-action="daily-edit-cancel">Cancel</button></div>
       </div>`;
 }
@@ -497,12 +499,11 @@ if (typeof document !== "undefined" && document.addEventListener) document.addEv
   }
 });
 
-// The time sheet's total follows the hours as they are typed, without a redraw. Hours are numbers only.
+// The time sheet's total follows the hours as they are typed, without a redraw. What is typed
+// is left as typed: hours that don't read as a number say so when the box is left (validate.js).
 if (typeof document !== "undefined" && document.addEventListener) document.addEventListener("input", (e) => {
   const el = e.target;
   if (!el || !el.dataset || !el.dataset.crewHours) return;
-  const clean = el.value.replace(/[^0-9.]/g, "");
-  if (clean !== el.value) el.value = clean;
   const v = formValues("daily");
   const line = document.getElementById("daily-ts-total");
   if (line) line.textContent = `Total: ${crewTotal(crewRows(v, teamUsers()))} h`;
@@ -653,6 +654,23 @@ function fillRows(saved, d, rows, recordIds, files, open) {
 
 // A second tap while a save is going makes nothing more.
 let saving = false;
+// While it is on its way (photos can take minutes) the form can't be typed in: what was typed then
+// wasn't in the save, and went with the form once it was saved.
+let sending = false;
+const savingAttrs = () => (sending ? ' inert aria-busy="true"' : "");
+const saveWords = (ed) => (sending ? "Saving…" : ed ? "Save changes" : "Save job record");
+function setSending(on) {
+  if (sending === on) return;
+  sending = on;
+  const card = typeof document === "undefined" ? null : document.querySelector('[data-form-key="daily"]');
+  if (!card) return;
+  card.inert = on;
+  if (on) card.setAttribute("aria-busy", "true"); else card.removeAttribute("aria-busy");
+  const button = card.querySelector('[data-action="daily-save"]');
+  if (button) button.textContent = saveWords(daily.editing);
+  // Refused: the box with the error takes the cursor now that it can.
+  if (!on && button && (!document.activeElement || document.activeElement === document.body)) (card.querySelector('[aria-invalid="true"]') || button).focus({ preventScroll: true });
+}
 
 // What this module's buttons do: ACTIONS[name](el, el.dataset.id, event), merged in views/index.js.
 export const actions = {
@@ -744,7 +762,7 @@ export const actions = {
   "daily-save": async () => {
     if (saving) return;
     saving = true;
-    try { await saveRecord(); } finally { saving = false; }
+    try { await saveRecord(); } finally { saving = false; setSending(false); }
   },
 };
 
@@ -762,6 +780,7 @@ async function saveRecord() {
     if (!job) { toast("Pick a job."); document.querySelector("#daily-job")?.focus(); return; }
     const v = { ...formValues("daily"), notes };
     const users = teamUsers();
+    if (refuseForm("daily", checkFields(v, Object.fromEntries(Object.keys(v).filter(k => k.startsWith("ts_hours_")).map(k => [k, "hours"]))))) return;
     if (!ed && wordsFilling()) { toast("Your words are still being read. Save again in a moment."); return; }
     if (!ed && await saidToSave(v, "stop")) return;
     if (!ed && pageSending()) { toast("The photo of the page is still being sent. Save again in a moment, or cancel it."); return; }
@@ -771,6 +790,7 @@ async function saveRecord() {
     if (!notes.trim() && !picked && !recordEntries(v, [], ed, users).length) { toast("Write the diary entry, or add a document."); refuseForm("daily", { notes: "Write the diary entry, or add a document." }); return; }
     // Remembered before saving: the save redraws the page, which picks the job last used.
     rememberDailyJob(job);
+    setSending(true);
     if (!(await uploadDailyFiles(job, v))) { render(); return; }
     const j = state.jobs.find(x => x.id === job);
     const body = dailyBody(v, j, daily.checked);
