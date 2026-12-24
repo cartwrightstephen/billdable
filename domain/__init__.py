@@ -3599,11 +3599,14 @@ def today_rows(state: dict[str, Any], now: datetime | None = None, today: date |
             else:
                 add(1, "ready", job, "Ready to send", "green", f"{what} to {to} is ready. {said}{email}Review & send.", "Review & send", page,
                     invoice_id=draft["id"], due=cutoff_day)
+            # Back to be corrected (revise.py): a signature given before that is cleared by the correction.
+            why = draft["revisions"][-1]["reason"].rstrip(".") if draft.get("revised_at") and draft.get("revisions") else ""
+            revised = f" It is back for revision: {why}. Check it is corrected, then sign." if why else ""
             # One the client wants changed isn't asked for yet: the change would clear the signature.
             # No due date of its own (so today): it is asked for now, as the daily email does, and
             # the client's cutoff weeks away would keep it off the Dashboard's This week.
             for p in [] if changes else unsigned:
-                add(1, "sign", job, "To sign", "amber", f"{draft['number']} for {job['name']} needs your signature. It is {money(draft['amount_cents'])} to {to}.",
+                add(1, "sign", job, "To sign", "amber", f"{draft['number']} for {job['name']} needs your signature. It is {money(draft['amount_cents'])} to {to}.{revised}",
                     "Review & sign", page, invoice_id=draft["id"], for_user=p["id"], for_name=p["name"], perm=APPROVE_PERM)
         elif job.get("waiver_due") and not job.get("waiver_sent"):
             released = any(r.get("waiver_due") and not r.get("waiver_sent") for r in job.get("retainage_waivers", []))
@@ -7110,7 +7113,7 @@ def delete_job(state: dict[str, Any], job_id: str, actor: str = "owner") -> None
     anything billed stays on the record and the job is finished instead."""
     job = _job(state, job_id)
     if not can_delete_job(job):
-        raise GateError(f"{job['name']} has pay apps or payments, so it can't be deleted. Finish it instead.")
+        raise GateError(f"{job['name']} has a pay app that went out or a payment, even if it was taken back since, so it can't be deleted. Finish it instead.")
     drafts = len(job.get("invoices") or [])
     from . import profiles
     profiles.keep_closed(state, job)
@@ -7121,8 +7124,10 @@ def delete_job(state: dict[str, Any], job_id: str, actor: str = "owner") -> None
 
 
 def can_delete_job(job: dict[str, Any]) -> bool:
-    """No payments, and every pay app a draft deleted before it was sent."""
-    return not job.get("payments") and all(i.get("status") == "void" and not i.get("sent_at") for i in job.get("invoices") or [])
+    """No payment, not even one taken off since, and every pay app a draft deleted before it was
+    ever sent: one back to a draft to revise it went before that."""
+    return not any(job.get(k) for k in ("payments", "payments_taken_off", "retainage_taken_off")) and all(
+        i.get("status") == "void" and not i.get("sent_at") and not i.get("revisions") for i in job.get("invoices") or [])
 
 
 # ---------- schedule of values ----------

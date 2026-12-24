@@ -372,7 +372,7 @@ def _off(job: dict[str, Any], payment: dict[str, Any], since: str) -> bool:
     return undone
 
 
-def take_off_payment(state: dict[str, Any], job_id: str, payment_id: str, reason: Any, actor: str = "owner") -> dict[str, Any]:
+def take_off_payment(state: dict[str, Any], job_id: str, payment_id: str, reason: Any, actor: str = "owner", today: Any = None) -> dict[str, Any]:
     """Take a payment off its pay app, which opens again as the payments left say."""
     import domain
     job = _open_for_this(state, job_id)
@@ -400,7 +400,9 @@ def take_off_payment(state: dict[str, Any], job_id: str, payment_id: str, reason
     _refund_counts_on_it(job, lambda trial: _off(trial, trial["payments"][at], since))
     was = invoice["status"]
     settled = sum(int(e["cents"]) for _a, _b, e in _settled_ranges(job, invoice))
+    late = domain.prompt_pay.late(state, job, today)
     unshorted = _off(job, payment, since)
+    domain.prompt_pay.payment_off(state, job, invoice, late, today)   # unpaid again past its Georgia date
     _put_waiver_back(state, job, invoice, was, start, end, settled)
     _signed_forms_wait(state, job, invoice["id"], since)
     _money_is_open_again(job)

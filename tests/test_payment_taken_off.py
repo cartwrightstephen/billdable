@@ -297,7 +297,8 @@ class PermissionTests(Base):
         self.pay(360_000)
         body = {"payment_id": self.job["payments"][0]["id"], "check_only": True}
         ctx = server.Ctx(user={}, body=body, company_id="co-test", actor="Sam")
-        run = lambda: server.JOB_ACTIONS["payment-take-off"][1](None, self.state, self.id, None, ctx)
+        page = mock.Mock(**{"_viewer_today.return_value": datetime(2026, 12, 24).date()})   # the person's own day
+        run = lambda: server.JOB_ACTIONS["payment-take-off"][1](page, self.state, self.id, None, ctx)
         run()
         self.assertTrue(ctx.reply["take_off"]["changes"])
         self.assertEqual(len(self.job["payments"]), 1)

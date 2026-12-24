@@ -157,4 +157,25 @@ export default async function ({ browser, BASE, step, signedInPage }) {
     assert.ok(wide <= 1, `the page scrolls sideways by ${wide}px`);
     await p.context().close();
   });
+
+  await step("Prompt pay: Revise says what was typed stays with the version that went, and shows it there", async () => {
+    const p = await signedInPage({ width: 768, height: 1024 });
+    await p.goto(`${BASE}/`);
+    const { jobId, invId } = await sentPayApp(p, "99r");
+    ok(await api(p, `/api/jobs/${jobId}/prompt-pay`, { hired: "contractor", property: "commercial", owner: "private", no_days: "1" }));
+    ok(await api(p, `/api/jobs/${jobId}/prompt-pay-dates/${invId}`, { paid_on: today(), paid_how: "Told us by phone", withheld_cents: 5000, withheld_why: "Cleanup backcharge" }));
+    await p.goto(`${BASE}/money/pay-app/${jobId}/${invId}`);
+    await p.locator(`[data-action="toggle-form"][data-form="revise-${invId}"]`).click();
+    await p.locator(".revise-form", { hasText: "enter them again" }).waitFor();
+    await p.locator(`#revise-reason-${invId}`).fill("Line 3");
+    await p.locator('[data-action="revise"]').click();
+    const box = p.locator("dialog.confirm-dialog");
+    await box.filter({ hasText: "enter them again" }).waitFor();
+    await box.locator(".confirm-actions .btn:not(.secondary)").click();
+    await p.locator(".payapp-revisions .revision > summary").click();
+    const kept = p.locator(".payapp-revisions", { hasText: "Told us by phone" });
+    await kept.waitFor();
+    assert.match(await kept.innerText(), /\$50\.00[\s\S]*Cleanup backcharge/);
+    await p.context().close();
+  });
 }

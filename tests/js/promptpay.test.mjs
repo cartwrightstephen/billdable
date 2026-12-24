@@ -150,3 +150,14 @@ test("a day before the pay app went asks if the money was for this work", () => 
   assert.match(html, /id="ppdates-i1-early"[^>]*checked/);
   assert.match(html, /They were paid before this pay app went\./);
 });
+
+test("Revise says the typed answers stay with the version that went, and Earlier versions shows them", async () => {
+  const { promptPayReviseText, promptPayTypedHtml } = await import("../../static/js/views/promptpay.js");
+  const saved = { paid_on: "2026-03-02", paid_how: "phone", withheld_cents: 5000, withheld_why: "backcharge for cleanup", entered_on: "2026-03-03", updated_by: "Pat" };
+  assert.match(promptPayReviseText({ prompt_pay: saved }), /stay with that version, under Earlier versions\. Once it goes again, enter them again\./);
+  assert.equal(promptPayReviseText({ prompt_pay: { entered_on: "2026-03-03" } }), "", "nothing was typed");
+  assert.equal(promptPayReviseText({}), "");
+  const html = clean(promptPayTypedHtml(saved));
+  for (const words of [/Mar 2, 2026/, /phone/, /\$50\.00/, /backcharge for cleanup/]) assert.match(html, words);
+  assert.equal(promptPayTypedHtml(undefined), "");
+});

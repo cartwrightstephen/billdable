@@ -4837,7 +4837,16 @@ def _send_payapp(h, st, j, i, c, outside: dict | None = None):
                                    today=_senders_day(h, c), client_form_check=their_form, check_only=c.body.get("check_only") is True, outside=outside, **_co_args(c))
 
 
-def _take_payment_off(st: dict, j: str, c: "Ctx") -> None:
+def _dismiss_row(h, st, j, i, c):
+    """Dismiss a reminder. A pay app past due is dismissed for the whole company, so only by someone
+    who is shown it."""
+    key = _text(c.body, "key")
+    if key.split(":")[0] == prompt_pay.KIND and not profiles.has_perm(c.user, prompt_pay.ROW_PERM, st):
+        raise OwnerOnly()
+    return domain.dismiss_row(st, j, key, c.actor, h._viewer_today())
+
+
+def _take_payment_off(h, st: dict, j: str, c: "Ctx") -> None:
     """Take this payment off (domain/takeoff.py): a pay app payment, or with `retainage` one of the
     retainage payments. check_only changes nothing and replies with what would change (take_off),
     refused as the real one is, so the page's confirm says it before anyone agrees to it."""
@@ -4845,7 +4854,10 @@ def _take_payment_off(st: dict, j: str, c: "Ctx") -> None:
     if c.body.get("check_only") is True:
         c.reply["take_off"] = domain.take_off_preview(st, j, payment, retainage)
         return
-    (domain.take_off_retainage if retainage else domain.take_off_payment)(st, j, payment, _text(c.body, "reason"), c.actor)
+    if retainage:
+        domain.take_off_retainage(st, j, payment, _text(c.body, "reason"), c.actor)
+    else:
+        domain.take_off_payment(st, j, payment, _text(c.body, "reason"), c.actor, h._viewer_today().isoformat())
 
 
 def _received_on(body: dict) -> str | None:
@@ -5074,7 +5086,7 @@ JOB_ACTIONS = {
     "follow-up": (False, _sends("the follow-up", lambda h, st, j, i, c: domain.record_follow_up(st, j, c.actor, early=c.body.get("early") is True, **_co_args(c)))),
     "match-payment": (False, lambda h, st, j, i, c: domain.match_payment(st, j, _number(c.body, "amount_cents", "the payment amount"), _text(c.body, "reference"), c.actor,
                                                                          invoice_id=_text(c.body, "invoice_id") or None, received_on=_received_on(c.body))),
-    "payment-take-off": (False, lambda h, st, j, i, c: _take_payment_off(st, j, c)),
+    "payment-take-off": (False, lambda h, st, j, i, c: _take_payment_off(h, st, j, c)),
     "payment-record-again": (False, lambda h, st, j, i, c: domain.record_payment_again(st, j, _text(c.body, "payment_id"), c.actor)),
     "waiver": (False, _sends("the waiver", lambda h, st, j, i, c: domain.send_waiver(st, j, c.actor, invoice_id=_text(c.body, "invoice_id") or None, kind=_text(c.body, "kind") or None,
                                                                                     release_id=_text(c.body, "release_id") or None, confirm_final=c.body.get("confirm_final") is True,
@@ -5149,7 +5161,7 @@ JOB_ACTIONS = {
     # Georgia prompt pay (prompt_pay.py): the answers about the job, and one pay app's dates.
     "prompt-pay": (False, lambda h, st, j, i, c: prompt_pay.set_terms(st, j, c.body, c.actor, h._viewer_today())),
     "prompt-pay-dates": (True, lambda h, st, j, i, c: prompt_pay.set_dates(st, j, i, c.body, c.actor, h._viewer_today())),
-    "dismiss-row": (False, lambda h, st, j, i, c: domain.dismiss_row(st, j, _text(c.body, "key"), c.actor, h._viewer_today())),
+    "dismiss-row": (False, _dismiss_row),
     "paperwork": (False, lambda h, st, j, i, c: domain.set_job_paperwork(st, j, c.body, c.actor,
                                                                          may_override=profiles.has_perm(c.user, "send_payapps", st))),
     "delete": (False, lambda h, st, j, i, c: domain.delete_job(st, j, c.actor)),
