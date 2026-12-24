@@ -99,6 +99,8 @@ _NONE = re.compile(r"\$?\s*-+\s*\$?|n/?a|nil|none|included|incl\.?|n\.?i\.?c\.?"
 
 
 def _plain(cell: str) -> str:
+    if cell.isascii():           # nearly every cell, and this runs for each of them many times over
+        return " ".join(cell.split())
     return " ".join(cell.replace("\u2212", "-").replace("\u2013", "-").replace("\u2014", "-").split())
 
 
@@ -139,6 +141,8 @@ def _dollars(cents: int) -> str:
 
 
 def _numeric(cell: str) -> bool:
+    if cell[:1].isalpha():
+        return False
     text = _plain(cell)
     return len(text) <= sov.MAX_CELL and bool(_MONEY.fullmatch(text.rstrip("%").rstrip()))
 
