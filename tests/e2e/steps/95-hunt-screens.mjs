@@ -319,11 +319,13 @@ export default async function ({ browser, BASE, step, errors }) {
     for (const [field, value] of Object.entries({ name, street: "4 Pine St", city: "Atlanta", zip: "30303", contract_cents: "25000" })) await p.fill(`[data-form-key="newjob"] [data-field="${field}"]`, value);
     await p.selectOption("#nj-state", "GA");
     await loseAnswer(p, "**/api/jobs");
-    const again = p.waitForResponse(r => r.url().endsWith("/api/state"));
     await p.locator('[data-action="create-job"]').click();
     await toast(p, UNSURE);
-    await again;
-    await p.waitForTimeout(200);
+    // The page reads what is true again, so the job is on it when Save is tapped the second time. Asked of
+    // the page itself: on GitHub's runner the answer can go by without its response event.
+    const there = (n) => p.evaluate(async (n) => (await import("/js/state.js")).state.jobs.some(j => j.name === n), n);
+    for (let i = 0; i < 50 && !(await there(name)); i += 1) await p.waitForTimeout(100);
+    assert.ok(await there(name), "the page read the job its first try made");
     await p.locator('[data-action="create-job"]').click();
   };
   const contracts = async (p, name) => {
