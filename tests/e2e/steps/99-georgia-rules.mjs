@@ -71,7 +71,7 @@ export default async function ({ BASE, step, signedInPage, signFirst, confirmDia
       await form.locator('[data-field="waiver_answer"]').selectOption("yes");
       await form.locator('[data-field="waiver_dated_on"]').fill(day(3));
       await form.locator('[data-action="resolve"]').click();
-      await p.waitForFunction(async ([id]) => ((await (await fetch(`/api/jobs/${id}`)).json()).job.invoices.at(-1).waiver_signed || {}).said?.length === 1, [j.id]);
+      await p.waitForFunction(async ([id]) => (await (await fetch(`/api/jobs/${id}`)).json()).job.invoices.at(-1).waiver_list?.length === 1 || !!document.querySelector('[data-action="submit-another-way"]'), [j.id]);
     }
     await signFirst(p, j.id);
     await p.goto(`${BASE}/money/pay-app/${j.id}/${inv}`);
@@ -82,18 +82,153 @@ export default async function ({ BASE, step, signedInPage, signFirst, confirmDia
     await out.locator('[data-action="submit-another-way"]').click();
     await confirmDialog(p).locator(".confirm-actions .btn:not(.secondary)").click();
     const card = p.locator("#waiver-said-card");
-    await card.getByText("waiver signed, dated").waitFor();
+    await card.getByText(/waiver dated/i).waitFor();
     const liens = await openCard(p, j.id);
-    assert.match(await liens.innerText(), /dated .* takes effect .* unless you file an affidavit of nonpayment/);
+    assert.match(await liens.locator(".waiver-clocks").innerText(), /dated .* takes effect .* unless you file an affidavit of nonpayment\. File by .* isn't settled/);
     // Pulled back: the clock goes on until the waiver is back.
     await p.goto(`${BASE}/money/pay-app/${j.id}/${inv}`);
     await p.locator(`[data-form="voidsent-${inv}"]`).click();
     await p.locator(".pull-back", { hasText: "doesn't undo the waiver" }).waitFor();
+    assert.equal(await p.locator('.pull-back [data-field="waiver_answer"]').count(), 0, "answered already");
     ok(await api(p, `/api/jobs/${j.id}/void-sent/${inv}`, { reason: "Wrong quantity" }));
     await p.goto(`${BASE}/money/pay-app/${j.id}/${inv}`);
     await card.getByText("its 90 days go on").waitFor();
     await card.locator('[data-what="returned"]').click();
-    await card.getByText("The client gave the waiver back").waitFor();
+    await card.getByText("the client gave it back").waitFor();
+    // Said by mistake: put right, then given back after all.
+    await card.getByRole("button", { name: "It is still with the client" }).click();
+    await card.getByText("its 90 days go on").waitFor();
+    await card.locator('[data-what="returned"]').click();
+    await card.getByText("the client gave it back").waitFor();
+    assert.equal((await read(p, j.id)).invoices.find((i) => i.id === inv).waiver_out, false);
+    await p.context().close();
+  });
+
+  // A job with a pay app submitted on paper, nothing said of a waiver.
+  async function submitted(p, name, more) {
+    const j = await job(p, name, more);
+    const line = (await read(p, j.id)).sov.lines[0].id;
+    ok(await api(p, `/api/jobs/${j.id}/sov-progress`, { done: { [line]: "0.25" } }));
+    const d = (await read(p, j.id)).invoices.at(-1);
+    for (const item of d.packet) await api(p, `/api/jobs/${j.id}/resolve/${item.id}`, { reason: "On file" });
+    await signFirst(p, j.id);
+    await onPaper(p, j.id, d.id);
+    return { id: j.id, inv: (await read(p, j.id)).invoices.find((i) => i.id === d.id) };
+  }
+  async function onPaper(p, id, invId) {
+    const stamp = (await read(p, id)).invoices.find((i) => i.id === invId).email_preview.stamp;
+    ok(await api(p, `/api/jobs/${id}/submit-another-way`, { how: "paper", on: day(), today: day(), draft: invId, reviewed: stamp }));
+  }
+  const affidavits = (card) => card.locator("tr[data-waiver-row]");
+
+  await step("Georgia: a replaced waiver asks for the new one, a second version for its own, and each affidavit is its own", async () => {
+    const p = await signedInPage({ width: 390, height: 844 });
+    const { id, inv } = await submitted(p, `Two waivers ${Date.now()}`);
+    const open = async () => { await p.goto(`${BASE}/money/pay-app/${id}/${inv.id}`); await card.waitFor(); };
+    const card = p.locator("#waiver-said-card"), one = (t) => card.locator(".waiver-one", { hasText: t });
+    const fmt = (iso) => new Date(`${iso}T12:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+    await open();
+    await card.getByText("Was a lien waiver signed for this pay app").waitFor();
+    await card.getByRole("button", { name: "Answer" }).click();
+    await card.locator('[data-field="waiver_answer"]').selectOption("yes");
+    await card.locator('[data-field="waiver_dated_on"]').fill(day(75));
+    await card.locator('[data-action="waiver-said-save"]').click();
+    await one(`dated ${fmt(day(75))}`).waitFor();
+    // Another took its place: its kind and date in the same step.
+    await card.getByRole("button", { name: "Another waiver replaced it" }).click();
+    await card.locator('[data-field="waiver_dated_on"]').fill(day(65));
+    await card.locator('[data-action="waiver-replaced-save"]').click();
+    await one("took another in its place").waitFor();
+    assert.match(await one("took another in its place").innerText(), new RegExp(fmt(day(65))));
+    let list = (await read(p, id)).invoices.find((i) => i.id === inv.id).waiver_list;
+    assert.deepEqual(list.map((w) => [w.dated_on, w.live]), [[day(75), false], [day(65), true]]);
+    // Revised and submitted again: the new version is asked about, the first waiver stays.
+    ok(await api(p, `/api/jobs/${id}/revise/${inv.id}`, { reason: "Wrong quantity" }));
+    await signFirst(p, id);
+    await onPaper(p, id, inv.id);
+    await open();
+    await card.getByText("Was a new lien waiver signed").waitFor();
+    await card.getByRole("button", { name: "Answer" }).click();
+    await card.locator('[data-field="waiver_answer"]').selectOption("yes");
+    await card.locator('[data-field="waiver_dated_on"]').fill(day(62));
+    await card.locator('[data-action="waiver-said-save"]').click();
+    await one(`dated ${fmt(day(62))}`).waitFor();
+    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "no sideways scroll on a phone");
+    // One row each on the lien dates; Done on one leaves the other.
+    let liens = await openCard(p, id);
+    await affidavits(liens).nth(1).waitFor();
+    assert.equal(await affidavits(liens).count(), 2);
+    assert.match(await affidavits(liens).first().innerText(), /notary[\s\S]*File by [\s\S]*isn't settled/);
+    const ref = await affidavits(liens).first().getAttribute("data-waiver-row");
+    const row = liens.locator(`tr[data-waiver-row="${ref}"]`);
+    await row.locator('input[type="date"]').fill(day());
+    await row.locator('[data-action="compliance-lien-done"]').click();
+    await row.locator('[data-action="compliance-lien-undo"]').waitFor();
+    assert.equal(await liens.locator('[data-action="compliance-lien-done"][data-key="affidavit_nonpayment"]').count(), 1, "the other is still to file");
+    const todo = async () => ok(await api(p, "/api/state")).today_rows.filter((r) => r.job_id === id && r.kind === "affidavit").length;
+    assert.equal(await todo(), 1);
+    await row.locator('[data-action="compliance-lien-undo"]').click();
+    await row.locator('[data-action="compliance-lien-done"]').waitFor();
+    assert.equal(await todo(), 2);
+    // A typed waiver has its own, and ends here.
+    await liens.locator('[data-field="waiver_signed_on"]').fill(day(61));
+    await liens.locator('[data-action="compliance-lien-save"]').click();
+    await affidavits(liens).nth(2).waitFor();
+    await liens.locator('[data-action="compliance-waiver-ended"]').click();
+    await liens.getByText("paid or given back, recorded by").waitFor();
+    assert.equal(await affidavits(liens).count(), 2);
+    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "no sideways scroll on a phone");
+    await p.context().close();
+  });
+
+  await step("Georgia: pulling back before the waiver question is answered asks it there, and a No can be corrected", async () => {
+    const p = await signedInPage({ width: 1024, height: 800 });
+    const { id, inv } = await submitted(p, `Pulled first ${Date.now()}`);
+    await p.goto(`${BASE}/money/pay-app/${id}/${inv.id}`);
+    await p.locator(`[data-form="voidsent-${inv.id}"]`).click();
+    const back = p.locator(".pull-back");
+    await back.locator('[data-field="reason"]').fill("Wrong quantity");
+    await back.locator('[data-field="waiver_answer"]').selectOption("no");
+    await back.locator('[data-action="void-sent"]').click();
+    await confirmDialog(p).locator(".confirm-actions .btn:not(.secondary)").click();
+    const card = p.locator("#waiver-said-card");
+    await card.getByText("No lien waiver was signed").waitFor();
+    await card.getByRole("button", { name: "Change" }).click();
+    await card.locator('[data-field="waiver_answer"]').selectOption("yes");
+    await card.locator('[data-action="waiver-said-save"]').click();
+    await card.getByText("its 90 days go on").waitFor();
+    await p.context().close();
+  });
+
+  await step("Georgia: another state's pages have none of it, and someone with fewer rights sees no buttons", async () => {
+    const p = await signedInPage({ width: 1280, height: 900 });   // a company of its own: the demo's team can't be changed
+    ok(await api(p, "/api/auth/signup", { accept_terms: true, email: `ga99-${Date.now()}@example.com`, password: "smoke test password", name: "Gail Owner", company_name: "Georgia 99 Mechanical" }));
+    const ny = await submitted(p, `Rochester ${Date.now()}`, { address: "12 Main St, Rochester, NY 14604" });
+    await p.goto(`${BASE}/money/pay-app/${ny.id}/${ny.inv.id}`);
+    await p.locator(`[data-form="voidsent-${ny.inv.id}"]`).click();
+    await p.locator(".pull-back").waitFor();
+    assert.equal(await p.locator('#waiver-said-card, [data-field="waiver_answer"]').count(), 0);
+    const card = await openCard(p, ny.id);
+    assert.equal(await affidavits(card).count(), 0);
+    assert.doesNotMatch(await card.innerText(), /90 days|affidavit of nonpayment. File by/i);
+    // Georgia, for a person who may neither send nor manage jobs.
+    const ga = await submitted(p, `Fewer rights ${Date.now()}`);
+    ok(await api(p, `/api/jobs/${ga.id}/waiver-signed/${ga.inv.id}`, { waiver_answer: "yes", waiver_kind: "interim", waiver_dated_on: day(70) }));
+    const profs = ok(await api(p, "/api/team/profiles", { name: `Field ${Date.now()}`, perms: [] })).profiles;
+    const invite = ok(await api(p, "/api/team/invite", { email: `ga-field-${Date.now()}@example.com`, profile_id: profs.at(-1).id }));
+    const f = await signedInPage({ width: 1280, height: 900 });
+    ok(await api(f, "/api/auth/accept-invite", { accept_terms: true, token: invite.invite_path.split("#invite=")[1], name: "Fay Field", password: "member password 1" }));
+    await f.goto(`${BASE}/money/pay-app/${ga.id}/${ga.inv.id}`);
+    await f.locator("h1").first().waitFor();
+    assert.equal(await f.locator('[data-action="waiver-settled"], [data-action="waiver-said-save"], [data-action="void-sent"]').count(), 0);
+    const seen = await openCard(f, ga.id);
+    assert.equal(await seen.locator('[data-action^="compliance-lien-"], [data-action="compliance-waiver-ended"]').count(), 0);
+    assert.equal((await api(f, `/api/jobs/${ga.id}/waiver-signed/${ga.inv.id}`, { waiver_id: "v1", waiver_settled: "returned" })).status, 403);
+    // The company's export holds the record, and the job file downloads.
+    const out = ok(await api(p, "/api/export"));
+    assert.equal(out.jobs.find((x) => x.id === ga.id).invoices.at(-1).waiver_signed.waivers[0].dated_on, day(70));
+    assert.equal(await p.evaluate(async (id) => (await fetch(`/api/jobs/${id}/archive/job-file.zip`)).status, ga.id), 200);
+    await f.context().close();
     await p.context().close();
   });
 

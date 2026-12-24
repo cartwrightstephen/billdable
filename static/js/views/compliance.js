@@ -176,7 +176,7 @@ function deadlineRow(j, r, edit) {
   const about = r.about ? `, ${r.about}` : "";
   return `<tr${r.waiver ? ` data-waiver-row="${r.waiver}"` : ""}>
     <td><strong>${r.label}</strong>${r.about ? `<div><strong>${r.about}</strong></div>` : ""}<div class="sub">${r.cite}</div>${r.help ? `<div class="sub">${r.help}</div>` : ""}${r.note ? `<div class="sub">${r.note}</div>` : ""}</td>
-    <td>${when}${r.from_on ? `<div class="sub">From ${r.from}, ${fmtDate(r.from_on)}</div>` : ""}</td>
+    <td>${when}${r.from_on ? `<div class="sub">From ${r.from}${r.waiver ? "" : ","} ${fmtDate(r.from_on)}</div>` : ""}</td>
     <td>${pill(LIEN_PILL, r.status, extra)}</td>
     <td>${edit ? (r.status === "done" || r.status === "skipped"
       ? `<button class="btn small secondary" data-action="compliance-lien-undo" ${at} aria-label="Undo${about}">Undo</button>`
