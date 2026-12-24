@@ -52,7 +52,7 @@ def events(state: dict[str, Any]) -> list[dict[str, Any]]:
 
     for j in state.get("jobs", []):
         payer = payers.get(j.get("payer_id"), {})
-        add(j.get("completed_at"), f"{j['name']}: work complete", f"{j['id']}-done")
+        add(j.get("completed_on") or j.get("completed_at"), f"{j['name']}: work complete", f"{j['id']}-done")
         if not j.get("closed"):
             add(j.get("anticipated_end_on"), f"{j['name']}: anticipated end", f"{j['id']}-end")
         # One follow-up per job, on the day Today raises it (domain.follow_up_due): the oldest unpaid
@@ -65,9 +65,9 @@ def events(state: dict[str, Any]) -> list[dict[str, Any]]:
         for inv in j.get("invoices", []):
             if inv.get("status") == "void":
                 continue
-            add(inv.get("sent_at"), f"{inv['number']} sent ({j['name']})", f"{inv['id']}-sent")
+            add(domain.sent_day(inv), f"{inv['number']} sent ({j['name']})", f"{inv['id']}-sent")
             if inv.get("status") in {"sent", "partial"} and inv.get("sent_at"):
-                sent = _day(inv["sent_at"])
+                sent = _day(domain.sent_day(inv))
                 approve = int(payer.get("usual_approval_days") or 14) if str(payer.get("usual_approval_days") or "14").isdigit() else 14
                 add(sent + timedelta(days=approve), f"{inv['number']} expected approval ({j['name']})", f"{inv['id']}-approve")
             if inv.get("status") in domain.OPEN_FOR_PAYMENT and inv.get("due_on"):

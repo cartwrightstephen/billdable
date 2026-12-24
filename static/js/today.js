@@ -11,9 +11,9 @@
 import { termText } from "./terms.js";
 import { FILE_KINDS, RECORD_KINDS, fileKindPick, mayTake } from "./jobs.js";
 import { pathFor } from "./routes.js";
-import { BALL_WORDS } from "./tasks.js";
+import { BALL_WORDS, localDay } from "./tasks.js";
 import { mailReady } from "./state.js";
-import { maySendAgain } from "./format.js";
+import { maySendAgain, sentDay } from "./format.js";
 
 const WENT_OUT = ["sent", "approved", "partial", "paid"];
 export const QUEUE_SHOWN = 3;   // rows shown before "and N more"
@@ -139,12 +139,13 @@ export function todoHtml(items, { expanded = false, anySent = false, total = ite
 
 // A pay app has gone out from this company: open jobs carry their pay apps; a closed job was billed.
 // The Today tile "Billed this month": pay apps sent this calendar month and not pulled back, the
-// same sum as the helper's (domain.BILLED_STATUSES, by the month of sent_at in UTC).
+// same sum as the helper's and Financials' (domain.BILLED_STATUSES, by the month of domain.sent_day):
+// this person's own month, and the day each pay app went where its sender was.
 export function billedThisMonth(jobs, now = new Date()) {
-  const month = now.toISOString().slice(0, 7);
+  const month = localDay(now).slice(0, 7);
   let total = 0;
   (jobs || []).forEach(j => (j.invoices || []).forEach(inv => {
-    if (WENT_OUT.includes(inv.status) && inv.sent_at && String(inv.sent_at).slice(0, 7) === month) total += inv.amount_cents;
+    if (WENT_OUT.includes(inv.status) && inv.sent_at && sentDay(inv).slice(0, 7) === month) total += inv.amount_cents;
   }));
   return total;
 }

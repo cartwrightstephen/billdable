@@ -5,7 +5,7 @@ import { coSignature, RECORD_KINDS } from "../jobs.js";
 import { field, moneyField, formErrorLine, refuseForm, formValues, clearForm } from "../forms.js";
 import { termText } from "../terms.js";
 import { state, formOpen, onSessionEnd } from "../state.js";
-import { post, render, toggleForm, may } from "../app-core.js";
+import { post, render, toast, toggleForm, may } from "../app-core.js";
 import { docusignButton } from "./docusign.js";
 
 
@@ -198,7 +198,13 @@ export async function addChangeOrder(jobId) {
 
 // What this module's buttons do: ACTIONS[name](el, el.dataset.id, event), merged in views/index.js.
 export const actions = {
-  "include-co": (el, id) => post(`/api/jobs/${id}/include-co/${el.dataset.co}`),
+  "include-co": async (el, id) => {
+    const r = await post(`/api/jobs/${id}/include-co/${el.dataset.co}`);
+    const j = r && r.ok && state.jobs.find(x => x.id === id);
+    const release = j && (j.invoices || []).find(i => i.retainage_release && ["draft", "awaiting_approval"].includes(i.status));
+    if (release) toast(`It goes on the next progress pay app. ${unesc(release.number)} bills only retainage.`);
+    return r;
+  },
   "co-price": async (el, id) => {
     const key = `coprice-${el.dataset.co}`;
     const v = formValues(key);

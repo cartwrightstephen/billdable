@@ -160,6 +160,11 @@ export function crewTotal(rows) {
   const total = rows.reduce((sum, r) => sum + (sovNum(r.hours) || 0), 0);
   return +total.toFixed(2);
 }
+// Edit on a day with more than one time sheet: which one this is, and that the rest stay.
+export function otherSheetsText(editing) {
+  const n = (editing && editing.otherSheets) || 0;
+  return n ? `This job record has ${n + 1} time sheets. This is the last one. The other${n === 1 ? " stays as it is" : "s stay as they are"}.` : "";
+}
 function timeSheetHtml(s) {
   const users = teamUsers();
   const options = [["", "Pick who worked…"], ...users.map(u => [unesc(u.id), unesc(u.name || u.email || "")]), [OTHER_PERSON, "Someone else (type the name)"]];
@@ -183,6 +188,7 @@ function timeSheetHtml(s) {
   const err = errorOf("time_sheets");
   return `<section class="daily-section time-sheet" data-record-section="time_sheets"><h3>${s.title}</h3>
     <p class="sub">Who worked and their hours. Pick someone on your team, or Someone else for a worker from outside the company.</p>
+    ${otherSheetsText(daily.editing) ? `<p class="sub">${otherSheetsText(daily.editing)}</p>` : ""}
     ${rows}
     <div class="form-inline"><button type="button" class="btn small secondary" data-action="daily-more" data-kind="crew">Add a person</button>
       <span class="crew-total" id="daily-ts-total" aria-live="polite">Total: ${total} h</span></div>
@@ -584,7 +590,8 @@ export function editPrefill(j, dr) {
   if (sec.photos && !(j.records || []).some(r => r.daily_record_id === dr.id && r.kind === "photo")) { open.add("photos"); d.photos_note_0 = raw(sec.photos.note); }
   const saved = (j.records || []).filter(x => x.daily_record_id === dr.id && x.kind !== "daily");
   fillRows(saved, d, rows, recordIds, files, open);
-  return { draft: d, checked, open, rows, editing: { jobId: j.id, dailyId: unesc(dr.id), day, recordIds, files, hidden: hiddenIds(saved) } };
+  const sheets = saved.filter(x => unesc(x.kind) === "ticket" && unesc(x.ticket_type || "") === "time_sheet").length;
+  return { draft: d, checked, open, rows, editing: { jobId: j.id, dailyId: unesc(dr.id), day, recordIds, files, otherSheets: Math.max(0, sheets - 1), hidden: hiddenIds(saved) } };
 }
 
 // Edit on any other record (Nov 27 audit): the same form with only that record's section, filled in.
@@ -609,6 +616,10 @@ function fillRows(saved, d, rows, recordIds, files, open) {
     let key;
     if (kind === "ticket" && unesc(r.ticket_type || "") === "time_sheet") {
       key = "time_sheets";
+      // The form holds one time sheet. A day brought in with more than 50 people has more: the last
+      // is the one shown, alone (Dec 23 hunt: the first one's rows stayed under it, and its record went
+      // on the save). The server keeps the others as they are (update_job_record).
+      for (const k of Object.keys(d)) if (/^ts_(pick|name|hours)_\d+$/.test(k)) delete d[k];
       const crew = (r.crew || []).length ? r.crew : [{ name: NO_HEAD(raw(r.label), "Time sheet"), hours_milli: r.hours_milli || 0 }];
       crew.forEach((p, n) => {
         const user = p.member_id && users.find(u => unesc(u.id) === unesc(p.member_id));

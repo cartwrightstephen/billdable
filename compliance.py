@@ -437,10 +437,12 @@ def _furnishing(state: dict[str, Any], job: dict[str, Any]) -> tuple[str, str, s
     """(first, last, last_from): the first and last days of work from the job's records. The
     last is the latest job record's day, else the day the work was marked done."""
     from domain import earliest_day, job_started_on, record_day
-    # The day each record is for where the crew is (record_day): a US evening's record has a UTC
-    # time on the next day, which would put the lien deadlines a day late.
-    days = sorted(record_day(r) for r in state.get("daily_records", [])
-                  if isinstance(r, dict) and r.get("job_id") == job["id"] and liens._day(record_day(r)))
+    # The day each record is for where the crew is: a US evening's record has a UTC time on the next
+    # day, which would put the lien deadlines a day late. One saved before its day was kept counts
+    # from the earliest day it could have been, not record_day's UTC day.
+    days = [str(r.get("day") or earliest_day(r.get("at")) or record_day(r))[:10] for r in state.get("daily_records", [])
+            if isinstance(r, dict) and r.get("job_id") == job["id"]]
+    days = sorted(d for d in days if liens._day(d))
     first = job_started_on(state, job) or (days[0] if days else "")
     if days:
         return first, days[-1], "job_record"

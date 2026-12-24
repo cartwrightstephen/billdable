@@ -475,7 +475,7 @@ def invoice_rows(state: dict[str, Any], job: dict[str, Any], invoice: dict[str, 
     if not domain.qbo_pushable(invoice):
         raise domain.GateError(f"{invoice['number']} was billed before Duracash, so it is in your books already. Only pay apps made here go to QuickBooks.")
     payer = next((p for p in state.get("payers", []) if p["id"] == job.get("payer_id")), {})
-    issued = _qb_date(invoice.get("sent_at") or invoice.get("created_at"))
+    issued = _qb_date(domain.sent_day(invoice) or invoice.get("created_at"))   # the PDF's date
     head = {"InvoiceNo": _cell(invoice["number"]), "Customer": _cell(payer.get("name", "")),
             "InvoiceDate": issued, "DueDate": _qb_date(invoice.get("due_on")) or issued}
     lines = invoice.get("lines") or [{"label": "Pay app " + invoice["number"], "amount_cents": invoice["amount_cents"]}]

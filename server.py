@@ -26,7 +26,7 @@ import re
 import threading
 import time
 import traceback
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -1549,6 +1549,12 @@ class Handler(BaseHTTPRequestHandler):
         value = str(self.headers.get("X-Duracash-Today") or "").strip()
         return value if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) else ""
 
+    def _viewer_today(self) -> date:
+        """Today where the person is (_page_day), else UTC's; ?today= for a download link, which
+        can't send the header."""
+        asked = self._page_day() or (parse_qs(urlparse(self.path).query).get("today") or [""])[0]
+        return date.fromisoformat(domain.local_today(asked))
+
     def _paging(self, default_limit: int = 50) -> tuple:
         q = parse_qs(urlparse(self.path).query)
         try:
@@ -1935,7 +1941,7 @@ class Handler(BaseHTTPRequestHandler):
         except qbo.QboError as exc:
             self._qbo_error(exc)
             return
-        report = {"recorded": [], "problems": [], "checked": 0}
+        report = {"recorded": [], "problems": [], "already": [], "checked": 0}
         status, payload = self._mutate(ctx.company_id, lambda st: report.update(qbo_sync.apply_payments(st, payments, ctx.actor)), ctx.user)
         self._json(status, {**payload, "qbo_sync": report} if status == 200 else payload)
 
@@ -2039,12 +2045,12 @@ class Handler(BaseHTTPRequestHandler):
         """Money > Financials: the company's picture as a bank asks for it (financials.py)."""
         with company_lock(user["company_id"]):
             state = load_company(user["company_id"])
-        self._json(200, financials.compute(state))
+        self._json(200, financials.compute(state, today=self._viewer_today()))
 
     def _g_financials_csv(self, m, user) -> None:
         with company_lock(user["company_id"]):
             state = load_company(user["company_id"])
-        f = financials.compute(state)
+        f = financials.compute(state, today=self._viewer_today())
         self._send(200, financials.to_csv(f).encode("utf-8"), "text/csv; charset=utf-8",
                    {"Content-Disposition": f'attachment; filename="financials-{f["as_of"]}.csv"'})
 
@@ -2419,7 +2425,7 @@ class Handler(BaseHTTPRequestHandler):
         with company_lock(ctx.company_id):
             state = load_company(ctx.company_id)
         try:
-            reply = helper.answer(_text(ctx.body, "q"), state, ctx.company_id, ctx.user["id"], _text(ctx.body, "view"), _text(ctx.body, "job_id"), user=ctx.user)
+            reply = helper.answer(_text(ctx.body, "q"), state, ctx.company_id, ctx.user["id"], _text(ctx.body, "view"), _text(ctx.body, "job_id"), user=ctx.user, today=self._page_day())
         except domain.GateError as exc:
             self._json(409, {"error": str(exc)})
             return
@@ -2781,7 +2787,7 @@ class Handler(BaseHTTPRequestHandler):
             # whichever page it comes from. Without it the item can still be filed.
             if not may_take(ctx.user, "done", state):
                 raise OwnerOnly()
-            _stays_private(ctx, state, lambda: importer.file_and_mark_done(state, item_id, actor, hidden=hidden))
+            _stays_private(ctx, state, lambda: importer.file_and_mark_done(state, item_id, actor, hidden=hidden, today=_senders_day(self, ctx)))
         else:
             raise UnknownAction()
 
@@ -3992,34 +3998,34 @@ class Handler(BaseHTTPRequestHandler):
     # ----- compliance documents and lien deadlines (Jobs, Compliance; compliance.py, liens.py) -----
 
     def _compliance_view(self, company_id: str) -> dict:
-        return compliance.view(company_state(company_id))
+        return compliance.view(company_state(company_id), self._viewer_today())
 
     def _g_compliance(self, m, user) -> None:
         self._json(200, self._compliance_view(user["company_id"]))
 
     def _m_compliance_doc_add(self, state: dict, m, ctx: "Ctx") -> None:
         doc = compliance.add_doc(state, ctx.body, ctx.actor)
-        ctx.reply.update({"doc_id": doc["id"], "compliance": compliance.view(state)})
+        ctx.reply.update({"doc_id": doc["id"], "compliance": compliance.view(state, self._viewer_today())})
 
     def _m_compliance_doc_update(self, state: dict, m, ctx: "Ctx") -> None:
         compliance.update_doc(state, m.group(1), ctx.body, ctx.actor)
-        ctx.reply["compliance"] = compliance.view(state)
+        ctx.reply["compliance"] = compliance.view(state, self._viewer_today())
 
     def _m_compliance_requirement_add(self, state: dict, m, ctx: "Ctx") -> None:
         compliance.add_requirement(state, ctx.body, ctx.actor)
-        ctx.reply["compliance"] = compliance.view(state)
+        ctx.reply["compliance"] = compliance.view(state, self._viewer_today())
 
     def _m_compliance_requirement_delete(self, state: dict, m, ctx: "Ctx") -> None:
         compliance.delete_requirement(state, m.group(1), ctx.actor)
-        ctx.reply["compliance"] = compliance.view(state)
+        ctx.reply["compliance"] = compliance.view(state, self._viewer_today())
 
     def _m_compliance_settings(self, state: dict, m, ctx: "Ctx") -> None:
         compliance.set_remind_days(state, ctx.body, ctx.actor)
-        ctx.reply["compliance"] = compliance.view(state)
+        ctx.reply["compliance"] = compliance.view(state, self._viewer_today())
 
     def _m_compliance_liens(self, state: dict, m, ctx: "Ctx") -> None:
         compliance.set_job_liens(state, m.group(1), ctx.body, ctx.actor)
-        ctx.reply["compliance"] = compliance.view(state)
+        ctx.reply["compliance"] = compliance.view(state, self._viewer_today())
 
     def _p_compliance_doc_delete(self, m, ctx: "Ctx") -> None:
         """Delete a document and its file: the file leaves the disk once the change is saved."""
@@ -4516,11 +4522,11 @@ def _revise(state: dict, job_id: str, invoice_id: str, ctx: "Ctx") -> None:
         pdf, _ = payapp_pdf.for_invoice(state, job["id"], invoice["id"])
         if not pdf:
             return ""
-        name = f"{invoice['number']} as sent {str(invoice.get('sent_at') or '')[:10]}.pdf"
+        name = f"{invoice['number']} as sent {domain.sent_day(invoice)}.pdf"
         meta = importer.save_file(state, ctx.company_id, name, pdf, ctx.actor)
         meta["revision_of"] = invoice["id"]
         return meta["id"]
-    domain.revise_sent_pay_app(state, job_id, invoice_id, _text(ctx.body, "reason"), ctx.actor, save_pdf=save_pdf)
+    domain.revise_sent_pay_app(state, job_id, invoice_id, _text(ctx.body, "reason"), ctx.actor, save_pdf=save_pdf, report=ctx.reply)
 
 
 def _sends(what: str, run):
@@ -4944,6 +4950,7 @@ JOB_ACTIONS = {
     "payapp-approve": (False, lambda h, st, j, i, c: domain.approve_payapp(st, j, c.actor, c.user.get("id", ""),
                                                                           invoice_id=_text(c.body, "invoice_id"), seen=_text(c.body, "stamp"),
                                                                           signature=_text(c.body, "signature", limit=200), title=_text(c.body, "title", limit=200),
+                                                                          on=domain.own_day(_senders_day(h, c)),
                                                                           ip=h._client_ip(), user_agent=h.headers.get("User-Agent", ""))),
     "reopen": (False, lambda h, st, j, i, c: domain.reopen_job(st, j, _text(c.body, "reason"), c.actor)),
     "undo-done": (False, lambda h, st, j, i, c: domain.undo_mark_done(st, j, c.actor)),

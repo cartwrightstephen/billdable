@@ -2,7 +2,7 @@
 // payments, approval).
 // A pay app is drafted on its job's page; New pay app here asks for the job and opens that job's
 // step for it, the progress form or Draft pay app (Stephen's Oct 29 review, G10).
-import { esc, unesc, money, fmtDate, fmtDateTime, invoicePill, emailStatusHtml, words, maySendAgain } from "../format.js";
+import { esc, unesc, money, fmtDate, fmtDateTime, fmtWhen, sentDay, invoicePill, emailStatusHtml, words, maySendAgain } from "../format.js";
 import { payappFormsHtml } from "./gcforms.js";
 import { shortPayLabel, shortPayAttrs, canPullBack, openJobs, draftFromDailyOn, payAppStarts, defaultJobId, finalOverrideText } from "../jobs.js";
 import { pathFor } from "../routes.js";
@@ -10,7 +10,7 @@ import { askConfirm, focusAfterDraw } from "../dom.js";
 import { field, formErrorLine, refuseForm, formValues } from "../forms.js";
 import { termText } from "../terms.js";
 import { state, me, currentView, currentJobId, currentDetailId, formOpen, onSessionEnd, mailReady } from "../state.js";
-import { may, can, perms, render, post, load, backButton, emptyState, nav, EMAIL_PATTERN, moreDetails } from "../app-core.js";
+import { may, can, perms, render, post, load, toast, backButton, emptyState, nav, EMAIL_PATTERN, moreDetails } from "../app-core.js";
 import { continuationHtml } from "../sov.js";
 import { localDay } from "../tasks.js";
 import { companyGapsHtml } from "../setup.js";
@@ -106,7 +106,7 @@ function revisionsHtml(inv) {
   if (!revs.length) return "";
   return `<div class="card payapp-revisions"><h2>Earlier versions</h2>
     ${revs.slice().reverse().map(r => `<details class="revision" data-more="rev-${inv.id}-${r.n}"${moreDetails[`rev-${inv.id}-${r.n}`] ? " open" : ""}>
-      <summary>Revision ${r.n} · sent ${fmtDate(r.sent_at)} · ${money(r.amount_cents)} · back to draft ${fmtDate(r.at)}${r.by ? ` by ${r.by}` : ""}</summary>
+      <summary>Revision ${r.n} · sent ${fmtDate(sentDay(r))} · ${money(r.amount_cents)} · back to draft ${fmtDate(r.at)}${r.by ? ` by ${r.by}` : ""}</summary>
       <p class="sub">Why: ${r.reason}</p>
       ${r.file_id ? `<p><a class="btn secondary small" href="/api/files/${r.file_id}" target="_blank" rel="noopener">Open the PDF as sent</a></p>` : `<p class="sub">Its PDF couldn't be saved.</p>`}
       ${r.figures ? payappSummaryHtml({ figures: r.figures }) : ""}
@@ -216,7 +216,7 @@ export function approvalHtml(inv, meId = (me || {}).id, mayApprove = may("payapp
 
 // "Signed /s/ Ana Ruiz, Project manager · Nov 18, 2026 3:00 PM".
 export function signedText(p) {
-  return `Signed /s/ ${p.signed_name || p.name}${p.title ? `, ${p.title}` : ""} · ${fmtDateTime(p.approved_at)}`;
+  return `Signed /s/ ${p.signed_name || p.name}${p.title ? `, ${p.title}` : ""} · ${fmtWhen(p.approved_at, p.approved_on)}`;
 }
 
 // The numbers, folded under one line (round 1, item 4): the summary, lines, continuation sheet
@@ -241,7 +241,7 @@ function numbersHtml(j, inv) {
         <h2>Approval</h2>
         ${(inv.signatures || []).map(p => `<div class="money-row"><span class="label">Approved by ${p.name}</span><span>${signedText(p)}</span></div>`).join("")}
         <div class="money-row"><span class="label">Sent by</span><span>${inv.approved_by || "—"}</span></div>
-        <div class="money-row"><span class="label">Sent</span><span>${fmtDateTime(inv.sent_at)}</span></div>
+        <div class="money-row"><span class="label">Sent</span><span>${fmtWhen(inv.sent_at, inv.sent_on)}</span></div>
         ${inv.period_to ? `<div class="money-row"><span class="label">Period to</span><span>${fmtDate(inv.period_to)}</span></div>` : ""}
         ${inv.due_on ? `<div class="money-row"><span class="label">Payment due</span><span>${fmtDate(inv.due_on)}</span></div>` : ""}
         <div class="money-row"><span class="label">Received by the client</span><span>${inv.received_at ? `${inv.received_by || "the client"}, ${fmtDateTime(inv.received_at)}` : inv.sent_at ? "Not confirmed yet" : "—"}</span></div>
@@ -379,7 +379,7 @@ export const views = {
             <td class="num">${a.status === "partial" ? owedText(a) : money(a.amount_cents)}</td>
             <td>${invoicePill(a)}</td>
             <td>${paperworkCell(a)}</td>
-            <td>${a.sent_at ? fmtDate(a.sent_at) : "—"}${emailFailed(a.id) ? " · email failed" : ""}</td>
+            <td>${a.sent_at ? fmtDate(sentDay(a)) : "—"}${emailFailed(a.id) ? " · email failed" : ""}</td>
             <td>${a.blockers.join("; ") || "—"}</td>
           </tr>`).join("")}
         </table>
@@ -502,7 +502,12 @@ export const actions = {
     const v = formValues(key);
     if (refuseForm(key, v.reason ? {} : { reason: "Enter what needs correcting, like the quantity on line 3." })) return;
     if (j && !(await askConfirm(`Put ${unesc(i ? i.number : termText("this pay app"))} back to a draft to revise it? The version sent stays in its history. Nothing is emailed until you send it again.`, "Revise"))) return;
-    await post(`/api/jobs/${id}/revise/${inv}`, { reason: v.reason }, { formKey: key, close: key });
+    const r = await post(`/api/jobs/${id}/revise/${inv}`, { reason: v.reason }, { formKey: key, close: key });
+    if (!r || !r.ok || !r.data.draft_change) return;
+    // A field total corrected since it went: it was drafted again at that total, or says why it wasn't.
+    const draft = (state.jobs.find(x => x.id === id)?.invoices || []).find(x => ["draft", "awaiting_approval"].includes(x.status));
+    if (draft && draft.id !== inv && currentView === "payapp-detail" && currentDetailId === inv) nav("payapp-detail", id, draft.id, { replace: true });
+    toast(r.data.draft_change);
   },
   "open-payapp": (el) => {
     nav("payapp-detail", el.dataset.job, el.dataset.inv);

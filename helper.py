@@ -21,7 +21,7 @@ import os
 import re
 import secrets
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -406,10 +406,12 @@ def _join(how_to: str, live: str, live_first: bool = False) -> str:
 
 def handle(name: str, snap: dict[str, Any], job: dict[str, Any] | None,
            state: dict[str, Any] | None = None, perms: set[str] | None = None, question: str = "",
-           how_to: bool = False) -> tuple[str, list[dict[str, Any]]] | None:
+           how_to: bool = False, today: Any = "") -> tuple[str, list[dict[str, Any]]] | None:
     """A live answer from the company's own data. perms: what the person asking may do (None: all,
     for the tests and the founders' review); without "financials" no company-wide money figure.
-    how_to: the lines follow a prepared how-to, which already says the rule, so only what is live."""
+    how_to: the lines follow a prepared how-to, which already says the rule, so only what is live.
+    today: the page's own date (domain.local_today), for the month and the days Financials shows."""
+    day = date.fromisoformat(domain.local_today(today))
     perms = set(profiles.PERM_KEYS) if perms is None else perms
     if name in MONEY_HANDLERS and "financials" not in perms:
         return NO_MONEY, []
@@ -448,8 +450,8 @@ def handle(name: str, snap: dict[str, Any], job: dict[str, Any] | None,
     if name == "money":
         t = snap["totals"]
         # Billed this month as Financials counts it (financials.compute), so the two agree.
-        this_month = datetime.now(timezone.utc).strftime("%Y-%m")
-        billed_month = next((m["billed_cents"] for m in financials.compute(state if state is not None else snap)["monthly"]
+        this_month = day.isoformat()[:7]
+        billed_month = next((m["billed_cents"] for m in financials.compute(state if state is not None else snap, today=day)["monthly"]
                              if m["month"] == this_month), 0)
         return (f"Across open jobs:\n- Finished but not billed: {domain.money(t['unbilled_cents'])}\n"
                 f"- Billed and not paid: {domain.money(t['outstanding_cents'])}\n- Retainage still held: {domain.money(t['retainage_cents'])}\n"
@@ -459,7 +461,7 @@ def handle(name: str, snap: dict[str, Any], job: dict[str, Any] | None,
     if name == "who_owes":
         # Money > Financials' own figures (financials.compute), so the helper, the page and the
         # money strip never disagree. A client named in the question gets just theirs.
-        f = financials.compute(state if state is not None else snap)
+        f = financials.compute(state if state is not None else snap, today=day)
         rows = [c for c in f["clients"] if c["owed_cents"] > 0]
         # Only a job the question names: on a job's page "who owes me?" still means everyone.
         job = job if job and question and find_job(snap, question) else None
@@ -489,7 +491,7 @@ def handle(name: str, snap: dict[str, Any], job: dict[str, Any] | None,
     if name == "unpaid":
         # Each pay app still owed on, by days since it was sent (financials' aging): with amounts
         # for someone who may see the company's money, without for anyone else.
-        f = financials.compute(state if state is not None else snap)
+        f = financials.compute(state if state is not None else snap, today=day)
         rows = sorted(f["aging_rows"], key=lambda r: -r["days"])
         if not rows:
             return f"No sent {pay_app} is waiting for payment.", [helper_intents.nav_action("collections")]
@@ -531,7 +533,7 @@ def handle(name: str, snap: dict[str, Any], job: dict[str, Any] | None,
         return head + "\n" + "\n".join(lines), [helper_intents.nav_action("collections")] + [
             {"type": "job", "job_id": r["job_id"], "label": f"Open {r['job']}"} for r in jobs_seen]
     if name == "backlog":
-        f = financials.compute(state if state is not None else snap)
+        f = financials.compute(state if state is not None else snap, today=day)
         rows = [r for r in f["backlog_jobs"] if r["left_cents"] > 0]
         if not f["backlog_cents"]:
             return "No signed work is left to do on open jobs.", [helper_intents.nav_action("financials")]
@@ -563,9 +565,9 @@ def handle(name: str, snap: dict[str, Any], job: dict[str, Any] | None,
         if len(owed) == 1:
             i, c = owed[0]
             still = " still owed" if c != int(i.get("amount_cents") or 0) else ""
-            body = f"Checking on {i['number']} for {job['name']} ({domain.money(c)}{still}), sent {(i.get('sent_at') or '')[:10]}."
+            body = f"Checking on {i['number']} for {job['name']} ({domain.money(c)}{still}), sent {domain.sent_day(i)}."
         else:
-            listing = "; ".join(f"{i['number']} {domain.money(c)} sent {(i.get('sent_at') or '')[:10]}" for i, c in owed)
+            listing = "; ".join(f"{i['number']} {domain.money(c)} sent {domain.sent_day(i)}" for i, c in owed)
             body = f"Checking on {job['name']}: {listing}; total {domain.money(sum(c for _, c in owed))}."
         note = (f"Hi {p.get('approver') or p['name']},\n\n{body} Is anything missing on your side?"
                 f"\n\nThanks,\n{company}")
@@ -698,9 +700,10 @@ def _log(entry: dict[str, Any]) -> None:
 
 
 def answer(question: str, state: dict[str, Any], company_id: str, user_id: str, view: str = "", context_job_id: str = "",
-           user: dict[str, Any] | None = None) -> dict[str, Any]:
+           user: dict[str, Any] | None = None, today: Any = "") -> dict[str, Any]:
     """The helper's reply to one question, from this company's state only. user: who asks (the
-    server always passes it), for their permissions; None means every permission."""
+    server always passes it), for their permissions; None means every permission. today: the page's
+    own date (handle)."""
     question = (question or "").strip()[:500]
     if not question:
         raise domain.GateError("Type a question.")
@@ -772,7 +775,7 @@ def answer(question: str, state: dict[str, Any], company_id: str, user_id: str, 
                 actions = [{"type": "ask", "q": question, "job_id": j["id"], "label": j["name"]} for j in choices][:6]
             else:
                 how_to = bool(top.get("how_to")) and bool(text.strip())
-                live = handle(top["handler"], snap, job, state, perms, question, how_to=how_to)
+                live = handle(top["handler"], snap, job, state, perms, question, how_to=how_to, today=today)
                 if live:
                     # A prepared how-to ("how_to" in answers.json) keeps its text, first, and the live
                     # lines follow it; a live answer's text is only a fallback for no live lines (B26).

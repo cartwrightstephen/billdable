@@ -472,9 +472,11 @@ class DocusignHttp(ServerCase):
         self.assertEqual((approval["method"], approval["envelope_id"], approval["signed_name"], approval["title"]),
                          ("docusign", env_id, self.user["name"], "Owner"))
         records = {r["id"]: r for r in job["records"]}
-        self.assertEqual(len(approval["record_ids"]), 2)
+        self.assertTrue(domain.check_audit(state)["ok"], "the signature is as the audit trail holds it")
+        filed = docusign.envelope(env_id)["record_ids"]
+        self.assertEqual(len(filed), 2)
         files = {f["id"]: f for f in state["files"]}
-        stored = [importer.file_path(self.cid, files[records[rid]["file_ids"][0]]).read_bytes() for rid in approval["record_ids"]]
+        stored = [importer.file_path(self.cid, files[records[rid]["file_ids"][0]]).read_bytes() for rid in filed]
         self.assertEqual(stored, [SIGNED_PDF, CERT_PDF])
         self.assertIn("docusign_completed", [a["action"] for a in state["audit"]])
         self.assertEqual(docusign.envelope(env_id)["status"], "completed")

@@ -45,7 +45,7 @@ def summary_text(state: dict[str, Any], job: dict[str, Any]) -> str:
         f"Contract number: {job.get('contract_number') or '-'}",
         f"Started: {_day(domain.job_started_on(state, job))}",
         f"Anticipated end: {_day(job.get('anticipated_end_on'))}",
-        f"Work finished: {_day(job.get('completed_at'))}",
+        f"Work finished: {_day(job.get('completed_on') or job.get('completed_at'))}",
         f"Finished: {_day(job.get('closed_at'))}",
         "",
         f"Contract: {money(m['contract_cents'])}",
@@ -54,14 +54,14 @@ def summary_text(state: dict[str, Any], job: dict[str, Any]) -> str:
         f"Billed: {money(m['billed_cents'])}",
         f"Received: {money(m['collected_cents'])}",
         f"Retainage held: {money(m['retainage_held_cents'])}",
-        f"Retainage released: {money(m['retainage_released_cents'])}",
+        f"Retainage released: {money(m['retainage_received_cents'])}",
         "",
         "Pay apps:",
     ]
     for inv in job.get("invoices", []):
         if inv.get("status") == "void" and not inv.get("sent_at"):
             continue
-        lines.append(f"  {inv['number']}  {money(inv['amount_cents'])}  {inv.get('status', '')}  sent {_day(inv.get('sent_at'))}")
+        lines.append(f"  {inv['number']}  {money(inv['amount_cents'])}  {inv.get('status', '')}  sent {domain.sent_day(inv) or '-'}")
     lines += ["", "Payments:"]
     lines += [f"  {_day(p.get('matched_at'))}  {money(p['amount_cents'])}  {p.get('reference') or ''}".rstrip()
               for p in job.get("payments", [])] or ["  None"]

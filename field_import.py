@@ -164,7 +164,20 @@ def _parts(text: Any) -> set[str]:
 
 
 def _said(text: str, words: set[str]) -> bool:
-    return all(_norm(p) in words for p in re.split(r"[\n;]", text) if _norm(p))
+    return all(_norm(p) in words or _cut_key(_norm(p)) in words for p in re.split(r"[\n;]", text) if _norm(p))
+
+
+def _cut_key(part: str) -> str:
+    """What stands for a part of the file's words that a diary entry had no room for ("#" is in no word _norm gives)."""
+    return "#" + hashlib.sha256(part.encode()).hexdigest()[:16]
+
+
+def _cut_keys(texts: list[str], kept: str) -> list[str]:
+    """The parts of these words that the text kept of them doesn't hold, each as its key: kept on the
+    record (cut_words), so the same file brought in again finds them said (Dec 23 hunt: a day with more
+    notes than a diary entry takes was saved again on every import)."""
+    held = _parts(kept)
+    return sorted({_cut_key(_norm(p)) for t in texts for p in re.split(r"[\n;]", t) if _norm(p) and _norm(p) not in held})
 
 
 # ---------- the file ----------
@@ -580,6 +593,7 @@ def _recorded(state: dict[str, Any], job: dict[str, Any]) -> dict[str, dict[str,
             entry["quantities"].setdefault(q["line_id"], []).append(q["qty_milli"])
         for k in ("notes", "weather_note", "deliveries"):
             entry["words"] |= _parts(rec.get(k))
+        entry["words"] |= set(rec.get("cut_words") or [])
     return out
 
 
@@ -815,9 +829,11 @@ def _build(state: dict[str, Any], job: dict[str, Any], day: str, rows: list[dict
         if said["kept"]:
             diary.append("Quantities not on the schedule of values: " + "; ".join(said["kept"]))
         text = "\n".join(diary)
+        cut: list[str] = []
         if len(text) > NOTES_MAX:
             text = text[:NOTES_MAX - 40].rstrip() + "\n(cut here: the rest is in the file)"
             warnings.append("The notes are longer than a diary entry takes, so the end is cut. The whole text stays in the file.")
+            cut += _cut_keys(said["notes"] + said["kept"], text)
         body = {"notes": text, "date": day}
         sheets = [new_crew[i:i + CREW_PER_SHEET] for i in range(0, len(new_crew), CREW_PER_SHEET)]
         body["entries"] = [{"section": "time_sheets", "row": n, "crew": [
@@ -831,8 +847,12 @@ def _build(state: dict[str, Any], job: dict[str, Any], day: str, rows: list[dict
             whole = "; ".join(said["weather"])
             body["weather"] = next((w for w, words in WEATHER_WORDS if re.search(words, whole, re.I)), "")
             body["weather_note"] = whole[:200]
+            cut += _cut_keys(said["weather"], whole[:200])
         if said["deliveries"]:
             body["deliveries"] = "; ".join(said["deliveries"])[:2000]
+            cut += _cut_keys(said["deliveries"], body["deliveries"])
+        if cut:
+            body["cut_words"] = cut
         if new_quantities:
             body["sections"] = {"quantities": [{"line_id": q["line_id"], "qty": _percent_or_qty(job, q)} for q in new_quantities]}
     return {
@@ -859,11 +879,11 @@ def _digest(sheet: dict[str, Any]) -> str:
 def _billed_before(state: dict[str, Any], job: dict[str, Any], rec: dict[str, Any]) -> list[str]:
     """A pay app that went to the client and ran to this day or later, billing a line this record
     adds to: the work may be on it already, typed there by hand, and would be billed again."""
-    from domain import DRAFT_STATUSES
+    from domain import DRAFT_STATUSES, sent_day
     lines = {q["line_id"]: q["line"] for q in rec["quantities"] if rec["again"] or not q["duplicate"]}
     out = []
     for inv in sov.live_invoices(job):
-        ran_to = str(inv.get("period_to") or inv.get("sent_at") or "")[:10]
+        ran_to = str(inv.get("period_to") or sent_day(inv))[:10]
         if inv.get("status") in DRAFT_STATUSES or ran_to < rec["day"]:
             continue
         billed = [lines[e["line_id"]] for e in inv.get("sov_lines") or [] if e["line_id"] in lines and e.get("amount_cents")]
@@ -1057,6 +1077,8 @@ def apply(state: dict[str, Any], import_id: str, sheet: dict[str, Any], body: di
         daily = state["daily_records"][-1]
         mark = {"id": entry["id"], "file": entry["name"], "at": now}
         daily["imported"] = mark
+        if rec["body"].get("cut_words"):
+            daily["cut_words"] = list(rec["body"]["cut_words"])   # what the file says that it had no room for (_cut_keys)
         for row in _job(state, rec["job_id"])["records"]:
             if row.get("daily_record_id") == daily["id"]:
                 row["imported"], row["source"] = mark, f"Imported from {source}"[:200]
@@ -1116,11 +1138,11 @@ def _undo_blocked(state: dict[str, Any], entry: dict[str, Any]) -> tuple[list[tu
     return there, list(dict.fromkeys(why))
 
 
-def undo(state: dict[str, Any], import_id: str, actor: str) -> dict[str, Any]:
+def undo(state: dict[str, Any], import_id: str, actor: str, check: bool = True) -> dict[str, Any]:
     """Undo import: every job record it made comes off, as Delete takes one off, or none do when one
     may be billed or a line's field total was changed by hand since. An open draft that billed them is
     drafted again without them (domain.draft_follows_records). The file stays with the import, marked undone."""
-    from domain import GateError, audit, delete_job_record, draft_follows_records, utcnow
+    from domain import GateError, audit, delete_job_record, draft_follows_records, revision_keeps_work, utcnow
     from domain.daily import _added_rows
     entry = next((e for e in state.get("field_imports") or [] if e["id"] == import_id and e["status"] != "waiting"), None)
     if not entry:
@@ -1131,6 +1153,9 @@ def undo(state: dict[str, Any], import_id: str, actor: str) -> dict[str, Any]:
     if why:
         raise GateError("This import can't be undone, and nothing was changed.", why)
     jobs = {job["id"]: job for job, _ in there}
+    if check:   # a pay app the client holds, back for revision, isn't left with nothing to bill
+        for job in jobs.values():
+            revision_keeps_work(state, job, lambda trial: undo(trial, import_id, actor, check=False), "Undoing this import")
     added = {(job["id"], row["line_id"]) for job, rec in there for row in _added_rows(rec)}
     before = {i: {line["id"]: sov.field_total(line) for line in sov.lines(job) if (i, line["id"]) in added} for i, job in jobs.items()}
     for job, rec in there:

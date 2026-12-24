@@ -73,7 +73,7 @@ def jobs_rows(state: dict[str, Any]) -> list[list[str]]:
 
 def _received_by_pay_app(job: dict[str, Any]) -> dict[str, int]:
     """What each pay app received, with money refunded taken off the newest first, so the column
-    adds up to the job's Received."""
+    adds up to the job's Received, less retainage recorded on its own."""
     net: dict[str, int] = {}
     for p in job.get("payments", []):
         net[p.get("invoice_id")] = net.get(p.get("invoice_id"), 0) + int(p.get("amount_cents") or 0)
@@ -99,7 +99,7 @@ def payapps_rows(state: dict[str, Any]) -> list[list[str]]:
             rows.append([text(inv.get("number")), text(job.get("name")), text(_client(state, job)), _day(inv.get("period_to")),
                          dollars(inv.get("amount_cents")), dollars(inv.get("retainage_cents")),
                          PAYAPP_WORDS.get(inv.get("status"), text(inv.get("status"))), "Yes" if inv.get("final") else "",
-                         _day(inv.get("sent_at")), dollars(net.get(inv["id"], 0)), paid_on])
+                         domain.sent_day(inv), dollars(net.get(inv["id"], 0)), paid_on])
     return rows
 
 

@@ -72,7 +72,7 @@ def compute(state: dict[str, Any], today: date | None = None, since: date | None
     rejections = sum(1 for a in state.get("audit", []) if a.get("action") == "learn_rejection" and (a.get("at") or "") >= since_iso)
     rejections += sum(1 for j in state.get("jobs", []) for i in j.get("invoices", []) if i.get("pencil_status") == "corrections")
     cos_billed = sum(c["amount_cents"] for j in state.get("jobs", []) for c in j.get("change_orders", []) if c.get("status") == "approved")
-    retainage = sum(int(j.get("retainage_released_cents") or 0) for j in state.get("jobs", []))
+    retainage = sum(domain.retainage_received_cents(j) for j in state.get("jobs", []))
     return {
         "since": since_iso or None,
         "pay_apps_sent": sent_count,
@@ -103,7 +103,7 @@ def month_summary(state: dict[str, Any], year: int, month: int) -> tuple[str, st
     sent, paid, days, follow = [], [], [], 0
     for job in state.get("jobs", []):
         for inv in job.get("invoices", []):
-            d = _day(inv.get("sent_at"))
+            d = _day(domain.sent_day(inv))   # the sender's own day, as Financials' months count it
             # A pay app billed before Duracash (payapp_core) wasn't sent from here, nor was its payment recorded here.
             if inv.get("status") in LIVE and d and first <= d < nxt and not inv.get("imported"):
                 sent.append(inv)

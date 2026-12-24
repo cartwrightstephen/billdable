@@ -13,7 +13,7 @@ from typing import Any
 
 __all__ = [
     "CLIENT_TYPES", "client_type_role", "client_type_of", "START_BACK_DAYS", "START_AHEAD_DAYS", "parse_start_date", "parse_end_date",
-    "local_today", "earliest_day", "job_started_on", "JOB_STAGES", "job_stage", "job_key_dates", "payer_jobs", "payer_extras",
+    "local_today", "own_day", "earliest_day", "sent_day", "job_started_on", "JOB_STAGES", "job_stage", "job_key_dates", "payer_jobs", "payer_extras",
     "RETAINAGE_BY_TYPE", "default_retainage_pct", "us_federal_holidays", "is_business_day", "business_day_on_or_before",
     "business_day_on_or_after", "next_payapp_due", "pay_period", "period_end_day", "PERIOD_END_MAX",
 ]
@@ -112,15 +112,35 @@ def local_today(value: Any = "", now: datetime | None = None) -> str:
     return day.isoformat() if abs((day - utc).days) <= 1 else utc.isoformat()
 
 
+def own_day(value: Any) -> str:
+    """The person's own day to keep with something dated now (a send, work marked done, a
+    signature): the page's date when local_today would take it, else "" (no page said, or a day
+    that can't be). What reads it then counts from the earliest day it could have been
+    (earliest_day), so UTC's day is never kept as if it were theirs."""
+    said = str(value or "").strip()
+    return said if said and local_today(said) == said else ""
+
+
+def sent_day(invoice: dict[str, Any]) -> str:
+    """The day a pay app went, YYYY-MM-DD, wherever it is shown (format.js sentDay): the sender's
+    own day (sent_on); for one from before that was kept, the day of its UTC time; "" if it hasn't
+    gone. sent_at stays what sorts pay apps and works out what is late."""
+    return str(invoice.get("sent_on") or invoice.get("sent_at") or "")[:10]
+
+
 def earliest_day(at: Any) -> str:
     """The earliest day it could have been where the person was at a UTC time, YYYY-MM-DD ("" if
     it doesn't read): the day twelve hours before it. For a deadline counted from a time saved
     before the person's own day was kept: 01:30 UTC is still the evening before in every US time
-    zone, and a deadline shown a day early is safe where a day late is not."""
+    zone, and a deadline shown a day early is safe where a day late is not. A day with no time is
+    that day."""
+    text = str(at or "").strip().replace("Z", "+00:00")
     try:
-        when = datetime.fromisoformat(str(at or ""))
+        when = datetime.fromisoformat(text)
     except ValueError:
         return ""
+    if len(text) == 10:
+        return text
     if when.tzinfo is None:
         when = when.replace(tzinfo=timezone.utc)
     return (when.astimezone(timezone.utc) - timedelta(hours=12)).date().isoformat()
@@ -151,7 +171,7 @@ JOB_STAGES = (
 def job_stage(job: dict[str, Any], money: dict[str, int] | None = None) -> dict[str, Any]:
     """{key, label, pct_billed, steps: [{key, label, state: done|current|next}]}: where the job is,
     from its work status, its pay apps' statuses and the retainage still open."""
-    from domain import job_money
+    from domain import job_money, retainage_ever_held_cents
     m = money or job_money(job)
     live = [i for i in job.get("invoices", []) if i.get("status") != "void"]
     statuses = {i.get("status") for i in live}
@@ -159,7 +179,7 @@ def job_stage(job: dict[str, Any], money: dict[str, int] | None = None) -> dict[
         key = "finished"
     elif job.get("work_status") == "complete":
         settled = m["outstanding_cents"] == 0 and m["unbilled_completed_cents"] == 0 and not statuses & {"draft", "awaiting_approval"}
-        key = "retainage_released" if settled and m["retainage_held_cents"] > 0 and m["retainage_open_cents"] == 0 else "work_done"
+        key = "retainage_released" if settled and retainage_ever_held_cents(job) > 0 and m["retainage_open_cents"] == 0 else "work_done"
     elif statuses & {"sent", "partial"}:
         key = "payapp_out"
     elif "approved" in statuses:
@@ -354,14 +374,14 @@ def job_key_dates(state: dict[str, Any], job: dict[str, Any], payer: dict[str, A
             add("first_payapp", "First pay app due", due.isoformat())
         period = pay_period(state, job, payer, today)
         add("period", f"Pay period ends (from {_short(period['from'])})", period["to"])
-    sent = sorted(_day(i.get("sent_at")) for i in live if i.get("sent_at"))
+    sent = sorted(sent_day(i) for i in live if i.get("sent_at"))
     add("last_sent", "Last pay app sent", sent[-1] if sent else "")
     unpaid = [i for i in live if i.get("status") in OPEN_FOR_PAYMENT]
     due = sorted(_day(i.get("due_on")) for i in unpaid if i.get("due_on"))
     add("payment_due", "Payment due", due[0] if due else "")
     follow = follow_up_due(job, payer) if unpaid and not job.get("closed") else None
     add("follow_up", "Next follow-up", follow.date().isoformat() if follow else "")
-    add("done", "Work finished", job.get("completed_at"))
+    add("done", "Work finished", job.get("completed_on") or job.get("completed_at"))
     asked = job.get("last_retainage_chase_at")
     add("retainage_asked", "Retainage asked", asked)
     if asked and not job.get("closed") and job_money(job)["retainage_open_cents"] > 0:

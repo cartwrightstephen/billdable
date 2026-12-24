@@ -37,6 +37,9 @@ DAILY_PATH_NAME = "daily_jobs.json"
 TICK_SECONDS = 3600
 BOOT_QUIET_SECONDS = 300   # nothing is sent this soon after start-up
 MONTHLY_PATH_NAME = "monthly_jobs.json"
+# On the 1st, last month's summary waits until its last evening is over in every US time zone: a pay
+# app sent that evening counts in that month (metrics.month_summary).
+SUMMARY_FROM_HOUR = 12
 
 
 def _sent(results: list) -> str:
@@ -197,7 +200,7 @@ def run_monthly_jobs(site, now: datetime | None = None) -> list:
     """Once a month, recorded in <data dir>/monthly_jobs.json so a restart doesn't repeat them:
     the restore drill on the newest backup (an alert when it fails), and, with
     MONTHLY_SUMMARY_EMAILS=1 and email set up, last month's summary to each owner (on the 1st
-    to the 3rd). Returns what it did, for the log."""
+    to the 3rd, from SUMMARY_FROM_HOUR). Returns what it did, for the log."""
     now = now or datetime.now(timezone.utc)
     month = now.strftime("%Y-%m")
     path = storage.DATA_DIR / MONTHLY_PATH_NAME
@@ -219,7 +222,7 @@ def run_monthly_jobs(site, now: datetime | None = None) -> list:
         done["drill"] = month
         storage.write_json(path, done)  # kept now, so a failure below doesn't run the drill again next hour
     if (os.environ.get("MONTHLY_SUMMARY_EMAILS") == "1" and mailer.configured() and now.day <= 3
-            and done.get("summaries") != month):
+            and (now.day > 1 or now.hour >= SUMMARY_FROM_HOUR) and done.get("summaries") != month):
         last = now.date().replace(day=1) - timedelta(days=1)
         lines = send_monthly_summaries(site, last.year, last.month, path, done, month)
         did.append(f"monthly summaries for {last:%Y-%m}: {len(lines)} companies")
