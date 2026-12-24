@@ -30,9 +30,10 @@ SENT_FIELDS = ("sent_at", "approved_by", "due_on", "received_at", "received_by",
 
 
 def revise_sent_pay_app(state: dict[str, Any], job_id: str, invoice_id: str, reason: str, actor: str = "owner",
-                        save_pdf: Callable[[dict[str, Any], dict[str, Any]], str] | None = None) -> dict[str, Any]:
+                        save_pdf: Callable[[dict[str, Any], dict[str, Any]], str] | None = None, report: dict[str, Any] | None = None) -> dict[str, Any]:
     """Put a sent, unpaid pay app back to a draft for revision, keeping a snapshot of what went.
-    save_pdf(job, invoice) stores the PDF as it is now and returns the file id ("" if it can't)."""
+    save_pdf(job, invoice) stores the PDF as it is now and returns the file id ("" if it can't).
+    report["draft_change"] says what a field total corrected since it went did to it (_field_since)."""
     import domain
     job = domain._open_job(state, job_id)
     invoice = next((inv for inv in job["invoices"] if inv["id"] == invoice_id), None)
@@ -95,8 +96,8 @@ def revise_sent_pay_app(state: dict[str, Any], job_id: str, invoice_id: str, rea
                     f"{domain.money(invoice['qbo'].get('total_cents') or 0)} until it is sent again and sent to QuickBooks."
                     if (invoice.get("qbo") or {}).get("invoice_id") else ""), actor)
     since = _field_since(state, job, invoice)
-    if since:
-        domain.audit(state, job_id, "payapp_revised", since, "duracash")
+    if since and report is not None:
+        report["draft_change"] = since
     job["external_status"] = f"{number} back to a draft for revision"
     return job
 
@@ -107,8 +108,8 @@ def _field_since(state: dict[str, Any], job: dict[str, Any], invoice: dict[str, 
     quantity, with nothing said). As Correct field total does to an open draft: a line whose figure
     wasn't typed on it follows the field total, and the draft is drafted again. Each line's quantity
     to date is the draft's own again first, where it only followed the field total since: more work
-    recorded since waits for Progress Pay App, as with any draft. Returns what to say when it is left
-    billing more than the field totals: lowering it would leave nothing to bill."""
+    recorded since waits for Progress Pay App, as with any draft. Left as it went when lowering it would
+    leave nothing to bill. Returns what became of it, in words; "" when no total was corrected lower."""
     import domain
     import sov
     if job.get("work_status") == "complete" or invoice.get("retainage_release") or not invoice.get("sov_sheet"):
@@ -140,7 +141,11 @@ def _field_since(state: dict[str, Any], job: dict[str, Any], invoice: dict[str, 
 
     if follow(deepcopy(state)):
         follow(state)
-        return ""
+        new = next(inv for inv in job["invoices"] if inv["status"] in domain.DRAFT_STATUSES)
+        return (f"{new['number']} went from {domain.money(invoice['amount_cents'])} to {domain.money(new['amount_cents'])}: "
+                "it bills the field totals corrected since it was sent.")
     words = " and ".join(f"{domain._qty_words(line, line['done_milli'])} of {domain.sov_line_name(line)}, where the field total is now {domain._qty_words(line, want)}" for line, want in lower)
-    return (f"{invoice['number']} still bills {words}. Lowering it would leave nothing to bill, so it is as it went. "
+    said = (f"{invoice['number']} still bills {words}. Lowering it would leave nothing to bill, so it is as it went. "
             "Enter the right quantities on it, or use Delete draft to withdraw it.")
+    domain.audit(state, job["id"], "payapp_revised", said, "duracash")
+    return said

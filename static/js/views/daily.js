@@ -771,6 +771,12 @@ export function overScheduleText(data) {
   return `${lines.join(" ")} Only what is left is added to the schedule of values; the rest is kept on this record. Record it anyway?`;
 }
 
+// The same form saved again within a few minutes (an answer that was lost, or a second one just like
+// it): the server doesn't guess, and the person says which it is.
+export function savedBeforeText(name) {
+  return `This job record was already saved to ${name} a few minutes ago, so it wasn't saved again. Is this a second one just like it? Add another saves it too, and adds its quantities again.`;
+}
+
 async function saveRecord() {
     const notes = document.querySelector("#daily-notes")?.value || "";
     const ed = daily.editing;
@@ -802,6 +808,13 @@ async function saveRecord() {
     const path = ed && ed.recordId ? `/api/jobs/${job}/record-update/${encodeURIComponent(ed.recordId)}`
       : ed ? `/api/jobs/${job}/daily-record-edit/${encodeURIComponent(ed.dailyId)}` : `/api/jobs/${job}/daily-record`;
     let r = await post(path, body, { formKey: "daily", quiet: true });
+    if (r && !r.ok && r.data && r.data.saved_before) {
+      const answer = await askConfirm(savedBeforeText(j ? unesc(j.name) : "this job"), "Add another", false, "Keep the one saved");
+      if (!answer) return;
+      if (answer === "alt") { resetDaily(pages.map(p => p.file_id)); clearForm("daily"); render(); toast("Saved once. Nothing was added again."); return; }
+      body.again = true;
+      r = await post(path, body, { formKey: "daily", quiet: true });
+    }
     if (r && !r.ok && r.data && r.data.over_schedule) {
       if (!(await askConfirm(overScheduleText(r.data), "Record anyway"))) return;
       r = await post(path, { ...body, over_ok: true }, { formKey: "daily", quiet: true });
@@ -827,8 +840,7 @@ async function saveRecord() {
       render();
       // The record is kept even when its quantities couldn't be added (B5): say so plainly.
       const stayed = (r.data.not_added || []).length;
-      if (r.data.saved_before) toast(`This job record was already saved to ${unesc(name)} a moment ago, so it wasn't saved twice.`);
-      else if (blocked) toast(`Saved. The quantities were not added to the schedule of values: ${unesc(last.quantities_not_applied)}`);
+      if (blocked) toast(`Saved. The quantities were not added to the schedule of values: ${unesc(last.quantities_not_applied)}`);
       else if (gone) toast(`Job record saved to ${unesc(name)}, without the photo of the page: it had waited longer than a day. Add it again with Edit.`);
       else if (stayed) toast(`Job record saved to ${unesc(name)}. ${stayed === 1 ? "One file" : `${stayed} files`} stayed on the job records as they were: someone else's, or filed already.`);
       else toast(`Job record saved to ${unesc(name)}.${added}`);

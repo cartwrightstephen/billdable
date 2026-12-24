@@ -130,7 +130,7 @@ def clean_daily_details(state: dict[str, Any], job: dict[str, Any], body: dict[s
     record's own quantity rows by line, on Edit: a lump sum's % done to date typed as it was saved
     is that row again, not a new step up (Nov 27 hunt: saving an Edit wiped the % it had recorded).
     lifts: on Edit, the step of its own that comes off each lump sum before the new one goes on
-    (update_job_record: none where a later record's % takes it over)."""
+    (update_job_record: less what another record's % takes over)."""
     from domain import GateError, _refuse, parse_int
     import sov
     out: dict[str, Any] = {}
@@ -200,7 +200,7 @@ def clean_daily_details(state: dict[str, Any], job: dict[str, Any], body: dict[s
                 current = _field_floor(job, line)
                 if prev is not None:
                     # Edit: its own step up comes off first, so it can be changed either way. Where a
-                    # later record's % takes that step over (_absorber), that % stays the floor.
+                    # later record's % takes that step over (_absorbed), that % stays the floor.
                     current = max(0, current - int((lifts or {}).get(line["id"], 0)))
                 if amount < current:
                     _refuse("", {field: f"{line['description']} is at {sov.fmt_qty(current * 100)}% done already. Enter that or more, "
@@ -371,8 +371,8 @@ def add_daily_record(state: dict[str, Any], job_id: str, notes: str, actor: str 
         rec["quantities_not_applied"] = not_applied
     state.setdefault("daily_records", []).append(rec)
     job.setdefault("daily_records", []).append(rec["id"])
-    if added:
-        rec["field_base"] = _beside_records(state, job, {row["line_id"] for row in added})   # for changed_since
+    if quantities:   # for changed_since, and for one not added now to be tried again (update_job_record)
+        rec["field_base"] = _beside_records(state, job, {row["line_id"] for row in quantities})
     label = f"Diary entry {day}"
     if quantities:
         label += f": {_qty_words(job, quantities)}"[:160]
@@ -623,8 +623,8 @@ def save_job_record(state: dict[str, Any], job_id: str, notes: str, actor: str, 
     can't file never holds the rest up: report says what became of it. Its own file filed already
     means the answer to the same save was lost, so what that save wrote isn't written twice. once
     (the form's own save) does the same for a save with no file: the same form from the same person
-    within a few minutes is that save again, and report["saved_before"] says so (Dec 23 hunt: a retry
-    after a lost answer added the day's quantities twice)."""
+    within a few minutes is refused as saved already (saved_before; Dec 23 hunt: a retry after a lost
+    answer added the day's quantities twice), unless body["again"] says it is a second one just like it."""
     from domain import GateError, _open_job, _refresh_draft_gate, _refuse, local_today, utcnow
     job = _open_job(state, job_id)
     notes = (notes or "").strip()
@@ -633,13 +633,15 @@ def save_job_record(state: dict[str, Any], job_id: str, notes: str, actor: str, 
     report.setdefault("not_added", [])
     entries = clean_record_entries(job, body.get("entries"), actor, report)
     day = _record_day(body)
-    key = hashlib.sha256(json.dumps([notes, day, {k: v for k, v in body.items() if k not in ("today", "date", "over_ok", "notes")}],
+    key = hashlib.sha256(json.dumps([notes, day, {k: v for k, v in body.items() if k not in ("today", "date", "over_ok", "again", "notes")}],
                                     sort_keys=True, default=str).encode()).hexdigest()[:24]
-    last = job.get("record_saved") or {}
-    if once and not report["already_saved"] and last.get("key") == key and last.get("by") == actor \
-            and str(last.get("at") or "") >= (datetime.fromisoformat(utcnow()) - timedelta(minutes=_SAME_SAVE_MINUTES)).isoformat(timespec="seconds"):
-        report["saved_before"] = True
-        return job
+    # Each person's last save on the job, kept while it can still be sent again.
+    since = (datetime.fromisoformat(utcnow()) - timedelta(minutes=_SAME_SAVE_MINUTES)).isoformat(timespec="seconds")
+    recent = {by: last for by, last in (job.get("record_saved") or {}).items() if str(last.get("at") or "") >= since}
+    if once and not report["already_saved"] and body.get("again") is not True and (recent.get(actor) or {}).get("key") == key:
+        message = ("This job record was already saved a few minutes ago, so it wasn't saved again. "
+                   "If this is a second one just like it, save it again and choose Add another, or say in the diary entry what is different.")
+        raise GateError(message, fields={"notes": message}, extra={"saved_before": True})
     if report["already_saved"]:
         entries = [e for e in entries if e["attachments"]]
         said = {d.get("notes") for d in state.get("daily_records", [])
@@ -671,7 +673,7 @@ def save_job_record(state: dict[str, Any], job_id: str, notes: str, actor: str, 
     if entries and not job.get("closed"):
         _refresh_draft_gate(job, state)
     if once:
-        job["record_saved"] = {"key": key, "by": actor, "at": utcnow()}
+        job["record_saved"] = {**recent, actor: {"key": key, "at": utcnow()}}
     return job
 
 
@@ -755,32 +757,35 @@ def _typed_row(rec: dict[str, Any], line_id: str) -> dict[str, Any] | None:
     return next((r for r in (rec.get("sections") or {}).get("quantities") or [] if r["line_id"] == line_id), None)
 
 
-def _absorber(state: dict[str, Any], job: dict[str, Any], rec: dict[str, Any], line_id: str) -> dict[str, Any] | None:
-    """The record whose % done to date stands on this record's step on a lump sum: the next % to date
-    above this record's own, or for a step with none (an imported row), the first saved after it. It
-    still says where the line is once this record's step comes off, so it takes the step over (_take_off)."""
-    mine = (_typed_row(rec, line_id) or {}).get("to_date_milli")
+def _absorbed(state: dict[str, Any], job: dict[str, Any], rec: dict[str, Any], line: dict[str, Any], step: int) -> tuple[dict[str, Any] | None, int]:
+    """Taking this record's step off a lump sum never puts the line below the % done to date another
+    record still gives it (Dec 23 hunt: 60% to date stayed on the record and the line fell to 35%): the
+    part that would is taken over by that record. Returns the record (the lowest % the line would fall
+    under, the one that stood on this step) and how much of the step it takes. A record whose line was
+    corrected by hand since doesn't count: the correction is what the line says."""
+    import sov
+    if step <= 0:
+        return None, 0
     ids = set(job.get("daily_records") or [])
-    after, above = False, []
+    total, beside = sov.field_total(line), _beside_records(state, job, {line["id"]})[line["id"]]
+    under = []
     for d in state.get("daily_records", []):
-        if d is rec:
-            after = True
+        row = _typed_row(d, line["id"]) if d.get("id") in ids and d is not rec else None
+        if row is None or "to_date_milli" not in row or not total - step < row["to_date_milli"] <= total or not any(r["line_id"] == line["id"] for r in _added_rows(d)):
             continue
-        row = _typed_row(d, line_id) if d.get("id") in ids else None
-        if row is None or "to_date_milli" not in row or not any(a["line_id"] == line_id for a in _added_rows(d)):
-            continue
-        if (mine is None and after) or (mine is not None and row["to_date_milli"] >= mine):
-            above.append(d)
-    return min(above, key=lambda d: _typed_row(d, line_id)["to_date_milli"]) if above else None
+        if (d.get("field_base") or {}).get(line["id"], beside) == beside:
+            under.append((row["to_date_milli"], d))
+    if not under:
+        return None, 0
+    return min(under, key=lambda x: x[0])[1], max(pct for pct, _ in under) - (total - step)
 
 
 def _take_off(state: dict[str, Any], job: dict[str, Any], rec: dict[str, Any], rows: list[dict[str, Any]]) -> None:
     """Take what a daily record added off the field totals, for its Edit, its Delete and Undo import.
     A line no record had added to before (field_first_milli) goes back to having no field total of its
     own once none is left on it: one left at 0 would hide the quantity a pay app is given by hand,
-    and the next record's would be counted from 0 again and never billed. A lump sum a later record
-    gives a % done to date for stays at that % (Dec 23 hunt: 60% to date stayed on the record and the
-    line fell to 35%): that record's step grows by the one taken off."""
+    and the next record's would be counted from 0 again and never billed. A lump sum another record
+    gives a % done to date for stays at that %: that record's step grows by what it takes over (_absorbed)."""
     import sov
     by_id = {line["id"]: line for line in sov.lines(job)}
     ids = set(job.get("daily_records") or []) - {rec["id"]}
@@ -789,16 +794,18 @@ def _take_off(state: dict[str, Any], job: dict[str, Any], rec: dict[str, Any], r
         line = by_id.get(row["line_id"])
         if not line:
             continue
-        over = _absorber(state, job, rec, line["id"]) if int(row["qty_milli"]) else None
+        step = int(row["qty_milli"])
+        over, taken = _absorbed(state, job, rec, line, step)
         if over is not None:
             shown = _daily_job_record(job, over)   # found by its note as it reads now, when it has no link
             for mine in {id(r): r for r in [_typed_row(over, line["id"])] + [a for a in _added_rows(over) if a["line_id"] == line["id"]][:1]}.values():
-                mine["qty_milli"] += int(row["qty_milli"])   # one row for both on a record from before quantities_added
+                mine["qty_milli"] += taken   # one row for both on a record from before quantities_added
             if shown is not None:
                 typed = over["sections"]["quantities"]
                 shown["label"], shown["note"] = (f"Diary entry {record_day(over)}" + f": {_qty_words(job, typed)}"[:160])[:200], daily_record_note(job, over)
-            continue
-        line["field_milli"] = max(0, sov.field_total(line) - int(row["qty_milli"]))
+            if taken == step:
+                continue
+        line["field_milli"] = max(0, sov.field_total(line) - (step - taken))
         field_as_first(line)
         if line.get("from_daily_on") == record_day(rec):   # the day the total last moved is another record's now
             days = [record_day(d) for d in others if any(r["line_id"] == line["id"] for r in _added_rows(d))]
@@ -806,11 +813,6 @@ def _take_off(state: dict[str, Any], job: dict[str, Any], rec: dict[str, Any], r
             if days:
                 line["from_daily_on"] = days[-1]
     job["completed_value_cents"] = sov.totals({"sov": {"op_bp": sov.op_bp(job), "lines": [sov.anticipated(job, l) for l in sov.lines(job)]}})["to_date_cents"]
-
-
-def _same_quantities(a: list[dict[str, Any]], b: list[dict[str, Any]]) -> bool:
-    key = lambda rows: sorted((r["line_id"], r["qty_milli"], r.get("to_date_milli")) for r in rows)
-    return key(a) == key(b)
 
 
 def _daily_job_record(job: dict[str, Any], rec: dict[str, Any]) -> dict[str, Any] | None:
@@ -879,6 +881,48 @@ def _change_kind(state: dict[str, Any], job: dict[str, Any], rec: dict[str, Any]
             rec["ticket_type"] = entry["ticket_type"]
 
 
+def _fits_now(state: dict[str, Any], job: dict[str, Any], rec: dict[str, Any], rows: list[dict[str, Any]], short: dict[str, int],
+              lifts: dict[str, int]) -> set[str]:
+    """The lines whose figure an Edit leaves as it was that weren't all added when it was saved (over the
+    schedule then, or the work marked done) and have room now: they are tried again (Dec 23 hunt: once
+    another record's deletion made room, saving it again left it half counted). None once a pay app may
+    have billed the record, or where the total was changed by hand since: the correction may count them.
+    A % done to date steps up from where the line is now, and stays off a line already past it."""
+    import sov
+    if not short or quantities_blocked(job) or _billed_since(job, rec):
+        return set()
+    by_id = {line["id"]: line for line in sov.lines(job)}
+    base, beside = rec.get("field_base") or {}, _beside_records(state, job, set(short))
+    out = set()
+    for row in rows:
+        i = row["line_id"]
+        if i not in short:
+            continue
+        mine = [r for r in _added_rows(rec) if r["line_id"] == i]
+        if base[i] != beside[i] if i in base else not mine or changed_since(state, job, [{**rec, "quantities_added": mine}]):
+            continue
+        if "to_date_milli" in row:
+            step = row["to_date_milli"] - max(0, _field_floor(job, by_id[i]) - lifts.get(i, 0))
+            if step > sum(r["qty_milli"] for r in mine):
+                row["qty_milli"] = step
+                out.add(i)
+        elif by_id[i]["qty_milli"] > sov.field_total(by_id[i]):
+            out.add(i)
+    return out
+
+
+def _still_short(job: dict[str, Any], note: str, short: dict[str, int]) -> str:
+    """What to keep saying isn't added on the lines an Edit left alone (short: how much of each)."""
+    from domain import _qty_words as words, over_schedule_note, sov_line_name
+    import sov
+    said = []
+    for line in sov.lines(job):
+        if line["id"] in short:
+            over = over_schedule_note(line, short[line["id"]])
+            said.append(over if over in note else f"{sov_line_name(line)}: {words(line, short[line['id']])} wasn't added.")
+    return " ".join(said)
+
+
 def update_job_record(state: dict[str, Any], job_id: str, daily_id: str, notes: str, actor: str, body: dict[str, Any],
                       report: dict[str, list] | None = None, answerer: Any = None, check: bool = True) -> dict[str, Any]:
     """Edit on a saved job record (Stephen, Nov 26): the same form again, with all its parts. The
@@ -893,6 +937,7 @@ def update_job_record(state: dict[str, Any], job_id: str, daily_id: str, notes: 
     that trial run). Each row saved before is changed in place, a row taken off goes
     (_drop_typed_record) and a new row is added, as on a new record. Audited."""
     from domain import GateError, _open_job, _refresh_draft_gate, _refuse, audit, draft_follows_records, revision_keeps_work, utcnow
+    import sov
     job = _open_job(state, job_id)
     rec = next((d for d in state.get("daily_records", []) if d.get("id") == daily_id and d.get("job_id") == job_id), None)
     if not rec:
@@ -911,8 +956,8 @@ def update_job_record(state: dict[str, Any], job_id: str, daily_id: str, notes: 
     for entry in entries:
         if entry["record_id"] and entry["record_id"] not in linked:
             raise GateError("Part of this job record was changed or taken off since you opened it. Open it again.")
-    was = record_day(rec)
-    day = _record_day({**body, "today": body.get("today")}) if body.get("date") else was
+    day_was = record_day(rec)
+    day = _record_day({**body, "today": body.get("today")}) if body.get("date") else day_was
     shown = _daily_job_record(job, rec)
     old_rows = _added_rows(rec)
     details = {k: v for k, v in body.items() if k != "entries"}
@@ -927,50 +972,48 @@ def update_job_record(state: dict[str, Any], job_id: str, daily_id: str, notes: 
     for row in old_rows:
         credit[row["line_id"]] = credit.get(row["line_id"], 0) + int(row["qty_milli"])
     before_q = (rec.get("sections") or {}).get("quantities") or []
-    lifts = {i: step for i, step in credit.items() if _absorber(state, job, rec, i) is None}
+    lifts = {line["id"]: credit[line["id"]] - _absorbed(state, job, rec, line, credit[line["id"]])[1] for line in sov.lines(job) if line["id"] in credit} if credit else {}
     extra = clean_daily_details(state, job, details, credit=credit, gate_over=True, own={r["line_id"]: r for r in before_q}, lifts=lifts)
     extra.pop("said", None)   # what was said stays as it was said
     new_q = (extra.get("sections") or {}).get("quantities") or []
     before: dict[str, int] = {}
     # Only the lines whose figure is changed come off and go on again: a line left as it was keeps what
-    # it added, so a total corrected by hand on it stays (Dec 23 hunt). A figure left as it was that
-    # wasn't all counted (over the schedule then, or the work marked done) is tried again when it can be.
+    # it added, so a total corrected by hand on it stays (Dec 23 hunt).
     figure = lambda rows: {r["line_id"]: (r["qty_milli"], r.get("to_date_milli")) for r in rows}
-    was, new = figure(before_q), figure(new_q)
-    redo = {i for i in was.keys() | new.keys() if was.get(i) != new.get(i)}
-    short = {i for i in new if i not in redo and credit.get(i, 0) != new[i][0]}
-    blocked = quantities_blocked(job)
+    had, new = figure(before_q), figure(new_q)
+    redo = {i for i in had.keys() | new.keys() if had.get(i) != new.get(i)}
     if job.get("work_status") == "complete" and any(credit.get(i) for i in redo):
         # Taken off, they couldn't go on again while every line counts as done (Dec 23 hunt: the totals
         # were lower after Undo done).
         raise GateError("The work is marked done, so the quantities on this job record stay as they are. Press Undo done first, or change only the words.",
                         fields={"quantities": "The work is marked done. Press Undo done first."})
-    sent = _billed_since(job, rec) if redo or short else None
-    if sent and redo:
-        raise GateError(f"The quantities on this job record may be billed on {sent['number']}, which has gone to the client. "
-                        "Leave them as they are here, and change the field total with Correct field total on the Schedule of values card.",
-                        fields={"quantities": "These quantities may already be billed."})
-    off = lambda: [row for row in old_rows if row["line_id"] in redo | short]
-    by_hand = changed_since(state, job, [{**rec, "quantities_added": off()}]) if (redo or short) and not sent and not blocked else []
-    if by_hand and redo:
-        raise GateError("The quantities on this job record can't be changed yet, and nothing was changed.", by_hand,
-                        fields={"quantities": "A field total was changed by hand since. Set it back first."})
-    if sent or blocked or by_hand:
-        short = set()   # only the words are changed: what it added stays as it is, and so does its note
-    redo |= short
     if redo:
-        before = _totals_of(job, off())
+        sent = _billed_since(job, rec)
+        if sent:
+            raise GateError(f"The quantities on this job record may be billed on {sent['number']}, which has gone to the client. "
+                            "Leave them as they are here, and change the field total with Correct field total on the Schedule of values card.",
+                            fields={"quantities": "These quantities may already be billed."})
+        by_hand = [] if quantities_blocked(job) else changed_since(state, job, [{**rec, "quantities_added": [r for r in old_rows if r["line_id"] in redo]}])
+        if by_hand:
+            raise GateError("The quantities on this job record can't be changed yet, and nothing was changed.", by_hand,
+                            fields={"quantities": "A field total was changed by hand since. Set it back first."})
+    short = {i: qty - credit.get(i, 0) for i, (qty, _) in new.items() if i not in redo and credit.get(i, 0) < qty}   # said on it, not all added
+    redo |= _fits_now(state, job, rec, new_q, short, lifts)
+    if redo:
+        off = [row for row in old_rows if row["line_id"] in redo]
         stays = [row for row in old_rows if row["line_id"] not in redo]
-        _take_off(state, job, rec, off())
+        before = _totals_of(job, off)
+        _take_off(state, job, rec, off)
         new_rows = [row for row in new_q if row["line_id"] in redo]
         added, not_applied = _apply_quantities(job, new_rows, day) if new_rows else ([], "")
         rec["quantities_added"] = stays + added
-        if not_applied:
-            rec["quantities_not_applied"] = not_applied
+        still = _still_short(job, str(rec.get("quantities_not_applied") or ""), {i: n for i, n in short.items() if i not in redo})
+        if still or not_applied:
+            rec["quantities_not_applied"] = " ".join(x for x in (still, not_applied) if x)
         else:
             rec.pop("quantities_not_applied", None)
-        rec["field_base"] = {**{i: base for i, base in (rec.get("field_base") or {}).items() if i not in redo and any(r["line_id"] == i for r in stays)},
-                             **_beside_records(state, job, {row["line_id"] for row in added})}
+        rec["field_base"] = {**{i: base for i, base in (rec.get("field_base") or {}).items() if i in new and i not in redo},
+                             **_beside_records(state, job, {row["line_id"] for row in new_rows})}
         # When what it adds was last changed: a pay app that went before then can't have billed it (_billed_since).
         rec["quantities_at"] = utcnow()
     job.pop("record_saved", None)   # as Delete: New job record's form saved again is a new record
@@ -979,7 +1022,7 @@ def update_job_record(state: dict[str, Any], job_id: str, daily_id: str, notes: 
     for k in ("crew_count",):
         rec.pop(k, None)
     rec.update({k: v for k, v in extra.items() if k != "attachments"})
-    if day != was:
+    if day != day_was:
         rec["at"] = f"{day}T12:00:00+00:00"
     rec["day"] = day
     kept: set[str] = set()
