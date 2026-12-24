@@ -150,14 +150,38 @@ document.addEventListener("change", (e) => {
   const el = e.target;
   if (!el || !el.dataset) return;
   if (el.dataset.todoAssign) { assignFrom(el); return; }
+  if (isDateBox(el) && typing !== el) dateSet(el);
+});
+
+// A date box says "changed" at each key typed in it, with a date nobody meant yet (month 1 on the
+// way to 12). So a date typed is taken when the box is left or on Enter, and one picked from the
+// calendar at once.
+let typing = null;     // the box being typed in
+let taken = null;      // the box and date last taken, so leaving the box doesn't take it twice
+const isDateBox = (el) => !!(el && el.dataset && (el.dataset.todoDue || el.dataset.periodFrom || el.dataset.periodTo));
+document.addEventListener("keydown", (e) => {
+  if (!isDateBox(e.target) || e.key === "Tab" || e.key === "Shift" || e.key === "Escape") return;
+  if (e.key === "Enter") { typing = null; dateSet(e.target); } else typing = e.target;
+});
+document.addEventListener("pointerdown", (e) => { if (e.target === typing) typing = null; });   // the calendar's button is in the box
+document.addEventListener("focusout", (e) => {
+  if (!isDateBox(e.target)) return;
+  typing = null;
+  dateSet(e.target);
+});
+
+function dateSet(el) {
+  // Half a date isn't "no date": the box keeps it and nothing is saved.
+  if (!el.isConnected || (el.validity && el.validity.badInput)) return;
+  if (taken && taken.el === el ? taken.value === el.value : el.value === el.defaultValue) return;
+  taken = { el, value: el.value };
   if (el.dataset.todoDue) { dueFrom(el); return; }
   const which = el.dataset.periodFrom || el.dataset.periodTo;
-  if (!which) return;
   const range = which === "todo" ? todoRange : tasksRange;
   range[el.dataset.periodFrom ? "from" : "to"] = el.value;
   setQueueExpanded(false);
   render();
-});
+}
 
 // Hide the setup checklist, or show it again (from My account). It is kept on the person's own
 // account, so a teammate's choice doesn't change it.
