@@ -2290,7 +2290,28 @@
         "timeout",
         "idle"
       ],
-      "answer": "Duracash signs you out after an hour without use, so a screen left open isn't left signed in. Two minutes before, a note says Signing you out in 2 minutes with Stay signed in. Sign in again and the page you had open comes back.",
+      "answer": "Duracash signs you out after an hour without use, so a screen left open isn't left signed in. Two minutes before, a note says Signing you out in 2 minutes with Stay signed in. Sign in again and the page you had open comes back. A new job record, a new job or a schedule of values you were typing is there too, on that device.",
+      "handler": null,
+      "needs_job": false,
+      "actions": [],
+      "follow_ups": []
+    },
+    {
+      "id": "typed-work",
+      "category": "Account and data",
+      "questions": [
+        "Is what I typed lost if the page reloads?",
+        "I lost my signal while typing, is my work gone?",
+        "What does pick up where you left off mean?",
+        "Does Duracash keep unsaved work?"
+      ],
+      "keywords": [
+        "reload",
+        "unsaved",
+        "left off",
+        "start over"
+      ],
+      "answer": "A new job record, a new job and a schedule of values are kept on your device as you type. After a reload, a closed tab, a lost signal or being signed out for an hour without use, open the form again on the same device and it is filled in, under Pick up where you left off. Nothing is saved to the job until you save it. Start over clears it. If the job or its schedule changed meanwhile, the line says so, and what no longer has a place is there to copy. Photos and files aren't kept, so add them again, and neither are the Notes on a new job, which can hold a gate code. Only you see it when you sign in, it goes after 14 days, and Log out clears it from the device after asking.",
       "handler": null,
       "needs_job": false,
       "actions": [],
