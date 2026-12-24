@@ -24,11 +24,12 @@ imported inside each function, so the two modules never import each other at loa
 
 from __future__ import annotations
 
+import re
 from copy import deepcopy
 from typing import Any
 
 __all__ = ["take_off_payment", "take_off_retainage", "take_off_preview", "record_payment_again", "retainage_payment_id",
-           "new_payment_id", "taken_off", "payment_recorded_again", "PAYMENT_WORDS_FROM"]
+           "new_payment_id", "taken_off", "payment_recorded_again", "qbo_recorded", "PAYMENT_WORDS_FROM"]
 
 # What match_payment and settle_short_pay leave as the job's external status: words
 # about money that came in, which stop being true when it is taken off.
@@ -56,16 +57,48 @@ def taken_off(state: dict[str, Any]) -> list[tuple[dict[str, Any], dict[str, Any
     return [(j, p) for j in state.get("jobs", []) for p in j.get("payments_taken_off") or [] if not p.get("again_at")]
 
 
-def payment_recorded_again(state: dict[str, Any], job: dict[str, Any], payment: dict[str, Any]) -> None:
-    """A payment was just recorded: what was taken off and is this one again (its QuickBooks id, or
-    the same amount, pay app and reference) says so, and nothing asks about it any more."""
+def payment_recorded_again(state: dict[str, Any], job: dict[str, Any], payment: dict[str, Any], of: dict[str, Any] | None = None) -> None:
+    """A payment was just recorded: the one taken off that it is says so, and nothing asks about it
+    any more. of: the one a person tapped Record it again on. Else it is the part of the same
+    QuickBooks payment on the same pay app, or the same amount, pay app and reference where
+    QuickBooks has no part in it: one typed in by hand is never taken for one QuickBooks shows, since
+    it may be the check that replaced it (the sync tells them apart). One QuickBooks payment can be
+    split over pay apps, so a part on another pay app is recorded again only once all of the
+    payment is recorded."""
+    def again(gone: dict[str, Any]) -> None:
+        gone["again_at"], gone["again_id"] = payment.get("recorded_at") or payment.get("matched_at"), payment["id"]
+
     pid = payment.get("qbo_payment_id")
-    for j, gone in taken_off(state):
-        same = gone.get("qbo_payment_id") == pid if pid and gone.get("qbo_payment_id") else (
-            j is job and all(gone.get(k) == payment.get(k) for k in ("invoice_id", "amount_cents", "reference")))
-        if same:
-            gone["again_at"] = payment.get("recorded_at") or payment.get("matched_at")
-            gone["again_id"] = payment["id"]
+    here = [p for j, p in taken_off(state) if j is job and p.get("invoice_id") == payment.get("invoice_id")]
+    if of is None:
+        of = next((p for p in reversed(here) if pid and p.get("qbo_payment_id") == pid), None) or next(
+            (p for p in reversed(here) if not p.get("qbo_payment_id") and all(p.get(k) == payment.get(k) for k in ("amount_cents", "reference"))), None)
+    if of:
+        again(of)
+    if not pid:
+        return
+    parts = [p for _j, p in taken_off(state) if p.get("qbo_payment_id") == pid]
+    whole = payment.get("qbo_total_cents") or next((p["qbo_total_cents"] for p in parts if p.get("qbo_total_cents")), None)
+    if whole and qbo_recorded(state, pid) >= whole:
+        for gone in parts:
+            again(gone)
+
+
+def _typed_again(job: dict[str, Any], gone: dict[str, Any]) -> dict[str, Any] | None:
+    """The payment on the same pay app with the same check number and amount: "CHK 2207" typed in
+    after 2207 was taken off is one check. Two with QuickBooks ids are two payments, as match_payment has it."""
+    def digits(p: dict[str, Any]) -> str:
+        ref = str(p.get("reference") or "")
+        return "" if ref.startswith(("manual-", "QBO ")) else re.sub(r"\D", "", ref)
+
+    number = digits(gone)
+    return next((p for p in job.get("payments") or [] if number and digits(p) == number and p.get("invoice_id") == gone.get("invoice_id")
+                 and p["amount_cents"] == gone["amount_cents"] and not (p.get("qbo_payment_id") and gone.get("qbo_payment_id"))), None)
+
+
+def qbo_recorded(state: dict[str, Any], pid: str) -> int:
+    """How much of a QuickBooks payment is recorded, on every job."""
+    return sum(p["amount_cents"] for j in state.get("jobs", []) for p in j.get("payments") or [] if p.get("qbo_payment_id") == pid)
 
 
 # ---------- what stands in the way ----------
@@ -433,12 +466,20 @@ def record_payment_again(state: dict[str, Any], job_id: str, payment_id: str, ac
         raise domain.GateError("That payment is not in the list of payments taken off.")
     if gone.get("again_at"):
         raise domain.GateError("That payment is already recorded again.")
+    typed = _typed_again(job, gone)
+    if typed:
+        raise domain.GateError(f"This payment is already recorded on this pay app as {typed['reference']}. Take that one off first if this is the one to keep.")
     seen = gone.get("qbo_seen") or {}
-    whole = seen.get("total_cents") or gone.get("qbo_total_cents")
-    return domain.match_payment(state, job_id, seen.get("cents") or gone["amount_cents"],
+    whole, cents = seen.get("total_cents") or gone.get("qbo_total_cents"), seen.get("cents") or gone["amount_cents"]
+    if whole and gone.get("qbo_payment_id"):
+        # Another part of it can be recorded since: never more than QuickBooks shows in all.
+        cents = min(cents, whole - qbo_recorded(state, gone["qbo_payment_id"]))
+        if cents <= 0:
+            raise domain.GateError("This QuickBooks payment is already recorded.")
+    return domain.match_payment(state, job_id, cents,
                                 "" if str(gone["reference"]).startswith("manual-") else gone["reference"], actor, invoice_id=gone["invoice_id"],
                                 received_on=(seen.get("day") or str(gone.get("matched_at") or "")[:10]) or None,
-                                qbo_payment_id=gone.get("qbo_payment_id"), qbo_total_cents=whole)
+                                qbo_payment_id=gone.get("qbo_payment_id"), qbo_total_cents=whole, again_of=gone)
 
 
 # ---------- what the confirm says ----------

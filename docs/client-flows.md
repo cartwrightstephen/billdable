@@ -571,9 +571,9 @@ Refunds: **Received** is payments less money refunded (`collected_cents`, `job_m
 
 It is refused, with the way out, when the unconditional waiver for the money went out or was marked as handed over outside Duracash; when the job's final waiver went out since; when a pay app went out after the payment was recorded (that one showed the client the money as received: revise or pull it back first); when a refund recorded on the job counts on it; on a finished job (**Add more work** opens it again); and for payments entered with **Earlier pay apps**, which are corrected there. A retainage payment also waits for an open retainage release draft to be deleted.
 
-QuickBooks is never changed. The sync leaves the payment off, says so under **Sync now**, and the taken-off line says **QuickBooks still shows it** with **Record it again**, which records it as QuickBooks shows it now. On Import, its row is never ticked and its reason names who took it off.
+QuickBooks is never changed. The sync leaves the payment off, says so under **Sync now**, and the taken-off line says **QuickBooks still shows it** with **Record it again**, which records it as QuickBooks shows it now (refused when the same check was typed in again by hand). Each part of a payment split over pay apps comes off, and is recorded again, by itself. A payment is known by its QuickBooks id and check number before its amount and day, so a check that bounced is never taken for the one that replaced it. When QuickBooks shows more paid on a pay app than is recorded here and nothing is owed on it, **Sync now** says so. On Import, its row is never ticked and its reason names who took it off.
 
-Code: domain/takeoff.py (`take_off_payment`, `take_off_retainage`, `take_off_preview`, `record_payment_again`), the actions `payment-take-off` and `payment-record-again`, static/js/views/takeoff.js, `qbo_sync._taken_off`, `qbo_csv.propose`.
+Code: domain/takeoff.py (`take_off_payment`, `take_off_retainage`, `take_off_preview`, `record_payment_again`), the actions `payment-take-off` and `payment-record-again`, static/js/views/takeoff.js, `qbo_sync.apply_payments` (`_own_part`, `_by_hand`), `qbo_csv.propose`.
 
 **Taps from start to done:** 2 by hand (Record a payment, Record); 3 for a CSV (Read payments, a pick if needed, Record the ticked payments); 2 and a reason to take one off.
 

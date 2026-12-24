@@ -1908,12 +1908,14 @@ def match_payment(
     received_on: str | None = None,
     qbo_payment_id: str | None = None,
     qbo_total_cents: int | None = None,
+    again_of: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Record money received against a pay app. `received_on` (YYYY-MM-DD) is the date the books
     show, for imports; without it the payment is dated now. `qbo_payment_id` is QuickBooks' id
     for the payment (qbo.py) and `qbo_total_cents` its whole amount: one QuickBooks payment is
     recorded no more than its amount in the whole company, in parts when it was split over pay
-    apps (R5-03), and once when its amount isn't given."""
+    apps (R5-03), and once when its amount isn't given. again_of: the payment taken off that this
+    records again (takeoff.py)."""
     job = _open_job(state, job_id)
     qbo_payment_id = str(qbo_payment_id or "").strip()[:40] or None
     if qbo_payment_id:
@@ -1981,7 +1983,7 @@ def match_payment(
         if whole:
             payment["qbo_total_cents"] = whole
     job["payments"].append(payment)
-    payment_recorded_again(state, job, payment)
+    payment_recorded_again(state, job, payment, again_of)
     collected_for_invoice = sum(p["amount_cents"] for p in job["payments"] if p["invoice_id"] == invoice["id"])
     late = ""
     if invoice["status"] == "paid":
@@ -5343,7 +5345,11 @@ def import_sample_qbo_payment(state: dict[str, Any], job_id: str, actor: str = "
     amount = samples.get(job_id, remaining)
     if amount <= 0 or amount > remaining:
         amount = remaining
-    reference = f"QBO-sample-{len(job['payments']) + 1}"
+    # One taken off keeps its reference, so the next number may be taken (takeoff.py).
+    used, n = {p.get("reference") for p in job["payments"] + (job.get("payments_taken_off") or [])}, len(job["payments"]) + 1
+    while f"QBO-sample-{n}" in used:
+        n += 1
+    reference = f"QBO-sample-{n}"
     return match_payment(state, job_id, amount, reference, actor, invoice_id=invoice["id"])
 
 

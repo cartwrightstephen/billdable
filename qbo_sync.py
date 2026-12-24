@@ -471,94 +471,154 @@ def fetch_payments(company_id: str, state: dict[str, Any]) -> list[dict[str, Any
     return select(company_id, "Payment", f"TxnDate >= '{since}'")
 
 
-def _by_hand(job: dict, inv: dict, cents: int, day: str, number: str, among: list | None = None) -> dict | None:
-    """The payment already recorded on this pay app by hand that a QuickBooks payment is: the same
-    amount, dated within qbo_csv.NEAR_DAYS, with no QuickBooks id yet (the interactive read's
-    rule, qbo_csv._already). Two different check numbers are two payments. among: other payments to
-    look in, the ones taken off (_taken_off)."""
-    digits = re.sub(r"\D", "", number)
+def _digits(text: Any) -> str:
+    return re.sub(r"\D", "", str(text or ""))
+
+
+def _by_hand(inv: dict, cents: int, day: str, number: str, among: list, sure: bool = False) -> dict | None:
+    """The payment typed in on this pay app, of those given, that a QuickBooks payment is: the same
+    amount, dated within qbo_csv.NEAR_DAYS, with no QuickBooks id yet (the interactive read's rule,
+    qbo_csv._already). Two different check numbers are two payments. sure: only one with the same
+    number."""
+    digits = _digits(number)
     found = []
-    for x in job.get("payments", []) if among is None else among:
+    for x in among:
         if x.get("invoice_id") != inv["id"] or x.get("qbo_payment_id") or x["amount_cents"] != cents or x.get("undated"):
             continue
         gap = qbo_csv._apart(qbo_csv._day(x), day)
-        theirs = "" if qbo_csv._made_up(x) else re.sub(r"\D", "", x["reference"])
-        if gap is not None and gap <= qbo_csv.NEAR_DAYS and not (digits and theirs and digits != theirs):
-            found.append((not (digits and digits == theirs), gap, len(found), x))
+        theirs = "" if qbo_csv._made_up(x) else _digits(x["reference"])
+        same = bool(digits) and digits == theirs
+        if gap is not None and gap <= qbo_csv.NEAR_DAYS and (same or not sure and not (digits and theirs)):
+            found.append((not same, gap, len(found), x))
     return min(found)[3] if found else None   # its own number first, then the nearest day
 
 
-def _taken_off(job: dict, inv: dict, pid: str, cents: int, total: int, p: dict) -> dict | None:
-    """The payment a person took off this pay app that this QuickBooks payment is (domain/takeoff.py):
-    by its QuickBooks id, or, when it was keyed in here, by the rule _by_hand finds one with. What
-    QuickBooks shows is kept on it, for the payments page. It is recorded again only by a person."""
-    gone = [x for x in job.get("payments_taken_off") or [] if x.get("invoice_id") == inv["id"]]
-    day = str(p.get("TxnDate") or "")[:10]
-    found = next((x for x in reversed(gone) if x.get("qbo_payment_id") == pid), None)
+def _own_part(state: dict, inv: dict, gone: list, pid: str, need: int, total: int) -> tuple[int, dict | None] | None:
+    """A QuickBooks payment known here by its id: (0, None) when the money is recorded, on this pay
+    app or, all of it, wherever it went; (cents, the payment) when a person took it off, with how
+    much of it isn't here. None: the id isn't on this pay app."""
+    if need <= 0:
+        return 0, None
+    room = total - domain.qbo_recorded(state, pid)
+    if room <= 0:
+        return 0, None
+    mine = [x for x in gone if x.get("qbo_payment_id") == pid]
+    if not mine:
+        return None
+    found = next((x for x in reversed(mine) if not x.get("again_at")), None)
     if not found:
-        found = _by_hand(job, inv, cents, day, str(p.get("PaymentRefNum") or ""), [x for x in gone if not x.get("again_at")])
-        if found:
-            found["qbo_payment_id"] = pid
-    if found:
-        found["qbo_seen"] = {"on": domain.utcnow()[:10], "cents": cents, "day": day, "total_cents": total}
-    return found
+        # Recorded again, and that one was taken off too, from another pay app: it can be recorded here again.
+        found = mine[-1]
+        found.pop("again_at", None), found.pop("again_id", None)
+    return min(need, room), found
 
 
 def apply_payments(state: dict[str, Any], payments: list[dict[str, Any]], actor: str = "QuickBooks") -> dict[str, Any]:
     """Record each payment line linked to a pay app sent from here, once per payment and pay app,
-    through domain.match_payment (its checks and audit). Returns what was recorded and what wasn't."""
+    through domain.match_payment (its checks and audit). Returns what was recorded and what wasn't.
+    A payment a person took off (domain/takeoff.py) stays off until a person records it again, and
+    is reported. Which payment is which: first by QuickBooks id and by check number, for every
+    payment read, and only then by amount and day, so a check that bounced is never taken for the
+    one that replaced it."""
     ours = pushed(state)
     recorded, problems, already, off = [], [], [], []
+    told_before, quiet = [], []
+
+    def one(sure: bool, p: dict, pid: str, total: int, cents: int, txn: str, several: bool) -> bool:
+        """One payment on one pay app. True when it is dealt with."""
+        job, inv = ours[txn]
+        if inv.get("imported") or cents <= 0 or job.get("closed"):
+            return True   # billed and paid before Duracash: what was paid on it is entered with it (imported payments)
+        live = [x for x in job.get("payments", []) if x.get("invoice_id") == inv["id"]]
+        gone = [x for x in job.get("payments_taken_off") or [] if x.get("invoice_id") == inv["id"]]
+        open_now, revising = inv.get("status") in domain.OPEN_FOR_PAYMENT, _revising(inv)
+        day, number = str(p.get("TxnDate") or "")[:10], str(p.get("PaymentRefNum") or "")
+        about = {"job_id": job["id"], "number": inv["number"], "amount_cents": cents}
+        here = sum(x["amount_cents"] for x in live if x.get("qbo_payment_id") == pid)
+        waiting = [x for x in gone if x.get("qbo_payment_id") == pid and not x.get("again_at")]
+        if here and not waiting:
+            return True   # already here
+        # Paid here: said only when QuickBooks shows more paid on it than is recorded (one amount
+        # typed in here can be two payments there).
+        more = shown.get(txn, 0) > sum(x["amount_cents"] for x in live)
+        if not (open_now or revising or gone or more):
+            return True
+
+        def left_off(found: dict, need: int) -> bool:
+            # Taken off here by a person: the sync never puts it back by itself. What QuickBooks
+            # shows is kept on it, for the payments page.
+            found["qbo_payment_id"] = pid
+            found["qbo_seen"] = {"on": domain.utcnow()[:10], "cents": need, "day": day, "total_cents": total}
+            off.append({**about, "amount_cents": need, "reference": found["reference"], "day": str(found["taken_off_at"])[:10]})
+            return True
+
+        if sure:
+            known = _own_part(state, inv, gone, pid, cents - here, total)
+            if known:
+                return not known[1] or left_off(known[1], known[0])
+        by_hand = _by_hand(inv, cents, day, number, live, sure) if not revising or gone else None
+        if by_hand:
+            # Keyed in here and entered in QuickBooks too: one payment. It takes the QuickBooks
+            # id, so the next read knows it, and nothing is recorded a second time.
+            by_hand["qbo_payment_id"] = pid
+            if total:
+                by_hand["qbo_total_cents"] = total
+            kept = qbo_csv._day(by_hand)
+            already.append({**about, "reference": by_hand["reference"], "day": kept})
+            # Two payments of one amount days apart can really be two, so it is said on the job too, the daily sync included.
+            domain.audit(state, job["id"], "qbo_synced", f"QuickBooks shows {domain.money(cents)} paid on {inv['number']} on {day}. It was taken as the "
+                         f"payment already recorded here on {kept} ({by_hand['reference']}), so it wasn't recorded again. If they are two payments, record the other one.", actor)
+            return True
+        # Typed in here and taken off. By its number even when it was recorded again: that one has
+        # its own QuickBooks payment by now, so this is another with the same check number.
+        typed = _by_hand(inv, cents, day, number, [x for x in gone if not x.get("again_at")], sure) or (_by_hand(inv, cents, day, number, gone, True) if sure else None)
+        if typed:
+            typed.pop("again_at", None), typed.pop("again_id", None)
+            return left_off(typed, cents)
+        if sure:
+            return False
+        if revising:
+            # Back to a draft after it went to QuickBooks (Revise): the money is real, so it is said, not dropped.
+            problems.append({**about, "error": f"{domain.money(cents)} was paid on it in QuickBooks, but it is back to a draft for revision. Send it again, then sync again."})
+            return True
+        if not open_now:
+            # Paid already, by another payment or the one that replaced it: one more is said, not dropped.
+            told = inv["qbo"].setdefault("no_room", [])   # in the activity log once, not at every daily sync
+            (told_before if pid in told else told).append(pid)
+            problems.append({**about, "error": f"QuickBooks shows another {domain.money(cents)} paid on it on {domain._day_words(day) or 'no date'} ({number or 'no number'}), and nothing is owed on it here."})
+            if pid in told_before:
+                quiet.append(problems[-1])
+            return True
+        ref = number or f"QBO {pid}"
+        if several:
+            ref = f"{ref} {inv['number']}"
+        try:
+            domain.match_payment(state, job["id"], cents, ref[:60], actor, invoice_id=inv["id"],
+                                 received_on=day or None, qbo_payment_id=pid, qbo_total_cents=total or None)
+            recorded.append({**about, "reference": ref[:60]})
+        except domain.GateError as exc:
+            problems.append({**about, "error": str(exc)})
+        return True
+
+    waiting, shown = [], {}
     for p in payments:
         pid = str(p.get("Id") or "")
         links = [(_cents(line.get("Amount")), str(t.get("TxnId")))
                  for line in p.get("Line") or [] for t in line.get("LinkedTxn") or []
                  if t.get("TxnType") == "Invoice" and str(t.get("TxnId")) in ours]
-        if not pid or not links:
-            continue
-        total = _cents(p.get("TotalAmt"))
-        for cents, txn in links:
-            job, inv = ours[txn]
-            if any(x.get("qbo_payment_id") == pid and x.get("invoice_id") == inv["id"] for x in job.get("payments", [])):
-                continue   # already here
-            if inv.get("imported"):
-                continue   # billed and paid before Duracash: what was paid on it is entered with it (imported payments)
-            if cents > 0 and _revising(inv) and not job.get("closed"):
-                # Back to a draft after it went to QuickBooks (Revise): the money is real, so it is said, not dropped.
-                problems.append({"job_id": job["id"], "number": inv["number"], "amount_cents": cents,
-                                 "error": f"{domain.money(cents)} was paid on it in QuickBooks, but it is back to a draft for revision. Send it again, then sync again."})
-                continue
-            if cents <= 0 or inv.get("status") not in domain.OPEN_FOR_PAYMENT or job.get("closed"):
-                continue
-            by_hand = _by_hand(job, inv, cents, str(p.get("TxnDate") or "")[:10], str(p.get("PaymentRefNum") or ""))
-            if by_hand:
-                # Keyed in here and entered in QuickBooks too: one payment. It takes the QuickBooks
-                # id, so the next read knows it, and nothing is recorded a second time.
-                by_hand["qbo_payment_id"] = pid
-                day = qbo_csv._day(by_hand)
-                already.append({"job_id": job["id"], "number": inv["number"], "amount_cents": cents, "reference": by_hand["reference"], "day": day})
-                # Two payments of one amount days apart can really be two, so it is said on the job too, the daily sync included.
-                domain.audit(state, job["id"], "qbo_synced", f"QuickBooks shows {domain.money(cents)} paid on {inv['number']} on {str(p.get('TxnDate') or '')[:10]}. It was taken as the "
-                             f"payment already recorded here on {day} ({by_hand['reference']}), so it wasn't recorded again. If they are two payments, record the other one.", actor)
-                continue
-            gone = _taken_off(job, inv, pid, cents, total, p)
-            if gone:
-                # Taken off here by a person: the sync never puts it back by itself.
-                if not gone.get("again_at"):
-                    off.append({"job_id": job["id"], "number": inv["number"], "amount_cents": cents, "reference": gone["reference"], "day": str(gone["taken_off_at"])[:10]})
-                continue
-            ref = str(p.get("PaymentRefNum") or f"QBO {pid}")
-            if len(links) > 1:
-                ref = f"{ref} {inv['number']}"
-            try:
-                domain.match_payment(state, job["id"], cents, ref[:60], actor, invoice_id=inv["id"],
-                                     received_on=str(p.get("TxnDate") or "")[:10] or None, qbo_payment_id=pid, qbo_total_cents=total or None)
-                recorded.append({"job_id": job["id"], "number": inv["number"], "amount_cents": cents, "reference": ref[:60]})
-            except domain.GateError as exc:
-                problems.append({"job_id": job["id"], "number": inv["number"], "amount_cents": cents, "error": str(exc)})
-    if recorded or problems or already:
+        # Two lines on one pay app are one amount paid on it.
+        paid = {txn: sum(c for c, t in links if t == txn) for _c, txn in links}
+        total = _cents(p.get("TotalAmt")) or sum(paid.values())
+        for txn, cents in paid.items() if pid else ():
+            shown[txn] = shown.get(txn, 0) + cents
+        if pid:
+            waiting += [(p, pid, total, cents, txn, len(paid) > 1) for txn, cents in paid.items()]
+    for sure in (True, False):
+        waiting = [w for w in waiting if not one(sure, *w)]
+    fresh = [x for x in problems if x not in quiet]
+    if recorded or fresh or already:
         said = "; ".join(f"{r['number']} {domain.money(r['amount_cents'])}" for r in recorded) or "nothing"
-        left = (" Not recorded: " + "; ".join(f"{x['number']} ({x['error']})" for x in problems)) if problems else ""
+        left = (" Not recorded: " + "; ".join(f"{x['number']} ({x['error']})" for x in fresh)) if fresh else ""
         here = (" Already recorded here: " + "; ".join(f"{x['number']} {domain.money(x['amount_cents'])} ({x['reference']})" for x in already) + ".") if already else ""
         domain.audit(state, "", "qbo_synced", f"QuickBooks sync by {actor} recorded {said}.{here}{left}"[:1000], actor)
     return {"recorded": recorded, "problems": problems, "already": already, "taken_off": off, "checked": len(payments)}
