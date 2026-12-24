@@ -1053,7 +1053,7 @@ class NeverSilentlyWrongTests(unittest.TestCase):
             worth = {re.sub(r"( see plans| TBD)+$", "", l["description"]): sov.extend(sov.to_milli(l["quantity"]), sov.to_cents(l["rate"])) for l in out["lines"]}
             self.assertEqual(len(worth), len(out["lines"]), where)
             priced = [worth.pop(name) for name in list(worth) if name.startswith("Overhead and Profit")]   # the percent's own row, at its dollars
-            if set(worth) == set(names) and self.markup and (priced or out["op_pct"]):
+            if set(worth) == set(names) and self.markup and (priced or out["op_pct"]) and "(Deduct per bid): Scheduled value must" not in " ".join(out["warnings"]):   # an unread deduction, named, isn't in what the percent is of
                 self.assertEqual(out["total_cents"] - sum(worth.values()), self.markup["amount"], where)
             for name, cents in worth.items():
                 if f"({name}) may be the sheet's total" in " ".join(out["warnings"]):
