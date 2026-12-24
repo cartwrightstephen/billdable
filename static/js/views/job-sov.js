@@ -11,6 +11,9 @@ import { perms, post, toast, render, nav } from "../app-core.js";
 import { qtyImportForJob } from "./data.js";
 import { takeRead, sheetHtml, columnsParam, offerFrom, offerHtml, carryFrom, carryBlocked, readBefore, MAX_SHEET_FILE } from "../sovfile.js";
 import { carryEarlier } from "./job-payapp-core.js";
+import { keepsForm, mayKeep, startTyped, saveTyped, dropTyped, isLive, isArriving, typedFor, pickedUp } from "../typed.js";
+import { typedLineHtml, typedWaitingHtml, looseHtml } from "../typedline.js";
+import { scheduleAgainst, sameSchedule } from "../typedsov.js";
 
 
 export let sovDraft = null; // schedule-of-values editor: { jobId, lines: [{id,item,description,quantity,unit,rate}], op_pct, warnings } (raw text, not escaped)
@@ -22,16 +25,26 @@ let sovOffer = null;      // what the sheet just saved shows as billed, to carry
 onSessionEnd(() => { sovDraft = null; sovCorrecting = null; sovReading = null; sovOffer = null; });
 
 function sovStartEdit(j) {
+  saveTyped();   // another job's schedule still open: it is kept as it stands
+  const now = sovAsTyped(j);
+  sovDraft = {
+    jobId: j.id,
+    lines: now.lines.length ? now.lines.map(l => ({ ...l })) : [blankSovLine(), blankSovLine(), blankSovLine()],
+    op_pct: now.op_pct,
+    warnings: [],
+    base: now,
+  };
+  pickUpSov(j);
+}
+
+// The saved schedule as the editor's boxes have it.
+function sovAsTyped(j) {
   const v = j.sov_view || {};
   // The one automatic lump-sum line isn't something to edit: real lines replace it.
   const base = v.auto ? [] : (v.lines || []).filter(l => !l.co_id);
-  sovDraft = {
-    jobId: j.id,
-    lines: base.length
-      ? base.map(l => ({ id: l.id, item: unesc(l.item), description: unesc(l.description), quantity: String(l.qty_milli / 1000), unit: unesc(l.unit), rate: (l.rate_cents / 100).toFixed(2) }))
-      : [blankSovLine(), blankSovLine(), blankSovLine()],
+  return {
+    lines: base.map(l => ({ id: l.id, item: unesc(l.item), description: unesc(l.description), quantity: String(l.qty_milli / 1000), unit: unesc(l.unit), rate: (l.rate_cents / 100).toFixed(2) })),
     op_pct: v.op_bp ? String(v.op_bp / 100) : "",
-    warnings: [],
   };
 }
 
@@ -94,7 +107,7 @@ function sovEditorHtml(j) {
       <td class="num sov-amt" id="sov-amt-${i}"></td>
       <td class="sov-remove-cell"><button class="btn small secondary" data-action="sov-remove" data-row="${i}" aria-label="Remove line ${i + 1}">×</button></td>
     </tr>`).join("");
-  return `
+  return `${typedLineHtml("sov", j.id)}
     <p class="sub">Each line is a quantity at a unit rate; a lump sum is quantity 1 (unit LS) at its amount. Overhead and profit goes on top of the base lines. Approved change orders add their own lines.</p>
     ${(j.sov_view || {}).auto ? `<p class="sub">Leave this blank to keep one lump-sum line for the contract amount.</p>` : ""}
     ${(j.sov_view || {}).open_draft ? `<p class="sub">Saving updates ${j.sov_view.open_draft.number}. Quantities done on lines you replace start again at zero.</p>` : ""}
@@ -183,7 +196,8 @@ export function sovSummary(v) {
 
 // open: unfolded (a phone starts it folded). It is open, as a plain card, while it is being edited
 // or a field total corrected.
-export function sovCardHtml(j, open = true) {
+export function sovCardHtml(j, open = true) { return typedSovHtml(j) + sovCard(j, open); }
+function sovCard(j, open) {
   const v = j.sov_view || {};
   if (sovDraft && sovDraft.jobId === j.id) {
     return `<div class="card" id="sov-card"><h2>Schedule of values</h2>${sovEditorHtml(j)}</div>`;
@@ -459,4 +473,87 @@ export function updateProgressEstimate() {
 }
 if (typeof document !== "undefined" && document.addEventListener) document.addEventListener("input", (e) => {
   if (e.target && e.target.matches && e.target.matches("[data-sovp], [data-sovs]")) updateProgressEstimate();
+});
+
+// ---------- the editor kept on the device (typed.js, typedsov.js) ----------
+
+// The box rows are pasted in, as long as it hasn't been read: a read puts new lines in the editor.
+const unreadPaste = () => (sovDraft && sovDraft.paste && sovDraft.paste.lines === sovDraft.lines ? sovDraft.paste.text : "");
+document.addEventListener("input", (e) => { if (e.target && e.target.id === "sov-paste" && sovDraft) sovDraft.paste = { text: e.target.value, lines: sovDraft.lines }; });
+export function putPaste() {   // after a redraw (app.js render)
+  const box = document.getElementById("sov-paste");
+  if (box && !box.value && unreadPaste()) box.value = unreadPaste();
+}
+
+function sovTyped() {
+  const d = sovDraft;
+  if (!d || !d.base) return null;
+  const box = document.getElementById("sov-paste");
+  const paste = String((box && box.value) || unreadPaste()).slice(0, 60_000);
+  const before = pickedUp("sov") || {};
+  if (sameSchedule(d, d.base, true) && !paste.trim() && !(before.loose || []).length) return null;
+  const j = state.jobs.find(x => x.id === d.jobId);
+  return {
+    label: `the schedule of values${j ? ` for ${unesc(j.name)}` : ""}`,
+    data: { lines: d.lines.map(l => mayKeep("sov", l)), op_pct: String(d.op_pct || ""), paste, base: d.base, warnings: (d.warnings || []).slice(0, 20).map(String),
+      file: (d.sheet && d.sheet.source && d.sheet.source.name) || before.file || "", loose: before.loose || [] },
+  };
+}
+const againstNow = (entry, j) => scheduleAgainst({ ...entry.data, lines: entry.data.lines || [] }, sovAsTyped(j), !!(j.sov_view || {}).editable && !j.closed);
+
+const clearKept = (entry) => { startTyped("sov", entry.slot, entry); dropTyped("sov"); };
+
+// The editor has just been opened on this job's saved schedule: what was typed in it before comes back.
+function pickUpSov(j) {
+  const slot = unesc(j.id), entry = typedFor("sov", slot);
+  const r = entry && againstNow(entry, j);
+  if (r && r.status === "saved") clearKept(entry);
+  if (!r || r.status === "saved") { startTyped("sov", slot); return; }
+  const d = entry.data;
+  if (r.status !== "fixed") {
+    sovDraft.lines = r.lines.length ? r.lines.map(l => ({ ...blankSovLine(), ...l })) : [blankSovLine()];
+    sovDraft.op_pct = r.op_pct;
+    sovDraft.warnings = (d.warnings || []).map(String);
+    if (d.paste) sovDraft.paste = { text: String(d.paste), lines: sovDraft.lines };
+  }
+  const file = d.file ? [`The lines read from ${esc(d.file)} are here. The file itself isn't kept on this device.`] : [];
+  startTyped("sov", slot, entry, { at: entry.at, notes: [...r.notes, ...file], loose: r.loose, file: d.file });
+}
+
+// Above the schedule's card, when what was typed isn't in the editor.
+function typedSovHtml(j) {
+  const slot = unesc(j.id);
+  if (sovDraft && sovDraft.jobId === j.id) { if (!isLive("sov", slot)) startTyped("sov", slot, typedFor("sov", slot)); return ""; }
+  if (isLive("sov", slot)) dropTyped("sov");   // the editor was closed: saved, or cancelled
+  const entry = typedFor("sov", slot);
+  if (!entry) return "";
+  const r = againstNow(entry, j);
+  if (r.status === "saved") { clearKept(entry); return ""; }   // a save whose answer was lost: it is in
+  if (r.status === "fixed") {
+    const can = (j.sov_view || {}).editable && !j.closed;
+    return `<div class="typed-line waiting"><p>You typed changes to this schedule that weren't saved. ${can ? r.notes.join(" ") : "It can't be changed now."}</p>
+      ${looseHtml("sov-fixed", r.loose, "This is what you typed. Copy what you need:")}
+      <button type="button" class="btn small secondary" data-action="typed-clear" data-id="${j.id}">Clear it</button></div>`;
+  }
+  // The page opened again after a reload or a sign-in: the editor opens as it was.
+  if (isArriving() && !sovDraft) { sovStartEdit(j); return ""; }
+  return typedWaitingHtml(entry, "changes to this schedule of values that aren't saved");
+}
+
+keepsForm("sov", {
+  pack: sovTyped,
+  stays: true,   // the editor stays open while the person looks at another page
+  open: (entry) => {
+    const j = state.jobs.find(x => unesc(x.id) === entry.slot);
+    if (j) { sovStartEdit(j); render(); document.getElementById("typed-line-sov")?.scrollIntoView?.({ block: "nearest" }); }
+  },
+  startOver: (id) => { dropTyped("sov"); const j = state.jobs.find(x => x.id === id); if (j) sovStartEdit(j); else sovDraft = null; },
+});
+Object.assign(actions, {
+  "typed-clear": async (el, id) => {
+    if (!(await askConfirm("Clear what you typed for this schedule? It can't be brought back.", "Clear it", true))) return;
+    const entry = typedFor("sov", unesc(id));
+    if (entry) clearKept(entry);
+    render();
+  },
 });

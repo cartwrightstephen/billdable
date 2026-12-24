@@ -53,6 +53,11 @@ export function resumePages() {
   }
 }
 
+// Log out: the names of photos still waiting go from this device, as what was typed does (auth.js).
+const keptHere = () => { try { return (JSON.parse(localStorage.getItem(KEPT) || "null") || {}).user === unesc((me && me.id) || ""); } catch (_) { return false; } };
+export function photosKept() { return !!me && keptHere(); }
+export function forgetPhotosKept() { if (photosKept()) try { localStorage.removeItem(KEPT); } catch (_) { /* nothing was kept */ } }
+
 // The record was saved with its photos (saved: their ids), or the session ended: nothing more is
 // asked about them. A photo added while the save was going isn't on that record: it stays.
 export function forgetPages(saved = null) {
@@ -72,6 +77,10 @@ export async function mayDropPages() {
   return !n || !!(await askConfirm(`Your new job record has ${n === 1 ? "a photo of a page" : `${n} photos of pages`} that ${n === 1 ? "isn't" : "aren't"} saved yet. Changing another record deletes ${n === 1 ? "it" : "them"}.`, n === 1 ? "Delete the photo" : "Delete the photos", true));
 }
 export function dropPages() { [...daily.pages].forEach(p => takeOff(p)); }
+
+// The record picked up again (typed.js) already has a page's words in it: a tap would add them twice.
+const filledIn = (p) => !!p.text.trim() && Object.values(formDraft.daily || {}).some(Boolean) && daily.words.said.some(s => s.includes(p.text.trim().slice(0, 200)));
+export function pagesFilled() { daily.pages.forEach(p => { if (p.state === "ready" && filledIn(p)) Object.assign(p, { state: "done", why: "" }); }); }
 
 function newPage(name, more = {}) {
   return { key: `p${++made}`, id: "", name, as: "diary", state: "sending", why: "", text: "", fixes: [], ahead: 0, since: Date.now(), ...more };
@@ -213,7 +222,7 @@ async function watch(page) {
 // another page meanwhile: then they wait for a tap, so nothing moves under anyone's fingers.
 async function arrived(page, data) {
   Object.assign(page, { text: String(data.text || ""), fixes: Array.isArray(data.fixes) ? data.fixes : [], cut: data.cut === true, poor: data.poor === true });
-  if (page.resumed || page.typed !== typedNow() || currentView !== "daily" || daily.editing) { become(page, "ready"); return; }
+  if (page.resumed || page.typed !== typedNow() || currentView !== "daily" || daily.editing) { become(page, filledIn(page) ? "done" : "ready"); return; }
   await fillFromPage(page);
 }
 

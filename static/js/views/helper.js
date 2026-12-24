@@ -3,6 +3,7 @@ import { esc, unesc, helperFormat } from "../format.js";
 import { routeFromPath } from "../routes.js";
 import { readJson } from "../net.js";
 import { formDraft } from "../forms.js";
+import { pickedUp } from "../typed.js";
 import { state, me, currentView, currentJobId, clearSession, onSessionEnd } from "../state.js";
 import { render, renderLanding, nav, toast, dayHeader } from "../app-core.js";
 import { openSupportingDocs } from "./paperwork.js";
@@ -116,7 +117,7 @@ export async function openHelperForm(a) {
   const actions = await pageActions();
   if (a.form === "newjob") {
     actions["onb-newjob"](el);
-    if (a.client || a.name) {
+    if ((a.client || a.name) && !pickedUp("newjob")) {   // a new job typed earlier came back: it isn't mixed with this one
       const d = (formDraft.newjob ||= {});
       if (a.client) { d.client_mode = "existing"; d.customer = String(a.client); }
       if (a.name) d.name = String(a.name);

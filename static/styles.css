@@ -754,6 +754,15 @@ span.due-item { cursor: default; }
 .words-ask p { margin: 0 0 8px; }
 .words-ask .form-inline { flex-wrap: wrap; gap: 8px; margin: 0; }
 .words-ask .btn { min-height: 44px; }
+/* Typed work picked up again on this device (typedline.js). */
+.typed-line { border: 1px solid var(--copper-line); background: var(--copper-soft); border-radius: 8px; padding: 12px 14px; margin: 0 0 14px; }
+.typed-line p { margin: 0 0 8px; }
+.typed-line ul { margin: 0 0 10px; padding-left: 20px; }
+.typed-line li { margin: 0 0 4px; }
+.typed-line .btn { min-height: 44px; }
+.typed-line .btn.secondary { background: var(--field-bg); }
+.typed-loose { margin: 0 0 10px; }
+.typed-loose pre { margin: 0 0 8px; padding: 10px; max-height: 220px; overflow: auto; border: 1px solid var(--field); border-radius: 8px; background: var(--field-bg); color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; }
 .day-pages { margin-top: 10px; }
 .day-pages > .sub { margin: 6px 0 0; }
 .day-page { border-top: 1px solid var(--copper-line); margin-top: 10px; padding-top: 10px; }

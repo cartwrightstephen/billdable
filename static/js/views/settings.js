@@ -16,6 +16,7 @@ import { docusignCardHtml } from "./docusign.js";
 import { approverBoxes, approverIds, forgetApprovers, approverNames } from "../approvers.js";
 import { forgetImportSettings } from "./inbox.js";
 import { notificationsCardHtml, saveReminderPrefs } from "./automations.js";
+import { forgetCompanyTyped } from "../typed.js";
 
 let twoStepSetup = null;  // {secret, uri} while setting up two-step sign-in
 let recoveryCodes = null; // shown once, right after two-step sign-in is turned on
@@ -892,13 +893,14 @@ export const actions = {
     if (!(await askConfirm("Delete the company, every job and file, and every user? This can't be undone here.", "Delete everything", true))) return;
     const r = await postJson("/api/account/delete", { password: document.getElementById("del-password").value, confirm: document.getElementById("del-confirm").value });
     if (!r.ok) { toast(r.data.error || "Nothing was deleted."); return; }
+    forgetCompanyTyped();
     clearSession(); setTeamData(null); lastInvite = null;
     renderLanding();
     toast(r.data.message);
   },
   "reset-confirm": async () => {
     const r = await post("/api/reset", { confirm: document.getElementById("reset-confirm")?.value || "", password: document.getElementById("reset-password")?.value || "" });
-    if (r && r.ok) { formOpen.reset = false; render(); }
+    if (r && r.ok) { forgetCompanyTyped(); formOpen.reset = false; render(); }
   },
   "2fa-begin": async () => {
     const r = await postJson("/api/auth/2fa/begin", { password: document.getElementById("2fa-begin-pw")?.value || "" });

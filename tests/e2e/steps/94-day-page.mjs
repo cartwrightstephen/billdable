@@ -135,11 +135,11 @@ export default async function ({ browser, BASE, step, signedInPage, errors }) {
       assert.equal(await p.inputValue("#daily-notes"), "Typed meanwhile");
       const wide = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       assert.ok(wide <= 0, `the page doesn't scroll sideways on a phone (${wide}px)`);
-      await open(p, id);   // a reload: the photo is still there, its words a tap away
-      await line.getByText("The page is read.").waitFor();
+      await open(p, id);   // a reload: the form is as it was (typed.js), and the photo is still there, its words not to be added twice
+      await p.locator("#typed-line-daily").waitFor();
+      await line.getByText("Its words are in the box above.").waitFor();
+      assert.equal(await p.inputValue("#daily-notes"), "Typed meanwhile");
       await p.selectOption(".day-page select", "delivery");
-      await p.getByRole("button", { name: "Fill in from this page" }).click();
-      await p.locator(".words-result", { hasText: "from the page" }).waitFor();
       await shot(p, "page-filled-phone");
       await p.getByRole("button", { name: "Save job record" }).click();
       await p.locator(".saved-result", { hasText: "the photo of the page" }).waitFor();
@@ -167,7 +167,9 @@ export default async function ({ browser, BASE, step, signedInPage, errors }) {
       await p.waitForFunction(() => !document.querySelector("#daily-said"));
       await p.evaluate(() => history.back());
       await p.locator("#daily-said").waitFor();
-      assert.equal(await p.getByRole("button", { name: "Fill in from this page" }).count(), 2);
+      assert.equal(await p.getByRole("button", { name: "Fill in from this page" }).count(), 0, "the form came back with their words in it");
+      assert.equal(await p.inputValue("#daily-ts-hours-0"), "16");
+      assert.equal(await p.locator(".day-page").count(), 2);
       await p.selectOption("#daily-job", other);
       await p.waitForFunction((want) => document.querySelector("#daily-job").value === want, other);
       await p.fill("#daily-notes", "Porch steps");
@@ -203,8 +205,8 @@ export default async function ({ browser, BASE, step, signedInPage, errors }) {
       assert.equal(await waiting(fid), 200, "still there");
       // The job is finished from another tab while its record is being written.
       await go("/jobs/daily");
-      await p.getByRole("button", { name: "Fill in from this page" }).click();
-      await p.locator(".words-result", { hasText: "from the page" }).waitFor();
+      await p.locator("#typed-line-daily").waitFor();
+      assert.equal(await p.inputValue("#daily-ts-hours-0"), "8");
       const co = await p.evaluate(async () => (await (await fetch("/api/auth/me")).json()).user.company_id);
       execFileSync("python3", ["-c", "import sys, server\nwith server.company_lock(sys.argv[1]):\n    st = server.load_company(sys.argv[1])\n    next(j for j in st['jobs'] if j['id'] == sys.argv[2])['closed'] = True\n    server.save_company(sys.argv[1], st)", co, id],
         { cwd: ROOT, env: { ...process.env, DURACASH_DATA_DIR: join(folder, "data") } });

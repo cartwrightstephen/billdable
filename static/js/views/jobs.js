@@ -9,6 +9,9 @@ import { checkFields, US_STATES } from "../validate.js";
 import { readJson, sendFile } from "../net.js";
 import { localDay } from "../tasks.js";
 import { state, me, formOpen, teamData, setTeamData, onSessionEnd } from "../state.js";
+import { putBackSends } from "../sends.js";
+import { keepsForm, mayKeep, startTyped, isLive, isArriving, typedFor, pickedUp, lostSave } from "../typed.js";
+import { typedLineHtml, typedWaitingHtml, lostNote } from "../typedline.js";
 import { nav, can, emptyState, listPage, listWaiting, post, toast, render, load, clearJobDetails, moreDetails } from "../app-core.js";
 
 // Who pays you, as the older pages had it: Owner or GC. Client type (J2) is the finer word.
@@ -445,6 +448,56 @@ function newJobSovLines(v) {
   return lines;
 }
 
+// ---------- New job kept on the device (typed.js) ----------
+
+const NOTES_AGAIN = "Notes aren't kept on this device, since they can hold a gate code. Type them again.";
+const NEW_JOB = "newjob";   // one New job at a time
+
+function newJobTyped() {
+  const draft = formDraft.newjob || {};
+  const fields = mayKeep("newjob", draft);
+  const before = pickedUp("newjob") || {};
+  if (!Object.entries(fields).some(([k, v]) => !["client_mode", "retainage_touched", "assignee_id", "has_earlier"].includes(k) && String(v).trim())) return null;
+  const read = contractRead && contractRead.form === "newjob" && !contractRead.error ? contractRead : null;
+  return {
+    label: `a new job${fields.name ? `, ${fields.name.trim()}` : ""}`,
+    data: { fields, rows: njSovRows, contract: read ? { name: read.file ? read.name : "", pasted: !read.file, lines: read.sov && read.useSov !== false ? read.sov.lines.length : 0 } : before.contract || null,
+      keptName: keptNames.newjob || "", keptJob: keptJobName, note: !!String(draft.note || "").trim() || !!(before.left || []).length },
+  };
+}
+
+// The form is open: from here on it is kept, and what was kept of it before a reload comes back.
+function pickUpNewJob() {
+  if (isLive("newjob")) return;
+  const entry = typedFor("newjob", NEW_JOB);
+  if (entry) putBackSends("newjob", entry.sends || []);
+  if (!entry || formDraft.newjob) { startTyped("newjob", NEW_JOB, entry); return; }   // back from the Client playbook: it is all still here
+  const d = entry.data, notes = [];
+  const fields = formDraft.newjob = mayKeep("newjob", d.fields);
+  njSovRows = Math.min(50, Math.max(3, Math.floor(d.rows) || 3));
+  if (d.keptName) keptNames.newjob = d.keptName;
+  keptJobName = d.keptJob || "";
+  if (fields.client_mode === "existing" && fields.customer && !knownPayer(fields.customer)) {
+    notes.push(`${esc(fields.customer)} isn't one of your saved clients any more. Pick the client again.`);
+    delete fields.customer;
+  }
+  if (fields.assignee_id && teamData && !(teamData.users || []).some(u => unesc(u.id) === fields.assignee_id)) {
+    notes.push("The person it was assigned to isn't on your team any more. Pick who it goes to.");
+    delete fields.assignee_id;
+  }
+  const c = d.contract;
+  if (c) notes.push(`${c.name ? `Add the contract again: ${esc(c.name)}.` : "Paste the contract's text again if you want it in the job records."}${c.lines ? ` Its schedule of values (${c.lines} line${c.lines === 1 ? "" : "s"}) comes with it.` : ""}`);
+  const lost = lostSave(entry);
+  if (lost) notes.unshift(lostNote(lost, "Open jobs"));
+  startTyped("newjob", NEW_JOB, entry, { at: entry.at, sends: entry.sends, notes, left: d.note ? [NOTES_AGAIN] : [], contract: c });
+}
+
+keepsForm("newjob", {
+  pack: newJobTyped,
+  open: () => { formOpen.newjob = true; render(); document.getElementById("nj-name")?.focus(); },
+  startOver: () => { contractRead = null; delete keptNames.newjob; keptJobName = firstMade = ""; njSovRows = 3; clearForm("newjob"); },
+});
+
 // This module's pages, by the name their address opens (routes.js).
 export const views = {
   jobs() {
@@ -454,6 +507,10 @@ export const views = {
       contractRead = parkedNewJob.read;
       parkedNewJob = null;
     }
+    // Opened again after a reload or a sign-in with a new job half typed: the form is as it was.
+    if (isArriving() && typedFor("newjob", NEW_JOB)) formOpen.newjob = true;
+    if (formOpen.newjob) pickUpNewJob();
+    const waiting = formOpen.newjob ? null : typedFor("newjob", NEW_JOB);
     forgetClosedContract();
     const open = openJobs(state.jobs);
     const closed = state.closed_jobs_total || 0;
@@ -474,9 +531,11 @@ export const views = {
           ${open.length || formOpen.newjob ? `<button class="btn" data-action="toggle-form" data-form="newjob">${formOpen.newjob ? "Cancel" : "New job"}</button>` : ""}
         </div>
       </div>
+      ${waiting ? typedWaitingHtml(waiting, waiting.data.fields?.name ? `a new job, ${esc(waiting.data.fields.name)}, that isn't saved` : "a new job that isn't saved") : ""}
       ${formOpen.newjob ? `
         <div class="card" data-form-key="newjob">
           <h2>New job</h2>
+          ${typedLineHtml("newjob")}
           ${(() => {
             // Import contract, folded with what it does (Round 1, item 16); open while a read is shown.
             const read = contractRead && contractRead.form === "newjob";

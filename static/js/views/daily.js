@@ -19,6 +19,7 @@ import { blankWords, dayWordsHtml, fillIn, pickLine, saidToSave, wordsFilling, w
 import { askPageAgain, dropPages, fillPage, forgetPages, mayDropPages, pagesAgain, pagesToSave, pageSending, removePage, resumePages } from "../daypage.js";
 import { state, onSessionEnd, currentView, teamData } from "../state.js";
 import { post, toast, render, emptyState, nav, setState, HIDDEN_TEXT_WORDS } from "../app-core.js";
+import { pickUpDay, typedDayHtml } from "../typedday.js";
 import { focusAfterDraw, askConfirm } from "../dom.js";
 
 // The New job record form starts on the job last used on this device (R2-07).
@@ -68,10 +69,10 @@ export const RECORD_SECTIONS = [
 // open: the document sections whose chip was tapped; photosDone: photo rows the person said Done to.
 // editing: Edit on a saved job record (Nov 26) — {jobId, dailyId, day, recordIds: {"delivery_0": record
 // id}, files: {"delivery_0": [names]}}; the same form, saved to that record.
-// on: the job the form was last drawn for.
+// on: the job the form was last drawn for. slot: the entry the device keeps it under (typed.js).
 // pages: the photos of a diary page read into the form (daypage.js), filed by the save.
-export const daily = { checked: new Set(), rows: { co: 1, crew: 1 }, files: {}, uploaded: [], saved: null, open: new Set(), photosDone: new Set(), editing: null, words: blankWords(), pages: [], on: "" };
-function resetDaily(saved = null) {
+export const daily = { checked: new Set(), rows: { co: 1, crew: 1 }, files: {}, uploaded: [], saved: null, open: new Set(), photosDone: new Set(), editing: null, words: blankWords(), pages: [], on: "", slot: "" };
+export function resetDaily(saved = null) {
   forgetPages(saved);
   daily.checked = new Set();
   daily.open = new Set();
@@ -83,6 +84,7 @@ function resetDaily(saved = null) {
   daily.editing = null;
   daily.words = blankWords();
   daily.on = "";
+  daily.slot = "";
 }
 onSessionEnd(() => resetDaily());
 
@@ -92,7 +94,7 @@ const NOTE_BOX = { delivery: "what", inspections: "outcome", conversation: "text
 const typed = (name, fallback = "") => esc(draftValue("daily", name, fallback));
 const errorOf = (name) => esc((formErrors.daily || {})[name] || "");
 const errSpan = (id, name) => `<span class="field-error" id="${id}-err">${errorOf(name)}</span>`;
-const lumpSum = (l) => l.lump_sum || (String(l.unit).toUpperCase() === "LS" && l.qty_milli === 1000);
+export const lumpSum = (l) => l.lump_sum || (String(l.unit).toUpperCase() === "LS" && l.qty_milli === 1000);
 
 // The chosen files of one row, each with a Remove button.
 function fileList(key) {
@@ -323,6 +325,7 @@ export const views = {
     // Left for another page and back (which clears forms): the edit is over.
     if (daily.editing && !formDraft.daily) resetDaily();
     if (!formMarks.daily && !formDraft.daily) { daily.words = blankWords(); pagesAgain(); }
+    if (!daily.editing && !openingEdit) pickUpDay(lastDailyJob(), openJobs);   // what was typed here before a reload or a sign-out
     if (!daily.editing) resumePages();
     const ed = daily.editing && openJobs.some(x => x.id === daily.editing.jobId) ? daily.editing : null;
     // With something on the form, a job finished meanwhile leaves the job to be picked: what was
@@ -343,6 +346,7 @@ export const views = {
       ${daily.saved ? `<p class="saved-result" role="status">Saved to <a href="${pathFor("job", daily.saved.jobId)}" data-action="open-job" data-id="${daily.saved.jobId}">${daily.saved.jobName}</a>: ${esc(daily.saved.words)}.${esc(daily.saved.added || "")}</p>` : ""}
       ${ed ? `<p class="sub">Changing the job record of ${fmtDate(ed.day)} on ${j ? j.name : "this job"}. Remove takes a row off; what has a file stays on the job records.</p>` : ""}
       <div class="card" data-form-key="daily"${savingAttrs()}>
+        ${ed ? "" : typedDayHtml()}
         ${openJobs.length && !ed ? dayWordsHtml() : ""}
         ${ed && dailySaid(ed) ? saidHtml(dailySaid(ed)) : ""}
         ${openJobs.length ? `<div class="form-grid">
@@ -675,6 +679,25 @@ function fillRows(saved, d, rows, recordIds, files, open) {
   for (const [key, n] of Object.entries(count)) rows[key] = Math.max(rows[key] || 1, n);
 }
 
+// Edit's page change draws the form once before it is filled in: what is kept of a new record stays out of it.
+let openingEdit = false;
+function openEdit(p) {
+  openingEdit = true;
+  try { nav("daily"); } finally { openingEdit = false; }   // a page change clears what forms hold: the form is filled after it
+  formDraft.daily = p.draft;
+  daily.checked = p.checked; daily.open = p.open; daily.rows = p.rows; daily.editing = p.editing;
+  render();
+}
+// The first row of a section with nothing typed in it, for a button that opens one: a record picked up
+// again may have rows already.
+function freeRow(kind, base) {
+  const d = formDraft.daily || {};
+  let n = 0;
+  while (n < 9 && String(d[`${base}${n}`] || "").trim()) n++;
+  daily.rows[kind] = Math.max(daily.rows[kind] || 1, n + 1);
+  return n;
+}
+
 // A second tap while a save is going makes nothing more.
 let saving = false;
 // While it is on its way (photos can take minutes) the form can't be typed in: what was typed then
@@ -703,9 +726,11 @@ export const actions = {
   "daily-conversation": (el, id) => {
     if (daily.editing) { resetDaily(); clearForm("daily"); }
     if (id) rememberDailyJob(id);
-    daily.open.add("conversation");
     nav("daily");
-    focusAfterDraw(() => document.getElementById("daily-conversation-text-0"));
+    daily.open.add("conversation");
+    const n = freeRow("conversation", "conversation_text_");
+    render();
+    focusAfterDraw(() => document.getElementById(`daily-conversation-text-${n}`));
   },
   // A signed change order with no work recorded (the Dashboard, Nov 26): its work section, on that job.
   "daily-co-work": (el, id) => {
@@ -713,9 +738,10 @@ export const actions = {
     if (id) rememberDailyJob(id);
     nav("daily");
     daily.checked.add("co_work");
-    (formDraft.daily ||= {}).co_0 = el.dataset.co || "";
+    const n = freeRow("co", "co_desc_");
+    (formDraft.daily ||= {})[`co_${n}`] = el.dataset.co || "";
     render();
-    focusAfterDraw(() => document.getElementById("daily-co-desc-0"));
+    focusAfterDraw(() => document.getElementById(`daily-co-desc-${n}`));
   },
   // Edit on a saved job record: the same form, filled in (Nov 26).
   "daily-edit": async (el, id) => {
@@ -725,11 +751,7 @@ export const actions = {
     if (daily.pages.length && !(await mayDropPages())) return;
     dropPages();
     resetDaily();
-    const p = editPrefill(j, dr);
-    nav("daily");   // a page change clears what forms hold: the form is filled after it
-    formDraft.daily = p.draft;
-    daily.checked = p.checked; daily.open = p.open; daily.rows = p.rows; daily.editing = p.editing;
-    render();
+    openEdit(editPrefill(j, dr));
     focusAfterDraw(() => document.getElementById("daily-notes"));
   },
   // Edit on any other record: the same form, with its own section (Nov 27 audit).
@@ -740,11 +762,7 @@ export const actions = {
     if (daily.pages.length && !(await mayDropPages())) return;
     dropPages();
     resetDaily();
-    const p = recordPrefill(j, r);
-    nav("daily");
-    formDraft.daily = p.draft;
-    daily.checked = p.checked; daily.open = p.open; daily.rows = p.rows; daily.editing = p.editing;
-    render();
+    openEdit(recordPrefill(j, r));
     focusAfterDraw(() => document.querySelector("[data-record-section] input, [data-record-section] select, [data-record-section] textarea"));
   },
   "daily-edit-cancel": () => { const id = daily.editing && daily.editing.jobId; resetDaily(); clearForm("daily"); if (id) nav("job", id); else render(); },
