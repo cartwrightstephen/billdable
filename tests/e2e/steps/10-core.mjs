@@ -363,7 +363,7 @@ export default async function ({ browser, page, BASE, step, signedInPage, confir
       } else if (label === "Review & send") {
         // Every send passes "Before you send" (R1-06): Today's button opens the pay app there.
         await page.goto(BASE + "/dashboard");
-        await page.locator(".action-item", { hasText: "Inman Park bath" }).getByRole("button", { name: "Review & send" }).click();
+        await page.locator(".action-item", { hasText: "Inman Park bath" }).getByRole("button", { name: "Review & sign" }).click();
         await page.locator(".send-check").waitFor({ state: "visible" });
         assert.match(new URL(page.url()).pathname, /^\/money\/pay-app\//);
         await signIfAsked(page, "Alex Hartline");   // the owner signs, then sends (Stephen, 18 Nov)
