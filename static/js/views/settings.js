@@ -805,7 +805,7 @@ export const actions = {
     const v = formValues("invite");
     if (refuseForm("invite", /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v.email) ? {} : { email: "Enter their email, like pat@yourcompany.com." })) return;
     const r = await saveForm("invite", "/api/team/invite", { email: v.email, profile_id: v.profile_id || "member" });
-    if (!r.ok) { if (r.mine) refuseForm("invite", r.data.fields || { _form: r.data.error || "That didn't work." }); return; }
+    if (!r.ok) return;
     const data = r.data;
     if (data.users) setTeamData(escDeep(teamOnly(data)));
     lastInvite = { link: data.invite_link || (data.invite_path ? location.origin + data.invite_path : ""), emailed: data.emailed, email_status: data.email_status, email: v.email };
@@ -848,7 +848,7 @@ export const actions = {
     const kinds = ((teamData.reminders || {}).kinds || []).map(k => unesc(k.key));
     const prefs = Object.fromEntries(kinds.map(k => [k, [...document.querySelectorAll(`input[data-team-reminder="${k}"]:checked`)].map(b => b.value)]));
     const r = await saveForm("teamnotes", "/api/team/reminders", { user_ids: notesDraft.ids, prefs });
-    if (!r.ok) { if (r.mine) refuseForm("teamnotes", { _form: r.data.error || "Not saved." }); return; }
+    if (!r.ok) return;
     setTeamData(escDeep(teamOnly(r.data)));
     if (!r.mine) return;
     notesDraft = null;
@@ -867,7 +867,7 @@ export const actions = {
     const name = profileDraft.id === "member" ? "" : (formValues("profile").name || "");
     if (profileDraft.id !== "member" && refuseForm("profile", name.trim() ? {} : { name: "Name the profile, like Office manager." })) return;
     const r = await saveForm("profile", profileDraft.id ? `/api/team/profiles/${encodeURIComponent(profileDraft.id)}` : "/api/team/profiles", { name, perms });
-    if (!r.ok) { if (r.mine) refuseForm("profile", r.data.fields || { _form: r.data.error || "Not saved." }); return; }
+    if (!r.ok) return;
     setTeamData(escDeep(teamOnly(r.data)));
     if (!r.mine) return;
     profileDraft = null;

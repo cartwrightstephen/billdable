@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 
 const PW = "smoke test password";
-const NAMES = ["Oak Kitchen", "Birch Porch", "Cedar Den"];
+const NAMES = ["Oak Kitchen", "Birch Porch", "Cedar Den", "Dune Loft"];   // the last one holds retainage
 const ONCE = ["sign", "send", "pullback", "revise", "nowaiver"];   // done once: there is no second one to type
 const today = () => new Date().toLocaleDateString("en-CA");
 
@@ -45,18 +45,18 @@ export async function savesSteps({ browser, BASE, step: plain, errors }, names) 
   const ids = {};
   for (const [n, name] of NAMES.entries()) {
     const st = await ok("/api/jobs", { phone: "(404) 555-0100", approver_confirmed: true, approver: "Lee", name, street: "12 Oak St", city: "Decatur", state: "GA", zip: "30030",
-      customer: "Lee Homes", role: "Owner", ap_email: "pay@lee.example", contract_cents: 600000, retainage_pct: 0, ...(n ? {} : { new_customer: true }) });
+      customer: "Lee Homes", role: "Owner", ap_email: "pay@lee.example", contract_cents: 600000, retainage_pct: n === 3 ? 10 : 0, ...(n ? {} : { new_customer: true }) });
     ids[name] = st.jobs.find(j => j.name === name).id;
   }
-  const oak = ids["Oak Kitchen"], birch = ids["Birch Porch"], cedar = ids["Cedar Den"];
+  const oak = ids["Oak Kitchen"], birch = ids["Birch Porch"], cedar = ids["Cedar Den"], dune = ids["Dune Loft"];
   // A pay app on the job as far as it is asked for: drafted, signed, or sent.
   let pct = 20;
   const open = (j) => j.invoices.find(i => ["draft", "awaiting_approval"].includes(i.status));
   const payapp = async (id, far) => {
     let j = await job(id);
     if (far !== "sent") for (const i of j.invoices.filter(i => ["submitted", "sent"].includes(i.status))) j = (await api(`/api/jobs/${id}/void-sent/${i.id}`, { reason: "Again" }), await job(id));
-    else if (j.invoices.some(i => i.status === "sent" || i.status === "submitted")) return j;
-    if (!open(j)) await ok(`/api/jobs/${id}/sov-progress`, { done: { [j.sov.lines[0].id]: `0.${++pct}` }, stored: {}, notes: "x", period_to: "" });
+    else if (j.invoices.some(i => ["sent", "submitted", "partial"].includes(i.status))) return j;
+    if (!open(j) || (far === "draft" && !((open(j).approval || {}).waiting || []).length)) await ok(`/api/jobs/${id}/sov-progress`, { done: { [j.sov.lines[0].id]: `0.${++pct}` }, stored: {}, notes: "x", period_to: "" });
     j = await job(id);
     if (!open(j)) { await ok(`/api/jobs/${id}/draft`, {}); j = await job(id); }
     for (const i of open(j).packet || []) await api(`/api/jobs/${id}/resolve/${i.id}`, { reason: "In hand" });
@@ -76,7 +76,7 @@ export async function savesSteps({ browser, BASE, step: plain, errors }, names) 
 
   // at: the page. key: the form's own. fill(n): its boxes, a number for the n-th choice of a list. save: its button. path: where it
   // goes. count(n): how often it is recorded. many: the same twice is two. where: what the words for it must name. ready(): makes it so
-  // that it can be done, before each try, for one that is done once. elsewhere: the same form for another job.
+  // that it can be done, before each try, for one that is done once. elsewhere: the same form for another job. apart: its button isn't in its card.
   const pay = (id) => ({ key: "match", at: ["job", id], open: openForm("match"), fill: (n) => ({ amount_cents: `${100 + n}`, reference: `CHK ${7000 + n}` }), save: '[data-action="match"]', path: "/match-payment", many: true,
     count: async (n) => (await job(id)).payments.filter(x => x.amount_cents === (100 + n) * 100).length });
   const progress = (id) => ({ key: "sovprogress", at: ["payapp-new", id], fill: (n) => ({ [`done_${lines[id]}`]: `${10 + n}`, notes: `Prog${n}.` }), save: '[data-action="sov-progress"]', path: "/sov-progress",
@@ -90,19 +90,21 @@ export async function savesSteps({ browser, BASE, step: plain, errors }, names) 
     ready: async function () { const j = await payapp(id, far); const inv = last(j); this.at = ["payapp-detail", id, inv.id]; this.key = `${spec.form}-${inv.id}`; this.open = openForm(this.key); } });
   table = {
     payment: { ...pay(oak), where: "Oak Kitchen", elsewhere: pay(birch), before: async () => { await payapp(oak, "sent"); await payapp(birch, "sent"); } },
+    retainagepaid: { key: "retpay", at: ["job", dune], open: openForm("retpay"), fill: (n) => ({ amount_cents: `${1 + n}.25`, reference: `RET ${8100 + n}` }), save: '[data-action="retainage-paid"]', path: "/retainage-paid", many: true, where: "Dune Loft",
+      before: () => payapp(dune, "sent"), count: async (n) => ((await job(dune)).retainage_payments || []).filter(x => x.amount_cents === (1 + n) * 100 + 25).length },
     progress: { ...progress(cedar), where: "Cedar Den", elsewhere: progress(birch) },
     changeorder: { ...co(oak), where: "Oak Kitchen", elsewhere: co(birch) },
     editjob: { key: "editjob", at: ["job", oak], open: openForm("editjob"), fill: (n) => ({ contract_number: `CN-${n}.` }), save: '[data-action="save-job"]', path: "/edit", where: "Oak Kitchen", count: async (n) => +((await job(oak)).contract_number === `CN-${n}.`) },
     task: { key: "task", at: ["dashboard"], open: openForm("task"), fill: (n) => ({ title: `Task ${n}.` }), save: '[data-action="task-add"]', path: "/api/tasks", many: true, count: async (n) => ((await ok("/api/state")).tasks || []).filter(t => t.title === `Task ${n}.`).length },
-    company: { key: "company", at: ["company"], fill: (n) => ({ license: `LIC${n}.` }), save: '[data-action="save-company"]', path: "/api/company", count: async (n) => +(await company()).includes(`LIC${n}.`) },
+    company: { key: "company", at: ["company"], fill: (n) => ({ license: `LIC${n}.` }), save: '[data-action="save-company"]', apart: true, path: "/api/company", count: async (n) => +(await company()).includes(`LIC${n}.`) },
     client: { key: `payer-${payer}`, at: ["playbook"], fill: (n) => ({ rejects_when: `Late ${n}.` }), save: '[data-action="save-playbook"]', path: "/update", where: "Lee Homes", count: (n) => has("/api/state", `Late ${n}.`) },
     addclient: { key: "addpayer", at: ["playbook"], open: openForm("addpayer"), fill: (n) => ({ name: `Firm ${"ABCDEFGHIJ"[n]}${"QRSTUVWXYZ"[n]} Builders`, client_type: 1, approver: "Ann Poe", ap_email: `ap${n}@firm.example`, phone: `(404) 555-01${10 + n}` }), save: '[data-action="add-payer"]', path: "/api/payers",
       count: async (n) => (await ok("/api/state")).payers.filter(x => x.ap_email === `ap${n}@firm.example`).length },
     document: { key: "cdoc-new", at: ["compliance"], fill: (n) => ({ holder: `Holder${n}`, issuer: "I", number: `N${n}.`, expires_on: "2027-05-05" }), save: '[data-action="compliance-add-doc"]', path: "/api/compliance/docs", many: true, count: async (n) => (await compliance()).split(`"N${n}."`).length - 1 },
-    requirement: { key: "creq-new", at: ["compliance"], fill: (n) => ({ note: `Req ${n}.` }), save: '[data-action="compliance-add-req"]', path: "/api/compliance/requirements", many: true, count: async (n) => (await compliance()).split(`"Req ${n}."`).length - 1 },
+    requirement: { key: "creq-new", at: ["compliance"], fill: (n) => ({ payer_id: 1, type: 1, note: `Req ${n}.` }), save: '[data-action="compliance-add-req"]', path: "/api/compliance/requirements", many: true, count: async (n) => (await compliance()).split(`"Req ${n}."`).length - 1 },
     reminders: { key: "csettings", at: ["compliance"], fill: (n) => ({ remind_days: `${40 + n}` }), save: '[data-action="compliance-settings"]', path: "/api/compliance/settings", count: async (n) => +(await compliance()).includes(`[${40 + n}]`) },
     lien: { key: `lien-${oak}`, at: ["compliance"], fill: (n) => ({ first_furnished_on: `2026-10-1${n}` }), save: '[data-action="compliance-lien-save"]', path: "/api/compliance/liens", where: "Oak Kitchen", count: async (n) => +(await compliance()).includes(`2026-10-1${n}`) },
-    promptpay: { key: "promptpay", at: ["job", oak], fill: (n) => ({ property: 1, rate: `${n + 1}` }), save: '[data-action="prompt-pay-save"]', path: "/prompt-pay", where: "Oak Kitchen", count: async (n) => +JSON.stringify(await job(oak)).includes(`"rate":"${n + 1}"`) },
+    promptpay: { key: "promptpay", at: ["job", oak], fill: (n) => ({ property: 1, rate: `${n + 1}` }), save: '[data-action="prompt-pay-save"]', path: "/prompt-pay", where: "Oak Kitchen", count: async (n) => +JSON.stringify(await job(oak)).includes(`"rate_bp":${(n + 1) * 100},`) },
     lineretainage: { key: "lineret", at: ["job", cedar], fill: (n) => ({ [`pct_${lines[cedar]}`]: `${n + 1}` }), save: '[data-action="line-retainage"]', path: "/line-retainage", where: "Cedar Den", count: async (n) => +((await job(cedar)).sov.lines[0].retainage_pct === n + 1) },
     invite: { key: "invite", at: ["team"], fill: (n) => ({ email: `new${n}-${tag}@example.com`.toLowerCase() }), save: '[data-action="team-invite"]', path: "/api/team/invite", count: (n) => times("/api/team", `"new${n}-${tag}@example.com"`.toLowerCase()) },
     sign: { where: "Birch Porch", once: true, save: '[data-action="payapp-approve"]', path: "/payapp-approve", fill: () => ({ signature: "Maria Reyes" }),
@@ -113,8 +115,9 @@ export async function savesSteps({ browser, BASE, step: plain, errors }, names) 
       count: async () => (await mails("Pay application")) - sentBefore },
     pullback: reason("void-sent", birch, "sent", { form: "voidsent", path: "/void-sent/", count: async (n) => (await times(`/api/jobs/${birch}`, `Why ${n}.`)) && 1 }),
     revise: reason("revise", birch, "sent", { form: "revise", path: "/revise/", count: async (n) => (await times(`/api/jobs/${birch}`, `Why ${n}.`)) && 1 }),
-    nowaiver: { where: "Oak Kitchen", once: true, save: '[data-action="waiver-not-needed"]', path: "/waiver-not-needed", fill: (n) => ({ reason: `Handed over ${n}.` }), before: () => payapp(oak, "sent"),
-      ready: async function () { const inv = last(await job(oak)); this.at = ["waiver-detail", oak]; await api(`/api/jobs/${oak}/waiver-needed`, {}); this.key = `wnn-${inv.id}`; },
+    nowaiver: { where: "Oak Kitchen", once: true, save: '[data-action="waiver-not-needed"]', path: "/waiver-not-needed", fill: (n) => ({ reason: `Handed over ${n}.` }),
+      ready: async function () { const inv = last(await payapp(oak, "sent")); this.at = ["waiver-detail", oak];   // each part payment owes one
+        await ok(`/api/jobs/${oak}/match-payment`, { amount_cents: 1000 + ++pct, reference: `PART ${pct}`, invoice_id: inv.id }); this.key = `wnn-${inv.id}`; },
       count: async (n) => (await times(`/api/jobs/${oak}`, `Handed over ${n}.`)) && 1 },
   };
   await p.goto(BASE + "/dashboard");
@@ -135,7 +138,7 @@ export async function savesSteps({ browser, BASE, step: plain, errors }, names) 
       if (typeof v === "number") await box.selectOption({ index: v }); else await box.fill(v);
     }
   };
-  const button = (f) => (f.key ? card(f).locator(f.save).first() : p.locator(f.save).first());
+  const button = (f) => (f.key && !f.apart ? card(f).locator(f.save).first() : p.locator(f.save).first());
   const asks = () => p.locator("dialog.confirm-dialog");
   // The tap, twice as a thumb does, and yes to what it asks first.
   const tap = async (f, twice = false) => {
@@ -191,6 +194,7 @@ export async function savesSteps({ browser, BASE, step: plain, errors }, names) 
     await p.waitForTimeout(400);   // its first answers; not "networkidle", as an answer is held
   };
 
+  const money = ["payment", "retainagepaid"];   // asked about when one like it is recorded already
   let n = 0;
   for (const name of names) {
     const once = ONCE.includes(name);
@@ -250,7 +254,7 @@ export async function savesSteps({ browser, BASE, step: plain, errors }, names) 
       await tap(f); await h.here; await go("history");
       await h.free(); await h.off();
       const words = await said();
-      assert.match(words, /Not \w+( \w+)?: .*Not now, thanks\./); if (f.where) assert.ok(words.includes(f.where), words);
+      assert.match(words, /Not [\w ]+: .*Not now, thanks\./); if (f.where) assert.ok(words.includes(f.where), words);
       assert.equal(await p.locator(".action-error").count(), 0);
     });
 
@@ -267,7 +271,7 @@ export async function savesSteps({ browser, BASE, step: plain, errors }, names) 
       assert.match(await said(), /already saved/i);
       assert.doesNotMatch(await said(), /added\./i);
       await fill(f, n); await tap(f);
-      if (name === "payment") await asks().locator(".confirm-actions .btn:not(.secondary)").click();
+      if (money.includes(name)) await asks().locator(".confirm-actions .btn:not(.secondary)").click();
       await meant(n, 2, "the same again, on purpose");
     });
 
@@ -283,6 +287,36 @@ export async function savesSteps({ browser, BASE, step: plain, errors }, names) 
       assert.equal(await p.locator("#view").innerText(), page);
       await signOut(); await signIn(email);
       await meant(first, 1);
+    });
+
+    if (money.includes(name)) await step(`${name}: whether it is another payment is asked only of the one who tapped, still on that form`, async () => {
+      n = 9;
+      await fill(f, n); await tap(f); await meant(n, 1);
+      // Cancel: that it isn't recorded is said, by name.
+      await fill(f, n); await listen(); await tap(f);
+      await asks().getByText(f.where).waitFor();
+      await asks().getByRole("button", { name: "Cancel" }).click();
+      await p.waitForTimeout(100);
+      assert.match(await said(), new RegExp(`Not recorded: your .*payment for ${f.where}\\.`));
+      for (const v of typed(f, n)) assert.ok((await boxes(f)).includes(v), `${v} is still there to correct`);
+      // The question comes after they went on: not asked, and said not to be recorded.
+      await listen();
+      let h = await next(f, "held");
+      await tap(f); await h.here; await go("history"); await h.free(); await h.off();
+      assert.match(await said(), new RegExp(`Not saved: your .*payment for ${f.where}\\. .*already recorded`));
+      assert.equal(await asks().count(), 0);
+      // It comes after they signed out; and they sign out for being idle while it is open.
+      await fill(f, n);
+      h = await next(f, "held");
+      await tap(f); await h.here; await signOut(true); await signIn(other); await listen();
+      await h.free(); await h.off();
+      assert.equal(await said(), "");
+      await signOut(); await signIn(email);
+      await fill(f, n); await tap(f); await asks().waitFor();
+      await signOut(true); await signIn(other); await listen(); await p.waitForTimeout(300);
+      assert.deepEqual([await said(), await asks().count()], ["", 0]);
+      await signOut(); await signIn(email);
+      await meant(n, 1);
     });
   }
   if (ctx) await ctx.close();

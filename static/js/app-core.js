@@ -459,14 +459,14 @@ async function postOne(path, body, opts, anchor, words) {
   return { ok: res.ok, status: res.status, data, mine };
 }
 // The same for a form saved with postJson, which answers with something other than the company's state (the team page): the
-// form can't be typed in meanwhile and is cleared once saved, and one that was left is told by name. {ok, status, data, mine}.
+// form can't be typed in meanwhile and is cleared once saved, a refusal shows in it, and one that was left is told by name. {ok, status, data, mine}.
 export async function saveForm(key, path, body) {
   const { what, verb, done } = nameOf(path, body);
   const r = await whileSaving(key, async (save) => { const got = await postJson(path, body, { form: key }); return { ...got, mine: save.mine() }; }, null, actionEl);
-  const still = r.data.error === STILL;
-  if (!r.status && !still) r.data = { error: UNSURE };
-  if (!r.mine) toast(r.ok ? done : still ? STILL : r.status ? notSaved(what, [r.data.error || ""], verb) : about(what, UNSURE));
+  if (!r.status) toast(r.data.error === STILL ? STILL : r.mine ? UNSURE : about(what, UNSURE));
+  else if (!r.mine) toast(r.ok ? done : notSaved(what, [r.data.error || ""], verb));
   else if (r.ok) clearForm(key);
+  else refuseForm(key, r.data.fields || { _form: r.data.error || "Not saved." });
   return r;
 }
 
