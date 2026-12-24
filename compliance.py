@@ -479,7 +479,7 @@ def job_liens(state: dict[str, Any], job: dict[str, Any], today: date) -> dict[s
     out["deadlines"] = liens.deadlines(rules, inputs, today, remind_days(state)[0], owed=owed, work_done=out["work_done"])
     if code == "GA":
         from domain import ga_waiver_clocks
-        out["waiver_clocks"] = [{"what": c["what"], "sent_on": c["sent_on"].isoformat(), "takes_effect": c["takes_effect"].isoformat()}
+        out["waiver_clocks"] = [{"what": c["what"], "went": c["went"], "sent_on": c["sent_on"].isoformat(), "takes_effect": c["takes_effect"].isoformat()}
                                 for c in ga_waiver_clocks(state, job) if c.get("takes_effect")]
     return out
 

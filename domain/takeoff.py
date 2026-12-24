@@ -117,7 +117,9 @@ def _nothing_later(job: dict[str, Any], since: str, after: dict[str, Any] | None
     import domain
     order = job["invoices"]
     start = order.index(after) + 1 if after is not None else 0
-    later = [inv for inv in order[start:] if inv["status"] in domain.BILLED_STATUSES and str(inv.get("sent_at") or "") >= since and not inv.get("imported")]
+    later = [inv for inv in order[start:] if inv["status"] in domain.BILLED_STATUSES and not inv.get("imported")
+             # Retainage paid back is in the figures locked with it, whatever day it went.
+             and (domain.told_the_client(inv, since) if after is not None else domain.locked_at(inv) >= since)]
     if not later:
         return
     last = later[-1]
@@ -283,7 +285,7 @@ def _words_follow(state: dict[str, Any], job: dict[str, Any], payment: dict[str,
         if invoice.get("expected_payment_on"):
             words += f", expect payment {domain._day_words(invoice['expected_payment_on'])}"
     elif status == "sent":
-        words = f"Submitted to {payer['name']}, awaiting {payer['approver']}"
+        words = domain.went_status(invoice, payer)
     elif status == "partial":
         words = domain.PARTIAL_WAIVER_STATUS if owes else "Partial payment received"
     else:

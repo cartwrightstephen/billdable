@@ -4808,9 +4808,9 @@ def _submit_another_way(h, st, j, i, c):
 
 
 def _pull_back(h, st, j, i, c):
-    """Pull back emails the client, unless the pay app was submitted another way."""
+    """Pull back emails the client, unless every version was submitted another way."""
     inv = next((x for job in st.get("jobs", []) if job["id"] == j for x in job.get("invoices", []) if x["id"] == i), {})
-    if not inv.get("submitted"):
+    if domain.emailed_version(inv):
         _confirmed(c, "the email")
     return domain.void_sent_pay_app(st, j, i, _text(c.body, "reason"), c.actor)
 
