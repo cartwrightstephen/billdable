@@ -1,7 +1,7 @@
 // Where a job stands: blocked or not, the one next step, status pills, change-order signatures and waiver kinds.
 
 import { unesc, fmtDate, fmtDateTime, toDate, centsFrom, percentFrom, money, words, waitingForSignature, signatureWords } from "./format.js";
-import { clientTakes, wentText } from "./submitted.js";
+import { clientTakes, lockedAt, wentText } from "./submitted.js";
 import { termText } from "./terms.js";
 import { draftValue } from "./forms.js";
 
@@ -44,7 +44,8 @@ export function jobStatus(j) {
   if (inv.some(i => ["draft", "awaiting_approval"].includes(i.status))) return inv.some(waitingForSignature) ? ["Waiting for signature", "copper"] : ["Ready to send", "copper"];
   if (j.waiver_due && !j.waiver_sent) return ["Waiver due", "amber"];
   if (inv.some(i => i.status === "partial")) return ["Partly paid", "amber"];
-  if (inv.some(i => i.status === "sent")) return ["Sent", "amber"];
+  const out = inv.filter(i => i.status === "sent");
+  if (out.length) return [out.every(i => i.submitted) ? "Submitted" : "Sent", "amber"];   // as format.js invoicePill
   if (inv.some(i => i.status === "approved")) return ["Approved", "green"];
   if (j.work_status !== "complete") return ["In progress", ""];
   if (j.money.unbilled_completed_cents > 0) return ["Ready to bill", "copper"];
@@ -415,7 +416,7 @@ export function followUpDue(j) {
   const lastIso = unesc(sent.last_follow_up_at || sent.sent_at || "");
   const last = toDate(lastIso);
   if (!last) return null;
-  const noted = j.expected_payment_on && unesc(j.contact_noted_at || "") >= lastIso ? utcMidnight(j.expected_payment_on) : null;
+  const noted = j.expected_payment_on && unesc(j.contact_noted_at || "") >= unesc(sent.last_follow_up_at || lockedAt(sent)) ? utcMidnight(j.expected_payment_on) : null;
   if (noted) return { invoice: sent, invoices: unpaid, due: noted, day: sameDayLocal(noted), noted: true };
   const days = Number(unesc(String((j.payer || {}).follow_up_days || ""))) || 7;
   let due = new Date(last.getTime() + days * 86400000);

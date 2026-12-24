@@ -31,6 +31,44 @@ export function whereToUndo(inv) {
   return went.how === "portal" ? `in ${went.name || "their portal"}` : "with the client";
 }
 
+// The moment its figures were locked (domain.locked_at): for one submitted another way, when that was
+// recorded, which can be days after the day it went (sent_at).
+export const lockedAt = (inv) => (inv && ((inv.submitted || {}).at || inv.sent_at)) || "";
+
+// ----- taking it back: every version that went, not only the last (domain.emailed_version) -----
+const versions = (inv) => [...(inv.revisions || []), ...(inv.sent_at || inv.submitted ? [inv] : [])];
+// What the person withdraws themselves: the last version through each way.
+const byHand = (inv) => [...new Map(versions(inv).filter(v => v.submitted).map(v => [howWords(v.submitted), v])).values()];
+const both = (words) => [...new Set(words)].join(" and ");
+const alsoByHand = (inv) => {
+  const them = byHand(inv);
+  return them.length ? `The version submitted ${both(them.map(v => howWords(v.submitted)))} is still out: withdraw it ${both(them.map(whereToUndo))} yourself.` : "";
+};
+
+// Pull back and Delete draft: who is told, and what the person withdraws themselves. told(what) says
+// the email, where one goes: what is "it", or "the version sent Dec 20, 2026" under a newer one.
+export function withdrawText(inv, told) {
+  const all = versions(inv), emailed = all.filter(v => !v.submitted).pop();
+  if (!all.length) return "";
+  if (!emailed) return `Duracash didn't email it, so nobody is told: withdraw it ${both(byHand(inv).map(whereToUndo))} yourself.`;
+  return [told(emailed === inv ? "it" : `the version ${wentText(emailed)}`), alsoByHand(inv)].filter(Boolean).join(" ");
+}
+
+// Revise, and the draft it became: nobody is emailed now (soFar says so, where the last to go was emailed).
+export function reviseText(inv, soFar) {
+  const last = versions(inv).pop();
+  if (last && last.submitted) return `Duracash didn't email it, so withdraw it ${whereToUndo(last)} yourself, then submit the corrected one.`;
+  return [soFar, alsoByHand(inv)].filter(Boolean).join(" ");
+}
+
+// Which of a pay app's proofs are for this submission (its `submitted`): a corrected one needs its own.
+// One kept before that was noted is for the submission there was when it was added.
+export function proofsOf(j, inv, submitted) {
+  const ats = versions(inv).filter(v => v.submitted).map(v => v.submitted.at || "");
+  const isFor = (r) => r.proof_submitted_at || ats.filter(at => at <= (r.added_at || "")).pop() || ats[0];
+  return (j.records || []).filter(r => r.proof_invoice_id === inv.id && isFor(r) === (submitted.at || ""));
+}
+
 // How the client takes pay apps: "email" unless the Client playbook says portal or paper.
 export const clientTakes = (p) => (["portal", "paper"].includes((p || {}).takes_payapps) ? p.takes_payapps : "email");
 

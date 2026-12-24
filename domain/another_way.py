@@ -23,7 +23,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 __all__ = ["SUBMITTED_HOWS", "TAKES_PAYAPPS", "submit_another_way", "submission_details", "submitted_text", "went_words", "locked_at",
-           "submitted_file_ids", "attach_submission_proof", "clean_portal_url", "client_takes", "payapp_sheet"]
+           "submitted_file_ids", "told_the_client", "went_status", "emailed_version", "still_to_withdraw", "attach_submission_proof", "clean_portal_url", "client_takes", "payapp_sheet"]
 
 SUBMITTED_HOWS = ("portal", "paper", "own_email", "other")
 TAKES_PAYAPPS = ("email", "portal", "paper")   # the Client playbook's How they take pay apps; email when nothing is kept
@@ -73,6 +73,52 @@ def locked_at(invoice: dict[str, Any]) -> str:
     """The moment its figures were locked: when it was sent, or when a submission was recorded, which
     can be days after the day it was submitted (sent_at). "" when it hasn't gone."""
     return str((invoice.get("submitted") or {}).get("at") or invoice.get("sent_at") or "")
+
+
+def told_the_client(invoice: dict[str, Any], since: str) -> bool:
+    """Whether this pay app, as the client has it, counts a payment recorded at `since` as in. An
+    emailed one: it went after. One submitted another way can be recorded days after it went, so it
+    counts when it went that day or later, when its draft was made (or corrected) after the payment
+    whatever day was typed, or when an unconditional waiver went with it: that says the money is in."""
+    from domain import earliest_day
+    if locked_at(invoice) < since:
+        return False
+    went = invoice.get("submitted")
+    if not went or invoice.get("unconditional_override"):
+        return True
+    drafted = max(str(invoice.get("created_at") or ""), str(invoice.get("revised_at") or ""))
+    return drafted >= since or went["on"] >= earliest_day(since)
+
+
+def went_status(invoice: dict[str, Any], payer: dict[str, Any]) -> str:
+    """The job's status line once the pay app has gone and nothing has come back on it."""
+    return f"{submitted_text(invoice) or 'Submitted to ' + payer['name']}, awaiting {payer['approver']}"
+
+
+# ---------- taking it back ----------
+# A pay app revised and sent again can have gone more than once, each time its own way: the client can
+# hold an emailed version, and their portal another. Withdrawing it looks at every one that went.
+
+def _versions(invoice: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every version that went, oldest first: its revisions, then the one out now."""
+    return [*(invoice.get("revisions") or []), *([invoice] if invoice.get("sent_at") else [])]
+
+
+def emailed_version(invoice: dict[str, Any]) -> dict[str, Any] | None:
+    """The last version Duracash emailed, or None: the client is told that one is withdrawn, by its
+    own amount and day."""
+    return next((v for v in reversed(_versions(invoice)) if not v.get("submitted")), None)
+
+
+def still_to_withdraw(invoice: dict[str, Any]) -> str:
+    """What the history says of the versions submitted another way, which the person withdraws where
+    they submitted them (the last one through each); "" when every version was emailed."""
+    last = {_how_words(v["submitted"]): v for v in _versions(invoice) if v.get("submitted")}
+    if not last:
+        return ""
+    it = "each" if len(last) > 1 else "that version" if emailed_version(invoice) else "it"
+    return (f" {'. '.join(submitted_text(v) for v in last.values())}; "
+            + ("" if emailed_version(invoice) else "Duracash emailed nobody, so ") + f"{it} still has to be withdrawn there.")
 
 
 def submitted_file_ids(job: dict[str, Any]) -> set[str]:
@@ -153,6 +199,7 @@ def attach_submission_proof(state: dict[str, Any], job_id: str, invoice_id: str,
     if not rec or not invoice or not invoice.get("submitted"):
         raise GateError("Pick a pay app on this job that was submitted another way.")
     rec["proof_invoice_id"] = invoice["id"]
+    rec["proof_submitted_at"] = invoice["submitted"]["at"]   # which submission: a corrected one needs its own
     audit(state, job_id, "submission_proof", f"{actor} kept {rec['label']} as proof {invoice['number']} was submitted.", actor)
     return job
 

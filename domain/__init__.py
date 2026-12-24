@@ -1735,11 +1735,11 @@ def approve_and_send(
     if went:
         # Nobody is emailed, and no link to a client page is made: one is if a follow-up is sent.
         invoice["submitted"] = {**went, "at": utcnow(), "by": actor, "file_ids": _packet_file_ids(state, job, invoice)}
-        job["external_status"] = f"{submitted_text(invoice)}, awaiting {payer['approver']}"
+        job["external_status"] = went_status(invoice, payer)
         audit(state, job_id, "submitted_another_way",
               f"{actor} recorded {invoice['number']} for {money(invoice['amount_cents'])}: {submitted_text(invoice)}. Duracash emailed nobody.", actor)
         return job
-    job["external_status"] = f"Submitted to {payer['name']}, awaiting {payer['approver']}"
+    job["external_status"] = went_status(invoice, payer)
     subject = pay_app_subject(state, job, invoice)
     files = _packet_file_ids(state, job, invoice)
     body = _pay_app_email(state, job, invoice, payer, files, actor, payer_link(invoice, link_base, company_id))
@@ -1760,6 +1760,13 @@ def _aware(iso: str) -> datetime:
     return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
 
+def _noted_since(job: dict[str, Any], oldest: dict[str, Any]) -> bool:
+    """A conversation noted a date to check again, about this pay app: after its last follow-up, or
+    after it was sent or recorded as submitted (its typed day can be before a talk about an earlier
+    pay app). The days between follow-ups still count from the day it went."""
+    return bool(job.get("expected_payment_on")) and (job.get("contact_noted_at") or "") >= (oldest.get("last_follow_up_at") or locked_at(oldest))
+
+
 def follow_up_due(job: dict[str, Any], payer: dict[str, Any]) -> datetime | None:
     """When the next follow-up is due (R4-06): the customer's days between follow-ups after the
     last contact on the oldest unpaid pay app, or the date noted after a conversation (note_contact) when
@@ -1770,7 +1777,7 @@ def follow_up_due(job: dict[str, Any], payer: dict[str, Any]) -> datetime | None
     last = unpaid[0].get("last_follow_up_at") or unpaid[0].get("sent_at")
     if not last:
         return None
-    if job.get("expected_payment_on") and (job.get("contact_noted_at") or "") >= last:
+    if _noted_since(job, unpaid[0]):
         return datetime.combine(date.fromisoformat(job["expected_payment_on"]), datetime.min.time(), tzinfo=timezone.utc)
     due = _aware(last) + timedelta(days=_int_or(payer.get("follow_up_days"), 7))
     # Approved on the customer's page with a date to expect payment (R4-08): nothing to chase
@@ -1819,9 +1826,8 @@ def record_follow_up(
     due = follow_up_due(job, payer)
     if due and not early and datetime.now(timezone.utc) < due:
         # Say what holds it: a date noted after a call, the customer's approval, or the days between contacts.
-        last = oldest.get("last_follow_up_at") or oldest.get("sent_at") or ""
         promised = expected_payment(oldest)
-        if job.get("expected_payment_on") and (job.get("contact_noted_at") or "") >= last:
+        if _noted_since(job, oldest):
             why = f"a conversation on {job['contact_noted_at'][:10]} noted to check again then"
         elif promised and due.date() == promised + timedelta(days=1):
             why = f"{oldest.get('approved_by_payer') or payer['name']} approved it for payment by {promised.isoformat()}"
@@ -3652,8 +3658,7 @@ def today_rows(state: dict[str, Any], now: datetime | None = None, today: date |
         if follow:
             unpaid = [i for i in invoices if i["status"] in OPEN_FOR_PAYMENT]
             oldest = unpaid[0]
-            last = oldest.get("last_follow_up_at") or oldest.get("sent_at") or ""
-            noted = bool(job.get("expected_payment_on")) and (job.get("contact_noted_at") or "") >= last
+            noted = _noted_since(job, oldest)
             promised = None if noted else expected_payment(oldest)
             if now >= follow:
                 names = f"{_pay_app_list(unpaid)} are unpaid; the oldest" if len(unpaid) > 1 else oldest["number"]
@@ -5116,26 +5121,12 @@ def void_draft(state: dict[str, Any], job_id: str, actor: str = "owner") -> dict
     draft["status"] = "void"
     draft["voided_at"] = utcnow()
     audit(state, job_id, "void_draft", f"{actor} voided draft {draft['number']} ({money(draft['amount_cents'])}).", actor)
-    went = (draft.get("revisions") or [None])[-1]
-    if went and went.get("submitted"):
-        # Submitted another way: withdrawn there by the person, as with Pull back. Nobody is emailed.
-        audit(state, job_id, "void_draft", f"{draft['number']} was withdrawn. {submitted_text(went)}; Duracash emailed nobody, "
-              f"so it still has to be withdrawn there.{_qbo_left_open(draft)}", actor)
-    elif went:
-        # It went to the client before it came back to be revised (domain/revise.py): they still
-        # hold it, so they are told it is withdrawn, as with Pull back, and its number isn't used again.
-        payer = _payer(state, job["payer_id"])
-        subject = f"Pay application {draft['number']} withdrawn — {job['name']}"
-        body = (
-            f"{payer.get('approver') or payer['name']},\n\n"
-            f"We have withdrawn pay application {draft['number']} for {job['name']} ({money(went['amount_cents'])}), "
-            f"sent {sent_day(went)}. Nothing is due on it; please set it aside."
-            f"\n\nIf a corrected pay app is due, it follows separately."
-            f"\n\n{sign_off(state, actor)}"
-        )
-        _record_email(state, job_id, "pay_app_withdrawn", _send_to(payer), subject, body, actor, cc=_copy_list(payer))
-        if _qbo_left_open(draft):
-            audit(state, job_id, "void_draft", f"{draft['number']} was withdrawn.{_qbo_left_open(draft)}", actor)
+    # It went before it came back to be revised (domain/revise.py): the client still holds what was
+    # emailed, so they are told, as with Pull back, and its number isn't used again.
+    _tell_withdrawn(state, job, draft, actor)
+    left = still_to_withdraw(draft) + _qbo_left_open(draft)
+    if draft.get("revisions") and left:
+        audit(state, job_id, "void_draft", f"{draft['number']} was withdrawn.{left}", actor)
     if job.get("work_status") != "complete" and not sov.has_sov(job):
         job["completed_value_cents"] = _billed_gross(job)
     carried = {line.get("co_id") for line in draft.get("lines", []) if line.get("co_id")}
@@ -5147,6 +5138,25 @@ def void_draft(state: dict[str, Any], job_id: str, actor: str = "owner") -> dict
     _back_to_suggested(job)
     _pencil_status_goes(job)
     return job
+
+
+def _tell_withdrawn(state: dict[str, Any], job: dict[str, Any], invoice: dict[str, Any], actor: str, reason: str = "") -> None:
+    """Email the client that the version Duracash emailed is withdrawn, by the amount and day on the one
+    they hold. Nothing goes when every version was submitted another way (domain/another_way.py)."""
+    went = emailed_version(invoice)
+    if not went:
+        return
+    payer = _payer(state, job["payer_id"])
+    subject = f"Pay application {invoice['number']} withdrawn — {job['name']}"
+    body = (
+        f"{payer.get('approver') or payer['name']},\n\n"
+        f"We have withdrawn pay application {invoice['number']} for {job['name']} ({money(went['amount_cents'])}), "
+        f"sent {sent_day(went)}. Nothing is due on it; please set it aside."
+        + (f"\n\nWhy: {reason}" if reason else "")
+        + f"\n\nIf a corrected pay app is due, it follows separately."
+        f"\n\n{sign_off(state, actor)}"
+    )
+    _record_email(state, job["id"], "pay_app_withdrawn", _send_to(payer), subject, body, actor, cc=_copy_list(payer))
 
 
 def _qbo_left_open(invoice: dict[str, Any]) -> str:
@@ -5185,7 +5195,7 @@ def _reason(text: Any) -> str:
 def void_sent_pay_app(state: dict[str, Any], job_id: str, invoice_id: str, reason: str, actor: str = "owner") -> dict[str, Any]:
     """Pull back a pay app that went out with a mistake, before anything was paid on it (R4-03).
     It is kept as void with the reason, its number is not used again, and the customer gets an
-    email saying it is withdrawn (their page for it already says so), unless it was submitted another
+    email saying it is withdrawn (their page for it already says so), unless every version was submitted another
     way. The work on it is unbilled again: on a dollar job still running, the total done so far goes back to what is billed, so
     progress can be entered again at a lower amount; on a schedule the quantities stay."""
     job = _open_job(state, job_id)
@@ -5206,11 +5216,10 @@ def void_sent_pay_app(state: dict[str, Any], job_id: str, invoice_id: str, reaso
     reason = _reason(reason)
     if not reason:
         _refuse("", {"reason": "Enter why you are pulling it back, like a wrong quantity on line 3."})
-    payer = _payer(state, job["payer_id"])
-    # Submitted another way: Duracash didn't send it, so it doesn't write to anyone that it is
-    # withdrawn. The person does that where they submitted it, and the page says so.
-    outside = bool(invoice.get("submitted"))
-    to = "" if outside else _send_to(payer)
+    # What Duracash emailed, it writes to say is withdrawn. A version submitted another way the person
+    # withdraws where they submitted it, and the page says so.
+    if emailed_version(invoice):
+        _send_to(_payer(state, job["payer_id"]))   # refused before anything changes
     invoice["status"] = "void"
     invoice["voided_at"] = utcnow()
     invoice["voided_reason"] = reason
@@ -5223,22 +5232,9 @@ def void_sent_pay_app(state: dict[str, Any], job_id: str, invoice_id: str, reaso
         if co["id"] in carried and co.get("included_in_billing"):
             co["included_in_billing"] = False
     _back_to_suggested(job)
-    if outside:
-        audit(state, job_id, "void_sent", f"{actor} pulled back {invoice['number']} ({money(invoice['amount_cents'])}): {reason}. "
-              f"{submitted_text(invoice)}; Duracash emailed nobody, so it still has to be withdrawn there." + _qbo_left_open(invoice), actor)
-        _settlements_follow(state, job, f"{invoice['number']} was pulled back")
-        return job
-    subject = f"Pay application {invoice['number']} withdrawn — {job['name']}"
-    body = (
-        f"{payer.get('approver') or payer['name']},\n\n"
-        f"We have withdrawn pay application {invoice['number']} for {job['name']} ({money(invoice['amount_cents'])}), "
-        f"sent {sent_day(invoice)}. Nothing is due on it; please set it aside.\n\n"
-        f"Why: {reason}\n\nIf a corrected pay app is due, it follows separately."
-        f"\n\n{sign_off(state, actor)}"
-    )
-    _record_email(state, job_id, "pay_app_withdrawn", to, subject, body, actor, cc=_copy_list(payer))
+    _tell_withdrawn(state, job, invoice, actor, reason)
     audit(state, job_id, "void_sent", f"{actor} pulled back {invoice['number']} ({money(invoice['amount_cents'])}): {reason}."
-          + _qbo_left_open(invoice), actor)
+          + still_to_withdraw(invoice) + _qbo_left_open(invoice), actor)
     _settlements_follow(state, job, f"{invoice['number']} was pulled back")
     return job
 

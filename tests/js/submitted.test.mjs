@@ -9,10 +9,11 @@ installFakeDom();
 globalThis.requestAnimationFrame ||= (fn) => fn();
 await import("../../static/js/app-core.js");
 const S = await import("../../static/js/submitted.js");
-const { sendWaysHtml, sheetHtml, submittedHtml, outsideConfirmText, undoOutsideText, takesText, takesFieldsHtml } = await import("../../static/js/views/another-way.js");
+const { sendWaysHtml, sheetHtml, submittedHtml, outsideConfirmText, isRecorded, takesText, takesFieldsHtml } = await import("../../static/js/views/another-way.js");
 const { setData, setMe, formOpen } = await import("../../static/js/state.js");
 const { deleteDraftText } = await import("../../static/js/payapp-text.js");
 const { invoicePill } = await import("../../static/js/format.js");
+const { jobStatus, followUpDue } = await import("../../static/js/jobs.js");
 
 test("how it went, in the server's words", () => {
   for (const [went, words] of [
@@ -101,11 +102,72 @@ test("the confirm, the page once it is recorded, and what to do in the portal", 
   const html = submittedHtml(job(), went);
   assert.match(html, /can't tell whether the client has it/);
   assert.doesNotMatch(html, /delivered|opened it/);
-  assert.match(undoOutsideText(went), /withdraw it in Textura yourself/);
-  assert.match(undoOutsideText({ submitted: { how: "paper" } }, true), /withdraw it with the client yourself, then submit the corrected one/);
-  assert.equal(undoOutsideText(inv()), "");
-  assert.match(deleteDraftText({ invoices: [inv({ revisions: [{ submitted: went.submitted }] })] }), /stays in Textura until you withdraw it there/);
+  const told = (what) => `Elm GC is emailed that ${what} is withdrawn.`;
+  assert.match(S.withdrawText(went, told), /^Duracash didn't email it, so nobody is told: withdraw it in Textura yourself\.$/);
+  assert.match(S.reviseText({ submitted: { how: "paper" } }, "So far."), /withdraw it with the client yourself, then submit the corrected one/);
+  assert.match(deleteDraftText({ invoices: [inv({ revisions: [{ submitted: went.submitted }] })] }), /nobody is told: withdraw it in Textura yourself/);
   assert.doesNotMatch(deleteDraftText({ invoices: [inv()] }), /withdraw/);
+});
+
+test("taking it back looks at every version that went, whichever came first", () => {
+  const told = (what) => `Elm GC is emailed that ${what} is withdrawn.`;
+  const portal = { how: "portal", name: "Textura", on: "2026-12-22" }, emailed = { sent_at: "2026-12-20T15:00:00+00:00", sent_on: "2026-12-20" };
+  const plain = inv({ status: "sent", ...emailed });
+  assert.equal(S.withdrawText(plain, told), told("it"));
+  assert.equal(S.reviseText(plain, "So far."), "So far.");
+  // Emailed, corrected, submitted: the client holds the emailed one.
+  const after = inv({ status: "sent", sent_at: "2026-12-22T12:00:00+00:00", sent_on: "2026-12-22", submitted: portal, revisions: [emailed] });
+  const said = "The version submitted through Textura is still out: withdraw it in Textura yourself.";
+  assert.equal(S.withdrawText(after, told), `${told("the version sent Dec 20, 2026")} ${said}`);
+  // Submitted, corrected, emailed: the portal still holds one.
+  const before = inv({ status: "sent", ...emailed, revisions: [{ submitted: portal }] });
+  assert.equal(S.withdrawText(before, told), `${told("it")} ${said}`);
+  assert.equal(S.reviseText(before, "So far."), `So far. ${said}`);
+  // Two portals' worth, and the draft it became.
+  const both = inv({ revisions: [{ submitted: portal }, { submitted: { how: "paper" } }] });
+  assert.match(S.withdrawText(both, told), /withdraw it in Textura and with the client yourself/);
+  assert.match(deleteDraftText({ invoices: [inv({ revisions: [emailed, { submitted: portal }] })] }), /The client is emailed that the version sent Dec 20, 2026 is withdrawn\. The version submitted through Textura is still out/);
+});
+
+test("proof is listed under the submission it was added to", () => {
+  const first = { how: "portal", name: "Textura", confirmation: "111", on: "2026-12-20", at: "2026-12-20T15:00:00+00:00" };
+  const now = { ...first, confirmation: "222", on: "2026-12-22", at: "2026-12-22T15:00:00+00:00" };
+  const went = inv({ status: "sent", submitted: now, sent_at: now.at, revisions: [{ n: 1, submitted: first }] });
+  const j = job();
+  j.records = [{ id: "r1", label: "c111.pdf", proof_invoice_id: "inv-1", proof_submitted_at: first.at, added_at: "2026-12-23T15:00:00+00:00", file_ids: [] },
+    { id: "r2", label: "old.pdf", proof_invoice_id: "inv-1", added_at: "2026-12-21T15:00:00+00:00", file_ids: [] }];   // from before it was noted
+  const html = submittedHtml(j, went);
+  assert.doesNotMatch(html, /c111\.pdf|old\.pdf|Add more proof/);
+  assert.deepEqual(S.proofsOf(j, went, first).map(r => r.id), ["r1", "r2"]);
+  j.records.push({ id: "r3", label: "c222.pdf", proof_invoice_id: "inv-1", proof_submitted_at: now.at, file_ids: [] });
+  assert.match(submittedHtml(j, went), /c222\.pdf/);
+});
+
+test("the job's pill and the follow-up's date go by how it went and when it was recorded", () => {
+  const out = (over) => ({ ...job(), change_orders: [], blockers: [], money: {}, ...over });
+  const paper = { id: "a", status: "sent", sent_at: "2026-12-20T12:00:00+00:00", submitted: { how: "paper", on: "2026-12-20", at: "2026-12-24T15:00:00+00:00" } };
+  assert.deepEqual(jobStatus(out({ invoices: [paper] })), ["Submitted", "amber"]);
+  assert.deepEqual(jobStatus(out({ invoices: [paper, { id: "b", status: "sent" }] })), ["Sent", "amber"]);
+  // A date noted on Dec 22 was about the pay app before: this one was recorded on Dec 24.
+  const due = followUpDue(out({ invoices: [paper], expected_payment_on: "2027-02-02", contact_noted_at: "2026-12-22T15:00:00+00:00" }));
+  assert.equal(due.due.toISOString(), "2026-12-27T12:00:00.000Z");
+  assert.ok(followUpDue(out({ invoices: [paper], expected_payment_on: "2027-02-02", contact_noted_at: "2026-12-24T16:00:00+00:00" })).noted);
+});
+
+test("a save with no answer is known by what was typed", () => {
+  const body = { how: "portal", name: " Tex  & tura ", confirmation: "9", on: "2026-12-24" };
+  const kept = { how: "portal", name: "Tex &amp; tura", confirmation: "9", on: "2026-12-24" };
+  assert.ok(isRecorded({ submitted: kept }, body));
+  assert.ok(!isRecorded({ submitted: { ...kept, confirmation: "8" } }, body));
+  assert.ok(!isRecorded({ status: "sent" }, body), "a colleague emailed it");
+});
+
+test("a waiver that went with a submitted pay app isn't one Duracash sent", async () => {
+  const { jobLienCard } = await import("../../static/js/views/compliance.js");
+  const html = jobLienCard({ job_id: "j", job: "Elm", state: "GA", supported: true, inputs: {}, saved: {}, deadlines: [],
+    waiver_clocks: [{ what: "PA-1", went: "submitted on paper", sent_on: "2026-10-15", takes_effect: "2027-01-13" }] });
+  assert.match(html, /Waivers out with the client, still unpaid: PA-1, submitted on paper Oct 15, 2026/);
+  assert.doesNotMatch(html, /Duracash sent/);
 });
 
 test("the Client playbook's boxes: the portal's only for a portal", () => {

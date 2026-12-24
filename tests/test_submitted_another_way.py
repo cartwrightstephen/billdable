@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import approve_help
 import calendar_feed
+import compliance
 import domain
 import exports
 import gcforms
@@ -269,13 +270,17 @@ class ItSaysHowItWent(unittest.TestCase):
         submit(state, job, {"on": day(70)})
         self.assertEqual(inv["submitted"]["file_ids"], rec["file_ids"])
         self.assertEqual(clock(), [day(70)])
+        clocks = compliance.job_liens(state, job, date.fromisoformat(day()))["waiver_clocks"]
+        self.assertEqual([(c["went"], c["sent_on"]) for c in clocks], [("submitted through Textura", day(70))])
+        self.assertIn("the lien waiver submitted through Textura", domain.affidavit_rows(state, job, date.fromisoformat(day()))[0]["text"])
         self.assertIn(rec["file_ids"][0], domain._sent_file_ids(state, job))
         self.assertIn("affidavit", [r["kind"] for r in domain.affidavit_rows(state, job, date.fromisoformat(day()))])
         # Revised and submitted again later: the first one's 90 days are the ones that run out first.
         domain.revise_sent_pay_app(state, job["id"], inv["id"], "Wrong quantity", "Pat")
         approve_help.sign_all(state, job["id"])
-        submit(state, job)
+        submit(state, job, {"how": "paper"})
         self.assertEqual(clock(), [day(70)])
+        self.assertEqual(domain.ga_waiver_clocks(state, job)[0]["went"], "submitted through Textura")   # the one whose day it is
 
 
 class Playbook(unittest.TestCase):
@@ -373,6 +378,154 @@ class Figures(unittest.TestCase):
         self.assertEqual(domain.payapp_sheet(job, inv)["summary"]["due"], inv["amount_cents"])
 
 
+class EveryVersion(unittest.TestCase):
+    """The Dec 24 review: a pay app can go more than once, by email and another way, and be recorded
+    days after it went."""
+    def again(self, state, job, inv):
+        """Back to a draft and signed again."""
+        domain.revise_sent_pay_app(state, job["id"], inv["id"], "Wrong quantity", "Pat")
+        for item in inv["packet"]:
+            if not item["present"]:
+                domain.resolve_packet_item(state, job["id"], item["id"], reason="test")
+        approve_help.sign_all(state, job["id"])
+
+    def pulled(self, state, job, inv):
+        """What Pull back emailed and kept, then what Delete draft does to the same pay app revised."""
+        out = []
+        for back in (lambda s, i: domain.void_sent_pay_app(s, job["id"], i, "Billed twice", "Pat"),
+                     lambda s, i: (domain.revise_sent_pay_app(s, job["id"], i, "Wrong", "Pat"), domain.void_draft(s, job["id"], "Pat"))):
+            s = copy.deepcopy(state)
+            back(s, inv["id"])
+            out.append(([e for e in s["email_log"] if e["kind"] == "pay_app_withdrawn"],
+                        " ".join(a["detail"] for a in s["audit"] if a["action"] in {"void_sent", "void_draft"})))
+        return out
+
+    def test_emailed_then_submitted_tells_the_client_of_the_one_they_hold(self):
+        state, job, inv = ready()
+        domain.approve_and_send(state, job["id"], "Pat")
+        emailed = inv["amount_cents"]
+        self.again(state, job, inv)
+        submit(state, job)
+        inv["amount_cents"] += 12_300   # corrected
+        for emails, said in self.pulled(state, job, inv):
+            self.assertEqual(len(emails), 1)
+            self.assertIn(f"({domain.money(emailed)}), sent {day()}", emails[0]["body"])
+            self.assertNotIn(domain.money(inv["amount_cents"]), emails[0]["body"])
+            self.assertIn("Submitted through Textura", said)
+            self.assertIn("that version still has to be withdrawn there", said)
+            self.assertNotIn("emailed nobody", said)
+
+    def test_submitted_then_emailed_still_says_to_withdraw_it_there(self):
+        state, job, inv = ready()
+        submit(state, job)
+        self.again(state, job, inv)
+        domain.approve_and_send(state, job["id"], "Pat")
+        for emails, said in self.pulled(state, job, inv):
+            self.assertEqual(len(emails), 1)
+            self.assertIn("confirmation 123; that version still has to be withdrawn there", said)
+
+    def test_submitted_two_ways_names_both(self):
+        state, job, inv = ready()
+        submit(state, job)
+        self.again(state, job, inv)
+        submit(state, job, {"how": "paper"})
+        for emails, said in self.pulled(state, job, inv):
+            self.assertEqual(emails, [])
+            self.assertRegex(said, r"through Textura.*on paper.*Duracash emailed nobody, so each still has to be withdrawn there")
+
+    def second(self, state, job, cents=900_000, **how):
+        domain.record_progress(state, job["id"], cents)
+        inv = draft(job)
+        for item in inv["packet"]:
+            if not item["present"]:
+                domain.resolve_packet_item(state, job["id"], item["id"], reason="test")
+        approve_help.sign_all(state, job["id"])
+        if how:
+            submit(state, job, how)
+        return inv
+
+    def test_a_payment_a_later_pay_app_counted_stays(self):
+        for back in (0, 1, 3):
+            with self.subTest(back=back):
+                state, job, inv = ready()
+                submit(state, job, {"on": day(10)})
+                domain.match_payment(state, job["id"], inv["amount_cents"], "C1")
+                later = self.second(state, job, on=day(back))
+                with self.assertRaises(domain.GateError) as said:
+                    domain.take_off_payment(state, job["id"], job["payments"][0]["id"], "Bounced", "Pat")
+                self.assertIn(f"{later['number']} went out after this payment", str(said.exception))
+
+    def test_a_payment_recorded_after_it_went_comes_off(self):
+        # Drafted and submitted two days ago, a payment recorded yesterday, the submission today: what
+        # the client has never showed the payment.
+        for on, refused in ((2, False), (1, True)):
+            state, job, inv = ready()
+            submit(state, job, {"on": day(10)})
+            at = lambda back: mock.patch.object(domain, "utcnow", return_value=f"{day(back)}T15:00:00+00:00")
+            with at(2):
+                later = self.second(state, job)
+            later["created_at"] = f"{day(2)}T15:00:00+00:00"
+            with at(1):
+                domain.match_payment(state, job["id"], inv["amount_cents"], "C1")
+            submit(state, job, {"on": day(on)})
+            off = lambda: domain.take_off_payment(state, job["id"], job["payments"][0]["id"], "Bounced", "Pat")
+            if refused:
+                self.assertRaises(domain.GateError, off)   # the same day: it can have shown it
+                continue
+            later["unconditional_override"] = {"by": "Pat"}   # an unconditional waiver went with it: it says paid
+            self.assertRaises(domain.GateError, off)
+            del later["unconditional_override"]
+            off()
+            self.assertEqual((job["payments"], inv["status"]), ([], "sent"))
+
+    def test_retainage_a_later_pay_app_was_locked_with_stays(self):
+        state, job, inv = ready()
+        submit(state, job, {"on": day(10)})
+        domain.match_payment(state, job["id"], inv["amount_cents"], "C1")
+        domain.record_retainage_payment(state, job["id"], 20_000, "R1")
+        later = self.second(state, job, on=day(3))
+        self.assertEqual(later["contract_at_send"]["released_cents"], 20_000)
+        with self.assertRaises(domain.GateError):
+            domain.take_off_retainage(state, job["id"], domain.retainage_payment_id(job["retainage_payments"][0], 0), "Bounced", "Pat")
+
+    def test_taking_payments_off_leaves_how_it_went(self):
+        state, job, inv = ready()
+        submit(state, job, {"on": day(3)})
+        was = job["external_status"]
+        self.assertIn("Submitted through Textura", was)
+        domain.match_payment(state, job["id"], 1000, "a")
+        domain.match_payment(state, job["id"], 1000, "b")
+        for payment in list(job["payments"]):
+            domain.take_off_payment(state, job["id"], payment["id"], "Bounced", "Pat")
+        self.assertEqual((inv["status"], job["external_status"]), ("sent", was))
+
+    def test_a_date_noted_about_the_pay_app_before_holds_nothing(self):
+        state, job, inv = ready()
+        payer = state["payers"][0]
+        submit(state, job, {"on": day(20)})
+        noted = (date.fromisoformat(day()) + timedelta(days=40)).isoformat()
+        with mock.patch.object(domain, "utcnow", return_value=f"{day(1)}T15:00:00+00:00"):
+            domain.note_contact(state, job["id"], "Call later", noted, "Pat")
+            self.assertEqual(domain.follow_up_due(job, payer).date().isoformat(), noted)
+            domain.match_payment(state, job["id"], inv["amount_cents"], "C1")
+        later = self.second(state, job, on=day(9))
+        self.assertEqual(domain.follow_up_due(job, payer).date().isoformat(), day(2))   # counted from the day it went
+        self.assertIn(("follow_up", later["id"]), [(r["kind"], r.get("invoice_id")) for r in domain.today_rows(state)])
+        domain.record_follow_up(state, job["id"], "Pat")
+
+    def test_proof_is_of_the_submission_it_was_added_to(self):
+        state, job, inv = ready()
+        with mock.patch.object(domain, "utcnow", return_value=f"{day()}T00:00:01+00:00"):
+            submit(state, job, {"confirmation": "111"})
+        domain.add_job_record(state, job["id"], "c111.pdf", "other", "", "Pat")
+        rec = job["records"][-1]
+        domain.attach_submission_proof(state, job["id"], inv["id"], rec["id"], "Pat")
+        self.again(state, job, inv)
+        submit(state, job, {"confirmation": "222"})
+        self.assertEqual(rec["proof_submitted_at"], inv["revisions"][-1]["submitted"]["at"])
+        self.assertNotEqual(rec["proof_submitted_at"], inv["submitted"]["at"])
+
+
 class OverHttp(ServerCase):
     def made(self, email):
         cookie, _ = self.signup(email)
@@ -445,6 +598,13 @@ class OverHttp(ServerCase):
             before = len(self.sink.messages)
             self.assertEqual(self.request("POST", f"/api/jobs/{jid}/submit-another-way", {**TEXTURA, **stamp}, cookie=cookie)[0].status, 200)
             self.assertEqual(len(self.sink.messages), before)
+            # Pulled back: nobody is emailed, so it needs no confirmed email; with an emailed version under it, it does.
+            inv = self.job(cookie, jid)["invoices"][-1]
+            with mock.patch.object(domain, "emailed_version", return_value=inv):
+                res, data = self.request("POST", f"/api/jobs/{jid}/void-sent/{inv['id']}", {"reason": "Wrong"}, cookie=cookie)
+                self.assertEqual(res.status, 409)
+                self.assertIn("Confirm your email", data["error"])
+            self.assertEqual(self.request("POST", f"/api/jobs/{jid}/void-sent/{inv['id']}", {"reason": "Wrong"}, cookie=cookie)[0].status, 200)
 
     def test_it_takes_the_permission_to_send(self):
         self.assertEqual(domain.profiles.JOB_ACTION_PERMS["submit-another-way"], domain.profiles.JOB_ACTION_PERMS["send"])
