@@ -131,6 +131,9 @@ export default async function ({ browser, BASE, step, errors }) {
     await p.locator('[data-action="daily-chip"][data-kind="photos"]').click();
     await p.setInputFiles("#daily-photos_0-files", { name: "roof.jpg", mimeType: "image/jpeg", buffer: Buffer.from("roof") });
     await p.route("**/api/import/file*", async (r) => { const got = await r.fetch(), data = await got.json(); delete data.uploaded_record_ids; await r.fulfill({ response: got, json: data }); });
+    const h = await hold("**/daily-record", [409, { error: "Not now." }]);
+    await save(); await h.here; await h.go();
+    await p.getByText("Not now.").first().waitFor();
     await save();
     await toast("roof.jpg is on the job's records, but isn't attached to this one.");
     await p.unroute("**/api/import/file*");

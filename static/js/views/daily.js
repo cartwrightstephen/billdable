@@ -708,6 +708,10 @@ function freeRow(kind, base) {
   return n;
 }
 
+// Files that went up for a record without the answer naming them (saveRecord aside), by the record's own list of files: a try
+// that isn't saved leaves it to the next one to say.
+const unnamed = new WeakMap();
+const unnamedOf = (files) => unnamed.get(files) || unnamed.set(files, []).get(files);
 let asking = false;   // a second tap while Save is still asking something makes nothing more
 const saveWords = (ed) => (isGoing("daily") ? "Saving…" : ed ? "Save changes" : "Save job record");
 savesForm("daily", { card: '[data-form-key="daily"]', button: '[data-action="daily-save"]', words: () => saveWords(daily.editing) });
@@ -847,7 +851,7 @@ async function readyToSave() {
     if (!ed && v.date) (formDraft.daily ||= {}).date ||= v.date;
     const j = state.jobs.find(x => x.id === job);
     return { ed, job, j, name: j ? j.name : "", v, notes, users, pages, said: ed ? "" : await saidToSave(v),
-      checked: new Set(daily.checked), files: daily.files, uploaded: daily.uploaded.slice(), marks: { ...(formMarks.daily || {}) }, unnamed: [] };
+      checked: new Set(daily.checked), files: daily.files, uploaded: daily.uploaded.slice(), marks: { ...(formMarks.daily || {}) }, unnamed: unnamedOf(daily.files) };
 }
 
 // Its files, then the record itself. save: saving.js, whether the form is still the one on the page.
@@ -887,7 +891,6 @@ async function saveRecord(s, save) {
       if (r.mine) { daily.uploaded = daily.uploaded.filter(fine); render(); }
       else changeKept(save.mark, d => ({ ...d, uploaded: (d.uploaded || []).filter(fine) }));
     }
-    if (r && !r.ok && s.unnamed.length) toast(`Not saved yet.${aside()}`);
     if (r && r.ok && ed && !r.mine) {
       if (daily.editing === ed) resetDaily();
       toast(`${ed.recordId ? "Record" : "Job record"} changed.`);

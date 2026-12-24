@@ -541,7 +541,7 @@ function keptIsSaved(entry, j) {
 function offerWaiting(jobId) {
   if (sovOffer && sovOffer.jobId === jobId) return sovOffer;
   const entry = typedFor("sovoffer", unesc(jobId));
-  return entry && Array.isArray(entry.data.lines) && entry.data.lines.every(l => l && typeof l === "object") ? { ...entry.data, jobId } : null;
+  return entry && (entry.data.problem || (Array.isArray(entry.data.lines) && entry.data.lines.every(l => l && typeof l === "object"))) ? { ...entry.data, jobId } : null;
 }
 function setOffer(jobId, offer) {
   if (offer || (sovOffer && sovOffer.jobId === jobId)) sovOffer = offer;   // another job's stays
