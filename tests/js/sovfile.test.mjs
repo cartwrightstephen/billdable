@@ -17,7 +17,7 @@ const line = (description, rate, to_date = 0, previous = 0) => ({ item: "", desc
 const read = (over = {}) => ({ lines: [line("Demo", "1000.00", 50000, 20000), line("Tile", "500.00")], warnings: [], notes: [], op_pct: "", header: true,
   check: { status: "match", read: "2 lines, $1,500.00", message: "That agrees with the sheet's total of $1,500.00.", sheet_cents: 150000 },
   columns: [{ n: 0, letter: "A", heading: "Work", samples: ["Demo"], field: "description" }, { n: 2, letter: "C", heading: "Value", samples: ["1,000"], field: "amount" }],
-  total_cents: 150000, billed: { to_date_cents: 50000, previous_cents: 20000, stored_cents: 0, retainage_cents: 5000 }, ...over });
+  used: "Amount from Value, column C. Description from Work, column A.", total_cents: 150000, billed: { to_date_cents: 50000, previous_cents: 20000, stored_cents: 0, retainage_cents: 5000 }, ...over });
 const draft = () => ({ jobId: "j1", lines: [{ id: "", description: "", quantity: "", unit: "", rate: "" }], op_pct: "", warnings: [] });
 const job = (over = {}) => ({ id: "j1", invoices: [], payments: [], change_orders: [], records: [], earlier_payapps: { count: 0, can_enter: true },
   sov_view: { present: true, editable: true, op_bp: 0, lines: [{ id: "l1", description: "Demo", scheduled_cents: 100000 }, { id: "l2", description: "Tile", scheduled_cents: 50000 }] }, ...over });
@@ -52,6 +52,19 @@ test("a question leaves no lines from a wrong reading, and the sheet's words are
   takeRead(d, { lines: [], pick_sheet: "Which sheet?", sheets: ["Sep <i>", "Oct"], likely: [0, 1] }, src);
   assert.match(sheetHtml(d), /data-action="sov-sheet" data-n="1"[^>]*>Oct/);
   assert.doesNotMatch(sheetHtml(d), /<i>/);
+});
+
+test("every read says which columns it used, with the way to change them beside it, and the difference to the contract", () => {
+  const d = draft();
+  takeRead(d, read({ used: "Amount from <b>, column C." }), { text: "x" });
+  assert.match(sheetHtml(d), /<p>Amount from &lt;b&gt;, column C\. <button[^>]*data-action="sov-columns">Change what each column is<\/button><\/p>\s*<p id="sov-read-diff">/);
+  d.sheet.choosing = true;
+  assert.match(sheetHtml(d), /data-sov-col="2"/);
+  const refused = draft();
+  takeRead(refused, read({ billed: { problem: "No column says plainly how much." } }), { file: {}, name: "g.xlsx" });
+  assert.match(sheetHtml(refused), /enter the last pay app's totals by hand under Earlier pay apps/);
+  assert.match(offerHtml(offerFrom(refused, refused.lines, job()), true), /Enter the last pay app's totals by hand/);
+  assert.doesNotMatch(offerHtml(offerFrom(refused, refused.lines, job()), true), /sov-carry/);
 });
 
 test("the columns are sent in their places, the person's choice first", () => {
