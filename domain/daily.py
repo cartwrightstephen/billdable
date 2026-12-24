@@ -30,7 +30,12 @@ __all__ = [
     "delete_job_record", "delete_record", "update_record",
 ]
 
-_HOLD_HOURS = 24   # how long an uploaded file waits for its New job record
+# How long an uploaded file waits for its New job record: longer than the 14 days the person's device keeps the record
+# half typed (static/js/typed.js), as once.KEEP_TYPED_HOURS. It is on the job's records all along; nothing deletes it.
+_HOLD_HOURS = 24 * 15
+# Why a file isn't put on the record, as the page says it after "stayed on the job's records".
+_NOT_ADDED = {"late": f"waited longer than {_HOLD_HOURS // 24} days", "theirs": "someone else added it", "filed": "filed already",
+              "apart": "added to the job on its own", "gone": "not on the job any more"}
 WEATHER = ("Clear", "Cloudy", "Rain", "Snow", "Wind", "Heat", "Cold")
 # The ticked boxes under the Diary, each opening its own fields (T11).
 DAILY_SECTIONS = {
@@ -402,19 +407,34 @@ def hold_for_job_record(state: dict[str, Any], job_id: str, record_ids: list[str
             rec["awaiting_record"] = {"by": actor, "at": utcnow()}
 
 
-def _may_file(job: dict[str, Any], rec: dict[str, Any], actor: str) -> bool:
-    """A file this person uploaded for this form in the last day, that nobody has filed since: not
+def _why_not(job: dict[str, Any], rec: dict[str, Any] | None, actor: str) -> str:
+    """"" for a file this person uploaded for this form in the last 15 days, that nobody has filed since: not
     yet saved by a New job record, and not chosen for a pay app's supporting documents (one only
-    suggested there is still free)."""
+    suggested there is still free). Else the reason, a key of _NOT_ADDED."""
     from domain import utcnow
-    held = rec.get("awaiting_record")
-    if not isinstance(held, dict) or held.get("by") != actor or not rec.get("file_ids"):
-        return False
+    held = (rec or {}).get("awaiting_record")
+    if not rec:
+        return "gone"
+    if rec.get("filed_record"):
+        return "filed"
+    if not isinstance(held, dict) or not rec.get("file_ids"):
+        return "apart"
+    if held.get("by") != actor:
+        return "theirs"
     if str(held.get("at") or "") < (datetime.fromisoformat(utcnow()) - timedelta(hours=_HOLD_HOURS)).isoformat(timespec="seconds"):
-        return False
+        return "late"
     packets = [job.get("packet"), job.get("closeout_packet")] + [inv.get("packet") for inv in job.get("invoices", [])]
-    return not any(a.get("record_id") == rec["id"] and not a.get("auto")
-                   for packet in packets for item in packet or [] for a in item.get("attachments") or [])
+    return "filed" if any(a.get("record_id") == rec["id"] and not a.get("auto")
+                          for packet in packets for item in packet or [] for a in item.get("attachments") or []) else ""
+
+
+def _stays_words(reasons: list[str]) -> str:
+    """Why none of the files on a form can be put on its record, in a sentence."""
+    if set(reasons) == {"gone"}:
+        return "That file isn't on the job any more. Add it again, or write the diary entry."
+    why = ", or ".join(dict.fromkeys({"late": f"waited longer than {_HOLD_HOURS // 24} days for its job record", "theirs": "was added by someone else", "filed": "was filed already",
+                                      "apart": "was added to the job on its own", "gone": "isn't on the job any more"}[r] for r in reasons))
+    return f"That file {why}, so it stays on the job records as it is. Add your own file, or write the diary entry."
 
 
 def clean_record_entries(job: dict[str, Any], raw: Any, actor: str = "", report: dict[str, list] | None = None,
@@ -440,13 +460,14 @@ def clean_record_entries(job: dict[str, Any], raw: Any, actor: str = "", report:
         for rid in _list(entry.get("attachments"), "attachments", "Files"):
             rid = str(rid or "")
             rec = records.get(rid)
-            if rec and _may_file(job, rec, actor):
+            why = _why_not(job, rec, actor)
+            if not why:
                 if rid not in attachments:
                     attachments.append(rid)
             elif report is not None and rec and (rec.get("filed_record") or {}).get("by") == actor:
                 report["already_saved"].append(rid)   # this person's own, from a save whose answer was lost
             elif report is not None:
-                report["not_added"].append({"record_id": rid, "label": rec["label"] if rec else ""})
+                report["not_added"].append({"record_id": rid, "label": rec["label"] if rec else "", "reason": why, "why": _NOT_ADDED[why]})
             else:
                 _refuse("", {"attachments": "A file isn't waiting to be saved on this job. Add it again."})
         spec = RECORD_SECTIONS[section]
@@ -668,7 +689,7 @@ def save_job_record(state: dict[str, Any], job_id: str, notes: str, actor: str, 
             body = {k: body[k] for k in ("today", "date") if k in body}
     if report["not_added"] and not notes and not entries and not any(body.get(k) not in (None, "", [], {}) for k in
                                                                      ("crew_count", "crew_names", "weather", "weather_note", "materials", "deliveries", "sections", "attachments", "said")):
-        message = "That file is someone else's, or was filed already, so it stays on the job records as it is. Add your own file, or write the diary entry."
+        message = _stays_words([x["reason"] for x in report["not_added"]])
         raise GateError(message, fields={"attachments": message}, extra={"stale_record_ids": [x["record_id"] for x in report["not_added"]]})
     details = {k: v for k, v in body.items() if k != "entries"}
     has_day = any(body.get(k) not in (None, "", [], {}) for k in

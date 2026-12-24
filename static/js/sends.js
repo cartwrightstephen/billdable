@@ -13,12 +13,13 @@
 
 export const SEND_HEADER = "X-Duracash-Request";
 const LOOSE_MS = 10 * 60 * 1000;
-const kept = new Map();   // key -> {id, form, path, what, at, main: the save of a kept form, n: when it was last sent, going: how many are on their way, lost: sent, and no answer yet}
+const kept = new Map();   // key -> {id, form, slot: the filling of a kept form it is for, path, what, at, main: the save of a kept form, n: when it was last sent, going: how many are on their way, lost: sent, and no answer yet}
 let sent = 0;
-// typed.js. main(form, path): the id a kept form's own save goes under, or "". changed(form): the ids of
-// its uploads changed. told(form, id, what): its own save was "sent", got no answer ("lost"), was refused
+// typed.js. A mark is one filling of a kept form, {form, slot, rid}: mark(form) is the one on the page. main(mark, path):
+// the id its own save goes under, or "". changed(form, slot): the ids of its uploads changed. busy(slot): a save of it
+// is on its way. told(mark, what): its own save was "sent", got no answer ("lost"), was refused
 // ("no", or "sure" when only a save that isn't in gets that answer), is in "first" with other words, or "saved".
-let watching = { main: () => "", changed() {}, told() {} };
+let watching = { mark: () => null, main: () => "", changed() {}, busy: () => false, told() {} };
 export function watchSends(fns) { watching = { ...watching, ...fns }; }
 
 // crypto.randomUUID needs a secure page (https or localhost); this doesn't.
@@ -30,20 +31,24 @@ export function newId() {
 // the answer was no, so nothing was saved by this try (sure: nor by one before it under this id). first: an earlier try is in, with other
 // words. done: its id is used up. saved: that, and it is a change, so what was tapped before it is a new wish now, except
 // what is still on its way to somewhere else (uploads go side by side). form: the form it comes from, if any; what: tells it from
-// another write to the same path (the button's data, the body, or fileKey(file)).
-export function sendOf(path, { form = "", what = "" } = {}) {
-  const main = form ? watching.main(form, path) : "";
-  const key = JSON.stringify(main ? [form, "main"] : [form, path, what]);
+// another write to the same path (the button's data, the body, or fileKey(file)). mark: the filling it is for, when that may
+// not be the one on the page any more.
+const keyFor = (form, slot, path, what) => JSON.stringify([form, slot, path, what]);
+export function sendOf(path, { form = "", what = "", mark = null } = {}) {
+  const m = form ? mark || watching.mark(form) : null, slot = m ? m.slot : "";
+  const main = m ? watching.main(m, path) : "";
+  let key = main ? JSON.stringify([form, "main", main]) : keyFor(form, slot, path, what);
   let send = kept.get(key);
-  if (main && (!send || send.id !== main)) kept.set(key, send = { id: main, form, path, what, at: Date.now(), going: 0, main: true });
-  else if (!send || (!send.form && Date.now() - send.at > LOOSE_MS)) kept.set(key, send = { id: newId(), form, path, what, at: Date.now(), going: 0 });
+  if (main && (!send || send.id !== main)) kept.set(key, send = { id: main, form, slot, path, what, at: Date.now(), going: 0, main: true });
+  else if (!send || (!send.form && Date.now() - send.at > LOOSE_MS)) kept.set(key, send = { id: newId(), form, slot, path, what, at: Date.now(), going: 0 });
+  send.key = key;
   const n = send.n = ++sent;
   send.going++;
   send.lost = true;
-  const tell = (what) => { if (send.main) watching.told(form, send.id, what); else if (form) watching.changed(form); };
+  const tell = (what) => { if (send.main) watching.told(m, what); else if (form) watching.changed(form, send.slot); };
   tell("sent");   // kept before it goes: the page may close while it is on its way
   let answered = false;
-  const done = () => { answered = true; if (kept.get(key) === send) { kept.delete(key); if (form && !send.main) watching.changed(form); } };
+  const done = () => { answered = true; key = send.key; if (kept.get(key) === send) { kept.delete(key); if (form && !send.main) watching.changed(form, send.slot); } };
   return {
     id: send.id, headers: { [SEND_HEADER]: send.id }, done,
     over() { send.going--; if (send.main) setTimeout(() => { if (!answered) tell("lost"); }, 0); },
@@ -68,19 +73,30 @@ function mark(text) {   // cyrb53
   return `f${(4294967296 * (2097151 & b) + (a >>> 0)).toString(36)}`;
 }
 
-// Forget a form's ids.
+// Forget a form's ids: the one on the page. Another filling of it that is still saving needs its own.
 export function forgetSends(form) {
-  for (const [key, send] of kept) if (send.form === form) kept.delete(key);
+  const m = watching.mark(form);
+  for (const [key, send] of kept) if (send.form === form && ((m && send.slot === m.slot) || !watching.busy(send.slot))) kept.delete(key);
 }
-export function forgetAllSends() { kept.clear(); }
+export function forgetAllSends() { for (const [key, send] of kept) if (!send.slot || !watching.busy(send.slot)) kept.delete(key); }
 
-// The ids of a form's uploads, and the same put back when its typed text is picked up again after a reload.
-export function sendsOf(form) {
-  return [...kept.values()].filter(s => s.form === form && !s.main).map(({ id, path, what, at, lost }) => ({ id, path, what, at, lost: !!lost }));
+// The ids of a filling's uploads, and the same put back when its typed text is picked up again after a reload.
+export function sendsOf(form, slot) {
+  return [...kept.values()].filter(s => s.form === form && s.slot === slot && !s.main).map(({ id, path, what, at, lost }) => ({ id, path, what, at, lost: !!lost }));
 }
-export function putBackSends(form, list) {
+export function putBackSends(form, slot, list) {
   for (const { id, path, what = "", at, lost } of list) {
-    if (/^[A-Za-z0-9-]{8,64}$/.test(id || "") && typeof path === "string") kept.set(JSON.stringify([form, path, what]), { id, form, path, what, at, lost, going: 0, n: ++sent });
+    const key = keyFor(form, slot, path, what);
+    // One still on its way is here already.
+    if (/^[A-Za-z0-9-]{8,64}$/.test(id || "") && typeof path === "string" && !kept.has(key)) kept.set(key, { id, form, slot, path, what, at, lost, going: 0, n: ++sent, key });
+  }
+}
+export function moveSends(form, from, to) {
+  for (const [key, send] of [...kept]) if (send.form === form && send.slot === from) {
+    send.slot = to;
+    if (send.main) continue;
+    kept.delete(key);
+    kept.set(send.key = keyFor(form, to, send.path, send.what), send);
   }
 }
 

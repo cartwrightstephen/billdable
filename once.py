@@ -27,7 +27,7 @@ KEEP_HOURS = 24
 # don't push them out: the page says "it won't be recorded twice" on the strength of it.
 KEEP_TYPED = 1000
 KEEP_TYPED_HOURS = 24 * 15
-REPLIES = 5                      # of those, the newest that keep what the handler added to its answer
+REPLIES = 5                      # of those, the newest that keep all the handler added to its answer
 REPLY_CHARS = 8000               # an answer larger than this isn't kept: the save itself still is
 WAIT_SECONDS = 20                # how long a repeat waits for the first one, still running
 ID_RE = re.compile(r"[A-Za-z0-9-]{8,64}")
@@ -83,8 +83,10 @@ def keep(state: dict, user_id: str, rid: str, summed: str, reply: dict | None = 
     for old in mine[:-REPLIES]:
         if said := old.pop("reply", None):
             old["reply_left_out"] = True
-            if old.get("typed") and said.get("job_id"):   # the job it made: the page goes on with that one, days later too
-                old["reply"] = {"job_id": said["job_id"]}
+            # What the page goes on with, however late: the job it made, and the records an upload made (without them the
+            # file is on the job and never on the job record it was picked for).
+            if stays := {k: said[k] for k in (("job_id",) if old.get("typed") else ()) + ("uploaded_record_ids",) if said.get(k)}:
+                old["reply"] = stays
     everyone[user_id] = mine
     state[KEY] = everyone
 
