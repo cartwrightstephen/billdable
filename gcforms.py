@@ -477,7 +477,7 @@ def _change_orders_on(job: dict[str, Any], invoice: dict[str, Any]) -> list[int]
     if "approved_cos" in terms:
         approved = [co["amount_cents"] for co in terms["approved_cos"]]
     else:   # kept at send before each one was: by the dates, as contract_terms reads them
-        at = invoice.get("sent_at") or (invoice.get("voided_at") if invoice.get("status") == "void" else None)
+        at = domain.locked_at(invoice) or (invoice.get("voided_at") if invoice.get("status") == "void" else None)
         approved = [co["amount_cents"] for co in job.get("change_orders", []) if co.get("status") == "approved"
                     and co["id"] not in pending and (at is None or not co.get("approved_at") or str(co["approved_at"]) <= at)]
     order = job.get("invoices", [])

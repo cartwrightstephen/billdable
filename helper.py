@@ -565,9 +565,9 @@ def handle(name: str, snap: dict[str, Any], job: dict[str, Any] | None,
         if len(owed) == 1:
             i, c = owed[0]
             still = " still owed" if c != int(i.get("amount_cents") or 0) else ""
-            body = f"Checking on {i['number']} for {job['name']} ({domain.money(c)}{still}), sent {domain.sent_day(i)}."
+            body = f"Checking on {i['number']} for {job['name']} ({domain.money(c)}{still}), {domain.went_words(i)} {domain.sent_day(i)}."
         else:
-            listing = "; ".join(f"{i['number']} {domain.money(c)} sent {domain.sent_day(i)}" for i, c in owed)
+            listing = "; ".join(f"{i['number']} {domain.money(c)} {domain.went_words(i)} {domain.sent_day(i)}" for i, c in owed)
             body = f"Checking on {job['name']}: {listing}; total {domain.money(sum(c for _, c in owed))}."
         note = (f"Hi {p.get('approver') or p['name']},\n\n{body} Is anything missing on your side?"
                 f"\n\nThanks,\n{company}")

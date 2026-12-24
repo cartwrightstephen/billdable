@@ -284,7 +284,7 @@ def render(company: dict[str, Any] | str, job: dict[str, Any], payer: dict[str, 
         ("TO", [payer.get("name", ""), payer.get("approver", ""), payer.get("ap_email", "")]),
         ("FROM", [company_name, company.get("address", ""),
                   " · ".join(x for x in [company.get("phone", ""), f"Lic. {company['license']}" if company.get("license") else ""] if x)
-                  or (f"Sent by {invoice['approved_by']}" if invoice.get("approved_by") else "")]),
+                  or (f"{'Submitted' if invoice.get('submitted') else 'Sent'} by {invoice['approved_by']}" if invoice.get("approved_by") else "")]),
         ("PROJECT", [job.get("name", ""), job.get("address", ""), f"Contract {job['contract_number']}" if job.get("contract_number") else ""]),
     ]
     col = (PAGE_W - 2 * MARGIN) / 3

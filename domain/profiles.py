@@ -82,7 +82,7 @@ NAME_MAX = 40
 # Every JOB_ACTIONS key must be listed here (tests/test_team.py checks), so a new action is
 # given a permission on purpose rather than left open by accident.
 JOB_ACTION_PERMS: dict[str, str | None] = {
-    "send": "send_payapps",
+    "send": "send_payapps", "submit-another-way": "send_payapps",   # the same step without the email (domain/another_way.py)
     "waiver-answer": "send_payapps",   # Is this a lien waiver? answered by someone who can send (JOB_ACTION_ALSO: on a retainage request, ask_retainage)
     "waiver": "send_waivers",
     "waiver-not-needed": "send_waivers",   # the way out of sending one (B2 of the Oct 30 review)

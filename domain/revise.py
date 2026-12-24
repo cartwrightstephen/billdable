@@ -26,7 +26,8 @@ REVISABLE = {"sent", "approved"}
 # What the client and the send set on a pay app; kept on the revision, then cleared.
 SENT_FIELDS = ("sent_at", "sent_on", "approved_by", "due_on", "received_at", "received_by", "approved_at", "approved_by_payer",
                "expected_payment_on", "approvals", "approvals_frozen_at", "contract_at_send", "payer_token",
-               "last_follow_up_at", "conditional_waiver_kind", "unconditional_override")
+               "last_follow_up_at", "conditional_waiver_kind", "unconditional_override",
+               "submitted")
 
 
 def revise_sent_pay_app(state: dict[str, Any], job_id: str, invoice_id: str, reason: str, actor: str = "owner",
@@ -97,7 +98,7 @@ def revise_sent_pay_app(state: dict[str, Any], job_id: str, invoice_id: str, rea
     job["external_status"] = f"{number} back to a draft for revision"
     domain.audit(state, job_id, "payapp_revised",
                  f"{actor} put {number} ({domain.money(revisions[-1]['amount_cents'])}) back to a draft to revise it: {reason}. "
-                 f"The version sent {domain.sent_day(revisions[-1])} is kept as revision {revisions[-1]['n']}"
+                 f"The version {domain.went_words(revisions[-1])} {domain.sent_day(revisions[-1])} is kept as revision {revisions[-1]['n']}"
                  + ("." if file_id else ", without its PDF (it couldn't be made).")
                  + (f" QuickBooks invoice {invoice['qbo'].get('doc_number') or invoice['qbo'].get('invoice_id')} still shows "
                     f"{domain.money(invoice['qbo'].get('total_cents') or 0)} until it is sent again and sent to QuickBooks."

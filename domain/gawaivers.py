@@ -89,8 +89,8 @@ def ga_waiver_clocks(state: dict[str, Any], job: dict[str, Any]) -> list[dict[st
             continue
         files = _waiver_files(job, inv.get("packet") or [], inv.get("extra_record_ids"), inv.get("excluded_file_ids"))
         first = next((e for e in emails if e.get("kind") == "pay_app" and e.get("payapp_invoice_id") == inv["id"] and _went(e, files)), None)
-        if first:
-            out.append({"what": inv["number"], "invoice_id": inv["id"], "item_id": "", "sent_on": _sent_day(first)})
+        if first or files & set((inv.get("submitted") or {}).get("file_ids") or []):   # submitted another way: from that day
+            out.append({"what": inv["number"], "invoice_id": inv["id"], "item_id": "", "sent_on": _day(inv["submitted"]["on"]) if inv.get("submitted") else _sent_day(first)})
     held = job_money(job)["retainage_open_cents"]
     files = _waiver_files(job, _retainage_packet(job)) if held > 0 else set()
     released = [(p.get("at") or "", int(p.get("amount_cents") or 0)) for p in job.get("retainage_payments", [])]

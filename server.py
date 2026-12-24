@@ -1580,6 +1580,17 @@ class Handler(BaseHTTPRequestHandler):
         name = re.sub(r"[^A-Za-z0-9._-]", "-", invoice["number"]) + "-quickbooks.csv"
         self._send(200, body.encode("utf-8"), "text/csv; charset=utf-8", {"Content-Disposition": f'attachment; filename="{name}"'})
 
+    def _g_payapp_figures(self, m, user) -> None:
+        """The figures to type into a client's portal, as the PDF prints them (domain.payapp_sheet)."""
+        with company_lock(user["company_id"]):
+            state = load_company(user["company_id"])
+        job = next((j for j in state.get("jobs", []) if j["id"] == m.group(1)), None)
+        invoice = next((i for i in (job or {}).get("invoices", []) if i["id"] == m.group(2)), None)
+        if not invoice:
+            self._json(404, {"error": "Pay app not found."})
+            return
+        self._json(200, domain.payapp_sheet(job, invoice))
+
     def _g_payapp_page(self, m, user) -> None:
         self._link_page(user, m.group(1), m.group(2), "invoices", "payer_token", "p")
 
@@ -3262,6 +3273,8 @@ class Handler(BaseHTTPRequestHandler):
         # Backup for one schedule line's stored materials, and the copy of an earlier pay app (Nov 27).
         sov_line = (query.get("sov_line") or [""])[0] if file_now else ""
         history_of = (query.get("history") or [""])[0] if file_now else ""
+        # The proof a pay app was submitted another way (domain/another_way.py).
+        proof_of = (query.get("proof_of") or [""])[0] if file_now else ""
         # A photo of a diary page to read into New job record (day_pages.py): it is filed by that save.
         day_page = (query.get("day_page") or [""])[0] == "1"
         filename = unquote(self.headers.get("X-Filename", "") or "upload")
@@ -3331,6 +3344,10 @@ class Handler(BaseHTTPRequestHandler):
                     domain.link_record_to_work(state, job_id, filed["record_ids"][0], sov_line_id=sov_line, actor=actor)
                 if history_of:
                     domain.attach_history_file(state, job_id, history_of, filed["record_ids"][0], actor)
+                if proof_of:
+                    if not may_take(user, "submit-another-way", state):
+                        raise OwnerOnly()
+                    domain.attach_submission_proof(state, job_id, proof_of, filed["record_ids"][0], actor)
                 if waiver_kind in domain.WAIVER_KINDS and filed.get("filed_kind") == "waiver":
                     domain.set_waiver_type(state, job_id, filed["record_ids"][0], waiver_kind, actor, for_id=waiver_for, said=False)
                 if attach_to:
@@ -4465,6 +4482,7 @@ ROUTES = [
     Route("GET", r"/api/jobs/([^/]+)/payapp/([^/]+)\.pdf", "_g_payapp_pdf", "user"),
     Route("GET", r"/api/jobs/([^/]+)/waiver-form/(interim|final)\.pdf", "_g_waiver_form_pdf", "user"),
     Route("GET", r"/api/jobs/([^/]+)/payapp/([^/]+)\.csv", "_g_payapp_csv", "user"),
+    Route("GET", r"/api/jobs/([^/]+)/payapp/([^/]+)/figures", "_g_payapp_figures", "user"),
     Route("GET", r"/api/jobs/([^/]+)/payapp/([^/]+)/page", "_g_payapp_page", "user"),
     Route("GET", r"/api/jobs/([^/]+)/co/([^/]+)/page", "_g_co_page", "user"),
     Route("GET", r"/api/helper/review", "_g_helper_review", "user"),
@@ -4624,7 +4642,7 @@ def _revise(state: dict, job_id: str, invoice_id: str, ctx: "Ctx") -> None:
         pdf, _ = payapp_pdf.for_invoice(state, job["id"], invoice["id"])
         if not pdf:
             return ""
-        name = f"{invoice['number']} as sent {domain.sent_day(invoice)}.pdf"
+        name = f"{invoice['number']} as {'submitted' if invoice.get('submitted') else 'sent'} {domain.sent_day(invoice)}.pdf"
         meta = importer.save_file(state, ctx.company_id, name, pdf, ctx.actor)
         meta["revision_of"] = invoice["id"]
         return meta["id"]
@@ -4755,7 +4773,21 @@ def _senders_day(h, c: "Ctx") -> str:
     return _text(c.body, "today") or (h._page_day() if hasattr(h, "_page_day") else "")
 
 
-def _send_payapp(h, st, j, i, c):
+def _submit_another_way(h, st, j, i, c):
+    """Approve & send for a pay app submitted outside Duracash (domain/another_way.py): the same checks,
+    and no email, so it doesn't wait for the person's own email to be confirmed (_sends)."""
+    return _send_payapp(h, st, j, i, c, outside={k: _text(c.body, k, limit=200) for k in ("how", "name", "confirmation", "on")})
+
+
+def _pull_back(h, st, j, i, c):
+    """Pull back emails the client, unless the pay app was submitted another way."""
+    inv = next((x for job in st.get("jobs", []) if job["id"] == j for x in job.get("invoices", []) if x["id"] == i), {})
+    if not inv.get("submitted"):
+        _confirmed(c, "the email")
+    return domain.void_sent_pay_app(st, j, i, _text(c.body, "reason"), c.actor)
+
+
+def _send_payapp(h, st, j, i, c, outside: dict | None = None):
     """Approve & send. Sending with a signed unconditional waiver attached takes a reason, and
     only an owner may give one (M14)."""
     override = _text(c.body, "unconditional_override").strip()
@@ -4773,7 +4805,7 @@ def _send_payapp(h, st, j, i, c):
                                    extra={"client_form": True})
     return domain.approve_and_send(st, j, c.actor, unconditional_override=override, reviewed=_text(c.body, "reviewed"),
                                    read_file=_file_reader(c.company_id, c.read_ahead), soft_checks=soft if isinstance(soft, dict) else None,
-                                   today=_senders_day(h, c), client_form_check=their_form, check_only=c.body.get("check_only") is True, **_co_args(c))
+                                   today=_senders_day(h, c), client_form_check=their_form, check_only=c.body.get("check_only") is True, outside=outside, **_co_args(c))
 
 
 def _received_on(body: dict) -> str | None:
@@ -4943,7 +4975,7 @@ def _read_ahead_waivers(company_id: str, job_id: str, action: str) -> dict:
     job = next((j for j in state.get("jobs", []) if j["id"] == job_id), None)
     if not job:
         return {}
-    if action == "send":
+    if action in {"send", "submit-another-way"}:
         draft = next((i for i in job.get("invoices", []) if i.get("status") in domain.DRAFT_STATUSES), {})
         going = {a.get("record_id") for item in draft.get("packet") or [] for a in item.get("attachments", [])} | set(draft.get("extra_record_ids") or [])
         records = [r for r in job.get("records", []) if r["id"] in going]
@@ -4971,7 +5003,7 @@ def _file_reader(company_id: str, ahead: dict | None = None):
 
 
 DOCUMENT_ACTIONS = {"attach-record", "packet-confirm", "packet-recheck", "attach"}
-WAIVER_READING_ACTIONS = {"send", "waiver", "retainage"}
+WAIVER_READING_ACTIONS = {"send", "submit-another-way", "waiver", "retainage"}
 
 
 JOB_ACTIONS = {
@@ -4998,6 +5030,7 @@ JOB_ACTIONS = {
     "packet-soft-check": (True, lambda h, st, j, i, c: domain.soft_check_packet_item(st, j, i, _text(c.body, "answer"), c.actor, _text(c.body, "note"))),
     "draft": (False, lambda h, st, j, i, c: domain.draft_invoice(st, j, actor=c.actor, strict=True)),
     "send": (False, _sends("the pay app", _send_payapp)),
+    "submit-another-way": (False, _submit_another_way),
     "follow-up": (False, _sends("the follow-up", lambda h, st, j, i, c: domain.record_follow_up(st, j, c.actor, early=c.body.get("early") is True, **_co_args(c)))),
     "match-payment": (False, lambda h, st, j, i, c: domain.match_payment(st, j, _number(c.body, "amount_cents", "the payment amount"), _text(c.body, "reference"), c.actor,
                                                                          invoice_id=_text(c.body, "invoice_id") or None, received_on=_received_on(c.body))),
@@ -5057,7 +5090,7 @@ JOB_ACTIONS = {
     "reopen": (False, lambda h, st, j, i, c: domain.reopen_job(st, j, _text(c.body, "reason"), c.actor)),
     "undo-done": (False, lambda h, st, j, i, c: domain.undo_mark_done(st, j, c.actor)),
     "accept-short-pay": (True, lambda h, st, j, i, c: domain.settle_short_pay(st, j, i, _text(c.body, "reason"), c.actor)),
-    "void-sent": (True, _sends("the email", lambda h, st, j, i, c: domain.void_sent_pay_app(st, j, i, _text(c.body, "reason"), c.actor))),
+    "void-sent": (True, _pull_back),
     # Back to a draft to correct it, keeping what went as a revision (domain/revise.py).
     "revise": (True, lambda h, st, j, i, c: _revise(st, j, i, c)),
     "edit": (False, _edit_job),
