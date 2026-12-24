@@ -75,6 +75,7 @@ import payer_page
 import reminders
 import sms
 import sov
+import sov_sheet
 import storage
 import store
 import trial
@@ -251,7 +252,7 @@ def demo_enabled() -> bool:
 
 # What a read-only company may still do (P2-2's "past due: read-only, never deletion"). The
 # read-only demo allows less: no password, two-step or team changes, or the demo locks.
-DEMO_READ_ONLY_OK = {"_p_helper_ask", "_p_helper_feedback", "_p_sov_parse", "_p_payments_csv", "_p_contract_read", "_p_ping", "_p_qty_preview", "_p_record_words"}
+DEMO_READ_ONLY_OK = {"_p_helper_ask", "_p_helper_feedback", "_p_sov_parse", "_p_sov_file", "_p_payments_csv", "_p_contract_read", "_p_ping", "_p_qty_preview", "_p_record_words"}
 COMPANY_READ_ONLY_OK = DEMO_READ_ONLY_OK | {"_p_password", "_p_sessions_end", "_p_password_code", "_p_two_step", "_p_my_name", "_p_my_sms", "_p_reminder_prefs", "_p_reminder_read", "_p_resend_verify", "_p_helper_admin",
                                              "_p_team_invite", "_p_team_revoke", "_p_team_role", "_p_team_remove", "_p_account_delete",
                                              "_p_qbo_payments", "_p_qbo_disconnect", "_p_billing_checkout", "_p_billing_portal",
@@ -2793,7 +2794,32 @@ class Handler(BaseHTTPRequestHandler):
 
     def _p_sov_parse(self, m, ctx: "Ctx") -> None:
         # Read pasted rows; nothing is saved until the schedule itself is saved.
-        self._json(200, sov.parse_rows(_text(ctx.body, "text", limit=200_000)))
+        # Rows whose columns can't be told come back with none read and `ask`; the person's answer
+        # is columns, one field a column (sov_sheet.py).
+        try:
+            columns = sov_sheet.columns_from(_text(ctx.body, "columns", limit=2_000))
+        except sov.SovError as exc:
+            raise domain.GateError(str(exc))
+        self._json(200, sov_sheet.read_text(_text(ctx.body, "text", limit=200_000), columns))
+
+    def _p_sov_file(self, m, user) -> None:
+        """Read a schedule from a chosen Excel or CSV file, as the raw body with its name in X-Filename
+        (as the contract reader takes one). Nothing is saved, the file included: the answer is the lines
+        to check, or what to ask: which sheet (?sheet=1), which column is which (?columns=item,description,,amount)."""
+        name = unquote(self.headers.get("X-Filename", "") or "schedule")[:200]
+        data = self._read_raw(sov_sheet.MAX_FILE_BYTES)
+        if not self._session_user():   # still signed in now the file has arrived?
+            self._json(401, self._signed_out())
+            return
+        query = parse_qs(urlparse(self.path).query)
+        sheet = (query.get("sheet") or [""])[0]
+        try:
+            columns = sov_sheet.columns_from((query.get("columns") or [""])[0])
+        except sov.SovError as exc:
+            self._json(409, {"error": str(exc)})
+            return
+        out = sov_sheet.read_file(name, data, int(sheet) if re.fullmatch(r"\d{1,3}", sheet) else None, columns)
+        self._json(409 if out.get("error") else 200, out)
 
     def _send_again_refused(self, ctx: "Ctx", email_id: str) -> bool:
         """Sending an email again, whole or to one address, takes what sending it took (L1;
@@ -4416,6 +4442,7 @@ ROUTES = [
     Route("POST", r"/api/team/([^/]+)/remove", "_p_team_remove", "body", perm="team"),
     Route("POST", r"/api/account/delete", "_p_account_delete", "body"),   # the Company Admin only (S8)
     Route("POST", r"/api/sov/parse", "_p_sov_parse", "body"),
+    Route("POST", r"/api/sov/file", "_p_sov_file", "user"),
     Route("POST", r"/api/outbox/([^/]+)/retry", "_p_outbox_retry", "body"),
     Route("POST", r"/api/outbox/([^/]+)/resend", "_p_outbox_resend", "body"),
     Route("POST", r"/api/share/claim", "_p_share_claim", "body"),

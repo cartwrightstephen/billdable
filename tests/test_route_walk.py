@@ -63,6 +63,7 @@ EXAMPLES = {
     ("GET", r"/api/jobs/([^/]+)/payapp/([^/]+)/client-form/([a-z_]+)\.pdf"): ["/api/jobs/{job}/payapp/{inv}/client-form/payapp.pdf"],
     ("GET", r"/api/jobs/([^/]+)/archive/job-file\.zip"): ["/api/jobs/{job}/archive/job-file.zip"],
     ("POST", r"/api/contract/read"): ["/api/contract/read"],
+    ("POST", r"/api/sov/file"): ["/api/sov/file"],
     ("GET", r"/api/docusign/status"): ["/api/docusign/status"],
     ("GET", r"/api/docusign/callback"): ["/api/docusign/callback?code=x&state=y"],
     ("GET", r"/api/docusign/return"): ["/api/docusign/return"],
