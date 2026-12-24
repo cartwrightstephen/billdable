@@ -12,7 +12,8 @@ Kept in state["compliance"], apart from the jobs, so nothing else's shape change
 - requirements: what a client (or one of its jobs) needs on file: {id, payer_id, job_id, type,
   additional_insured, note}.
 - remind_days: when reminders go before a document expires (30, 14 and 3 days unless changed).
-- liens: {job id: the lien inputs}: state, how the company stands to the owner (tier), first
+- liens: {job id: the lien inputs}: state, how the company stands to the owner (tier; kept with
+  who owns the property on the job, jobowner.py, and shared with prompt pay), first
   and last furnishing (the last read from the latest job record when not typed), the Notice of
   Commencement's filing date, a notice of contest received, a waiver signed outside Duracash,
   what was done when (done) and what the company isn't doing (skipped). liens.py works out the
@@ -39,6 +40,7 @@ import secrets
 from datetime import date, datetime, timezone
 from typing import Any
 
+import jobowner
 import liens
 
 DOC_TYPES: dict[str, dict[str, Any]] = {
@@ -401,10 +403,16 @@ def set_job_liens(state: dict[str, Any], job_id: str, body: dict[str, Any], acto
     if code and not re.fullmatch(r"[A-Z]{2}", code):
         raise _gate("Enter the two-letter state.", {"state": "Enter the two-letter state, like GA."})
     out["state"] = code
-    tier = _text(body, "tier")
-    if tier and tier not in liens.TIERS:
+    # Who hired you and who owns the property are kept once, with prompt pay (jobowner.py). "public" as
+    # who hired you is a page from before they were two questions.
+    tier, said = _text(body, "tier"), _text(body, "owner")
+    if tier and tier not in liens.TIERS and tier != "public":
         raise _gate("Pick who hired you.", {"tier": "Pick who hired you."})
+    if said and said not in jobowner.OWNERS:
+        raise _gate("Pick who owns the property.", {"owner": "Pick who owns the property."})
     out["tier"] = tier
+    if not said and tier != "public" and (saved.get("tier") == "public" or saved.get("public")):
+        out["public"] = True   # said to be public before, and nobody has said which kind since
     for key in liens.DATE_INPUTS:
         out[key] = _date(body, key, "the date")
     if out["first_furnished_on"] and out["last_furnished_on"] and out["last_furnished_on"] < out["first_furnished_on"]:
@@ -418,16 +426,25 @@ def set_job_liens(state: dict[str, Any], job_id: str, body: dict[str, Any], acto
     out["done"] = done
     skipped_in = body.get("skipped") if isinstance(body.get("skipped"), list) else saved.get("skipped") or []
     out["skipped"] = sorted({k for k in skipped_in if isinstance(k, str) and k in keys})
+    bond_in = body.get("bond") if isinstance(body.get("bond"), list) else saved.get("bond") or []
+    bond = [b["key"] for b in liens.bond_steps("lower") if b["key"] in bond_in]
+    if bond:
+        out["bond"] = bond
     out["updated_at"], out["updated_by"] = _now(), actor
     section(state)["liens"][job_id] = out
+    if "tier" in body and tier != "public":
+        jobowner.keep(job, hired=tier)
+    if "owner" in body:
+        jobowner.keep(job, owner=said)
     _audit(state, job_id, "lien_dates_update", f"{actor} updated the lien dates.", actor)
     return out
 
 
-def _tier(state: dict[str, Any], job: dict[str, Any], saved: dict[str, Any]) -> tuple[str, str]:
-    """(tier, where it came from: "saved" or "client")."""
-    if saved.get("tier") in liens.TIERS:
-        return saved["tier"], "saved"
+def _tier(state: dict[str, Any], job: dict[str, Any]) -> tuple[str, str]:
+    """(who hired the company, where it came from: "saved" or "client")."""
+    said, _ = jobowner.saved_hired(state, job)
+    if said:
+        return said, "saved"
     from domain import client_type_of
     payer = next((p for p in state.get("payers", []) if p["id"] == job.get("payer_id")), {})
     return liens.TIER_FROM_CLIENT.get(client_type_of(payer), "owner"), "client"
@@ -460,16 +477,20 @@ def job_liens(state: dict[str, Any], job: dict[str, Any], today: date) -> dict[s
     saved = (state.get("compliance") or {}).get("liens", {}).get(job["id"]) or {}
     code = saved.get("state") or job_state(job)
     rules = liens.rules_for(code)
-    tier, tier_from = _tier(state, job, saved)
+    tier, tier_from = _tier(state, job)
+    who = jobowner.owner(state, job)
+    saved = {**saved, "tier": tier if tier_from == "saved" else "", "owner": who["owner"] if who["from"] == "saved" else ""}   # as the form shows them
     first, last, last_from = _furnishing(state, job)
-    inputs = {**{k: saved.get(k, "") for k in liens.DATE_INPUTS}, "tier": tier, "done": saved.get("done") or {}, "skipped": saved.get("skipped") or []}
+    inputs = {**{k: saved.get(k, "") for k in liens.DATE_INPUTS}, "tier": tier, "public": who["public"], "done": saved.get("done") or {}, "skipped": saved.get("skipped") or []}
     inputs["first_furnished_on"] = saved.get("first_furnished_on") or first
     inputs["last_furnished_on"] = saved.get("last_furnished_on") or last
     m = job_money(job)
     owed = (m["outstanding_cents"] + m["retainage_open_cents"] + m["unbilled_completed_cents"]) > 0
     out = {"job_id": job["id"], "job": job.get("name", ""), "payer_id": job.get("payer_id", ""), "state": code, "state_name": rules["name"] if rules else "",
            "supported": bool(rules), "statute": rules["statute"] if rules else "", "counting": rules["counting"] if rules else "",
-           "tier": tier, "tier_from": tier_from, "saved": saved, "inputs": inputs,
+           "tier": tier, "tier_from": tier_from, "owner": who["owner"], "public": who["public"], "ask_owner": bool(rules) and not who["owner"],
+           "bond": liens.bond_steps(tier, saved.get("bond")) if rules and who["public"] else [], "bond_note": liens.BOND_NOTE + (" " + liens.BOND_PRIME if tier == "owner" else ""),
+           "saved": saved, "inputs": inputs,
            "first_from": "saved" if saved.get("first_furnished_on") else ("job" if first else ""),
            "last_from": "saved" if saved.get("last_furnished_on") else last_from,
            "owed": owed, "work_done": job.get("work_status") == "complete", "deadlines": [], "waiver_clocks": [],
@@ -507,7 +528,7 @@ def view(state: dict[str, Any], today: date | None = None) -> dict[str, Any]:
                      "payer": _payer_name(state, r["payer_id"])})
     open_jobs = [j for j in state.get("jobs", []) if not j.get("closed")]
     return {"types": [{"key": k, "label": v["label"], "sensitive": v["sensitive"], "expires": v["expires"], "no_number": bool(v.get("no_number"))} for k, v in DOC_TYPES.items()],
-            "tiers": [[k, v] for k, v in liens.TIERS.items()], "states": sorted(liens.STATE_RULES), "remind_days": days,
+            "tiers": [[k, v] for k, v in liens.TIERS.items()], "owners": [[k, v] for k, v in jobowner.OWNERS.items()], "states": sorted(liens.STATE_RULES), "remind_days": days,
             "docs": docs, "requirements": reqs, "jobs": [job_liens(state, j, today) for j in open_jobs],
             "warnings": {j["id"]: w for j in open_jobs for w in [payapp_warnings(state, j, today)] if w},
             "not_legal_advice": liens.NOT_LEGAL_ADVICE, "today": today.isoformat()}

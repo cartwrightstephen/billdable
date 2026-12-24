@@ -176,7 +176,8 @@ function deadlineRow(j, r, edit) {
 }
 
 // Who hired you: short choices a phone shows whole ("Hired by the owner"), with what each means,
-// and what the client's type gives, in the line under it (Nov 27 hunt: the choice was cut off).
+// and what the client's type gives, in the line under it (Nov 27 hunt: the choice was cut off). It and
+// who owns the property are the same answers the job page's Georgia prompt pay asks (jobowner.py).
 const SHORT_TIER = (words) => String(words).replace(/\s*\([^)]*\)\s*$/, "");
 function tierField(f, j, saved) {
   const tiers = (data.tiers || []).map(t => [unesc(t[0]), unesc(t[1])]);
@@ -185,6 +186,25 @@ function tierField(f, j, saved) {
   const help = picked ? picked[1] + "." : fromClient ? `From the client's type: ${fromClient}.` : "";
   return field({ form: f, name: "tier", id: `${f}-tier`, label: "Who hired you", value: unesc(saved.tier || ""), help,
     options: [["", "From the client's type"]].concat(tiers.map(([k, w]) => [k, SHORT_TIER(w)])) });
+}
+
+function ownerField(f, j, saved) {
+  const owners = (data.owners || []).map(o => [unesc(o[0]), unesc(o[1])]);
+  const known = j.public && !j.owner ? "A public owner: say which kind" : j.owner === "private" && !saved.owner ? "From the client's type: a private owner" : "Not sure yet";
+  return field({ form: f, name: "owner", id: `${f}-owner`, label: "Who owns the property", value: unesc(saved.owner || ""), options: [["", known], ...owners],
+    help: "The client who hired you may not own it. A contractor can hire you for a city or school job." });
+}
+
+// Nobody has said who owns it: the dates stay, and the question is asked. On public property the
+// payment bond's checklist stands where the lien dates were.
+const askOwnerHtml = (j) => !j.ask_owner || j.public ? "" : `<p class="notice lien-owner-ask" role="note"><strong>Who owns the property?</strong> These dates are for private property. A public job (a city, a county, a school, the state or the federal government) has no lien to file. If you aren't sure, ask your client, and keep to these dates until you know.</p>`;
+function bondHtml(j, edit) {
+  if (!j.public) return "";
+  const id = `bond-${j.job_id}`;
+  return `<div class="lien-bond" id="${id}"><h3>Public job: the payment bond</h3>
+    <p class="sub">${j.bond_note || ""}</p>
+    ${!j.owner ? `<p class="sub">Say below which kind of public owner it is.</p>` : ""}
+    <ul class="plain-list">${(j.bond || []).map(b => `<li><label class="terms-check"><input type="checkbox" id="${id}-${b.key}" data-action="compliance-bond" data-job="${j.job_id}" data-key="${b.key}"${b.done ? " checked" : ""}${edit ? "" : " disabled"}> ${b.text}</label></li>`).join("")}</ul></div>`;
 }
 
 export function jobLienCard(j, edit) {
@@ -196,6 +216,7 @@ export function jobLienCard(j, edit) {
   const form = edit ? `<div data-form-key="${f}">${formErrorLine(f)}<div class="form-grid">
       ${field({ form: f, name: "state", id: `${f}-state`, label: "State", value: unesc(saved.state || ""), placeholder: unesc(j.state || "GA"), help: j.state ? `From the job's address: ${unesc(j.state)}. Type another to change it.` : "The job's address names no state.", rule: "state" })}
       ${tierField(f, j, saved)}
+      ${ownerField(f, j, saved)}
       ${field({ form: f, name: "first_furnished_on", id: `${f}-first`, label: "First work or materials", type: "date", value: unesc(saved.first_furnished_on || ""), help: i.first_furnished_on && !saved.first_furnished_on ? `Blank uses the job's start, ${unesc(fmtDate(i.first_furnished_on))}.` : "" })}
       ${field({ form: f, name: "last_furnished_on", id: `${f}-last`, label: "Last work or materials", type: "date", value: unesc(saved.last_furnished_on || ""), help: i.last_furnished_on && !saved.last_furnished_on ? `Blank uses ${lastWords}, ${unesc(fmtDate(i.last_furnished_on))}.` : "Blank uses the latest job record." })}
       ${field({ form: f, name: "noc_filed_on", id: `${f}-noc`, label: "Notice of Commencement filed", type: "date", value: unesc(saved.noc_filed_on || ""), help: "If the owner or contractor filed one. Ask the contractor for a copy." })}
@@ -203,11 +224,12 @@ export function jobLienCard(j, edit) {
       ${field({ form: f, name: "waiver_signed_on", id: `${f}-waiver`, label: "Waiver signed, not paid", type: "date", value: unesc(saved.waiver_signed_on || ""), help: "Only one signed outside Duracash: the ones that went with a pay app here are counted already." })}
     </div><button class="btn small" data-action="compliance-lien-save" data-job="${j.job_id}">Save dates</button></div>` : "";
   const clocks = (j.waiver_clocks || []).length ? `<p class="sub">Waivers out with the client, still unpaid: ${j.waiver_clocks.map(c => `${c.what}, ${c.went || "sent"} ${fmtDate(c.sent_on)}, takes effect ${fmtDate(c.takes_effect)} unless you file an affidavit of nonpayment before then`).join("; ")}.</p>` : "";
+  const shown = (j.deadlines || []).filter(r => !r.public);
   const body = !j.supported
     ? `<p class="sub">${j.state ? `Lien deadlines for ${j.state} aren't in Duracash yet.` : "Add the job's state to see its lien deadlines."} Only Georgia so far.</p>`
-    : `<p class="sub">${j.state_name}, ${j.statute}; days counted under ${j.counting}. ${j.waiver_note}</p>${clocks}
-      <div class="table-wrap"><table class="compliance-table"><tr><th>Deadline</th><th>File by</th><th>Status</th><th></th></tr>
-      ${(j.deadlines || []).map(r => deadlineRow(j, r, edit)).join("")}</table></div>`;
+    : `<p class="sub">${j.state_name}, ${j.statute}; days counted under ${j.counting}. ${j.waiver_note}</p>${askOwnerHtml(j)}${bondHtml(j, edit)}${clocks}
+      ${shown.length ? `<div class="table-wrap"><table class="compliance-table"><tr><th>Deadline</th><th>File by</th><th>Status</th><th></th></tr>
+      ${shown.map(r => deadlineRow(j, r, edit)).join("")}</table></div>` : ""}`;
   return `<details class="card compliance-job" data-more="lien-${j.job_id}"${moreDetails[`lien-${j.job_id}`] ? " open" : ""}>
     <summary><strong>${j.job}</strong> ${j.state ? `<span class="sub">${j.state}</span>` : ""} ${dueSoon ? `<span class="pill amber">${dueSoon} due soon</span>` : ""}</summary>
     ${body}${form}</details>`;
@@ -236,7 +258,7 @@ function liensBody(jobId, change) {
   const j = (data.jobs || []).find(x => x.job_id === jobId);
   const saved = (j && j.saved) || {};
   const typed = document.querySelector(`[data-form-key="lien-${jobId}"]`) ? formValues(`lien-${jobId}`) : {};
-  const body = { state: "", tier: "", first_furnished_on: "", last_furnished_on: "", noc_filed_on: "", contest_received_on: "", waiver_signed_on: "" };
+  const body = { state: "", tier: "", owner: "", first_furnished_on: "", last_furnished_on: "", noc_filed_on: "", contest_received_on: "", waiver_signed_on: "" };
   for (const k of Object.keys(body)) body[k] = k in typed ? typed[k] : unesc(saved[k] || "");
   body.done = Object.fromEntries(Object.entries(saved.done || {}).map(([k, v]) => [unesc(k), unesc(v)]));
   body.skipped = (saved.skipped || []).map(unesc);
@@ -305,6 +327,11 @@ export const actions = {
     if (r && r.ok) { took(r.data); render(); }
   },
   "compliance-lien-save": (el) => saveLiens(el),
+  "compliance-bond": (el) => {
+    const job = unesc(el.dataset.job), key = unesc(el.dataset.key), on = el.checked;
+    const had = ((data.jobs || []).find(x => x.job_id === job)?.bond || []).filter(b => b.done).map(b => unesc(b.key));
+    return saveLiens(el, b => { b.bond = [...had.filter(k => k !== key), ...(on ? [key] : [])]; });
+  },
   "compliance-lien-done": (el) => {
     const key = unesc(el.dataset.key);
     const day = document.getElementById(`lien-done-${el.dataset.job}-${el.dataset.key}`)?.value || "";

@@ -54,14 +54,30 @@ TIERS = {
     "owner": "Hired by the owner (you are the prime contractor)",
     "contractor": "Hired by the general contractor",
     "lower": "Hired by a subcontractor or supplier (lower tier)",
-    "public": "Public project",
 }
-TIER_FROM_CLIENT = {"gc": "contractor", "owner": "owner", "homeowner": "owner", "other": "owner", "sub": "lower", "public": "public"}
+TIER_FROM_CLIENT = {"gc": "contractor", "owner": "owner", "homeowner": "owner", "other": "owner", "sub": "lower", "public": "owner"}
+
+# What to do in place of a lien on public property: a checklist, with no dates worked out. The notice a
+# bond needs and the days to sue on it are attorney questions (docs/georgia-prompt-pay.md).
+BOND_NOTE = "Liens don't attach to public property in Georgia, so no lien dates are shown. On a public job the contractor's payment bond usually takes the lien's place."
+BOND_STEPS = [
+    {"key": "copy", "text": "Ask the contractor or the public owner for a copy of the payment bond, and keep it under Company documents."},
+    {"key": "exists", "text": "Make sure there is one. Some smaller local jobs may have neither a lien nor a payment bond."},
+    {"key": "attorney", "text": "Ask a Georgia attorney what notice the bond needs and how long you have to sue on it. Duracash doesn't work those dates out."},
+]
+BOND_LOWER = {"key": "notice", "text": "You were hired by a subcontractor or supplier, so you may have to give the contractor written notice to use the bond. Ask an attorney now, not once you are late being paid."}
+BOND_PRIME = "The payment bond is for subcontractors and suppliers. If the public owner itself doesn't pay you, ask a Georgia attorney what you can do."
+
+
+def bond_steps(tier: str, done: Any = ()) -> list[dict[str, Any]]:
+    steps = [*BOND_STEPS, *([BOND_LOWER] if tier == "lower" else [])]
+    return [{**s, "done": s["key"] in (done or [])} for s in steps]
+
 
 # One deadline: `start` names the date it counts from (an input, or "later:a,b"); `days` are
 # calendar days, `business_days` business days (§ 1-3-1(d)(3) skips weekends and holidays in
 # periods under 7 days); `tiers` who it applies to (all when absent); `needs` an input without
-# which it doesn't apply, with `needs_note`; `done` the input that says it was done.
+# which it doesn't apply, with `needs_note`; `public_too` it applies on public property as well; `done` the input that says it was done.
 GA_DEADLINES: list[dict[str, Any]] = [
     {"key": "preliminary_notice", "label": "Preliminary notice of lien rights (optional)", "cite": "O.C.G.A. § 44-14-361.3",
      "start": "first_furnished_on", "days": 30, "optional": True,
@@ -86,7 +102,7 @@ GA_DEADLINES: list[dict[str, Any]] = [
      "start": "done:lien_action", "days": 30,
      "help": "With the clerk of superior court within 30 days after starting the lawsuit."},
     {"key": "affidavit_nonpayment", "label": "Affidavit of nonpayment (waiver signed, not paid)", "cite": "O.C.G.A. § 44-14-366(g)",
-     "start": "waiver_signed_on", "days": 90, "needs": "waiver_signed_on", "needs_note": "Only for a waiver signed and not paid. Waivers that went with a pay app here are tracked on the Dashboard.",
+     "start": "waiver_signed_on", "days": 90, "public_too": True, "needs": "waiver_signed_on", "needs_note": "Only for a waiver signed and not paid. Waivers that went with a pay app here are tracked on the Dashboard.",
      "help": "File before 90 days after the waiver was signed, or it takes effect as if paid. Sworn before a notary; copy to the owner within 7 days."},
 ]
 
@@ -96,7 +112,7 @@ STATE_RULES: dict[str, dict[str, Any]] = {
         "statute": "O.C.G.A. § 44-14-360 et seq.",
         "counting": "O.C.G.A. §§ 44-14-369, 1-3-1(d)(3)",
         "holidays": "us_federal",   # § 1-4-1(a)(1); the Governor's added days aren't known here
-        "public_note": "Liens don't attach to public property in Georgia; payment bond claims apply instead (not worked out here).",
+        "public_note": "Liens don't attach to public property in Georgia; a payment bond usually takes their place (its dates aren't worked out here).",
         "waiver_note": ("Georgia lien waivers must use the statutory forms (§ 44-14-366) and don't need a notary: the forms end with "
                         "signature, seal and witness lines. The affidavit of nonpayment is sworn before a notary."),
         "deadlines": GA_DEADLINES,
@@ -211,8 +227,10 @@ def deadlines(rules: dict[str, Any], inputs: dict[str, Any], today: date, remind
                "status": "", "note": "", "from": "", "from_on": "", "counted": "", "last_day": "", "file_by": "", "moved": False,
                "days_left": None, "done_on": str(done.get(rule["key"]) or "")}
         out.append(row)
-        if tier == "public":
-            row["status"], row["note"] = "not_needed", rules.get("public_note", "")
+        # On public property there is no lien to file. A waiver signed there still gives up bond rights
+        # after its 90 days, so its affidavit (public_too) stays, and so does a step already done.
+        if (inputs.get("public") or tier == "public") and not rule.get("public_too") and not row["done_on"]:
+            row["status"], row["note"], row["public"] = "not_needed", rules.get("public_note", ""), True
             continue
         if rule.get("tiers") and tier not in rule["tiers"]:
             row["status"], row["note"] = "not_needed", "Not needed: you are in privity with the contractor or the owner."

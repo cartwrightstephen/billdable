@@ -31,7 +31,7 @@ the dates entered for one pay app; invoice["prompt_pay_notice"], the notice as i
 pay app when it went. A pay app already sent is never given a notice it didn't carry.
 
 Who hired you, the owner and the property are read from what the job already says (the client's
-type, the lien dates' "Who hired you") and asked only when it doesn't. domain is imported inside
+type, the answers shared with the lien dates, jobowner.py) and asked only when it doesn't. domain is imported inside
 each function: domain.job_view reads this module.
 """
 
@@ -42,6 +42,7 @@ import re
 from datetime import date, timedelta
 from typing import Any
 
+import jobowner
 import liens
 
 # The research's note, word for word but for "client" (docs/georgia-prompt-pay.md).
@@ -54,10 +55,9 @@ NOTICE_SETTING = "ga_interest_notice"
 NOTICE_LINE = ("Notice under O.C.G.A. 13-11-7: payments not made when due bear interest at 1 percent per month, or a pro rata fraction, "
                "on the unpaid balance, beginning the day after the due date, unless the contract provides otherwise.")
 
-HIRED = {"owner": "The owner", "contractor": "The general contractor", "lower": "Another subcontractor"}
+HIRED = jobowner.HIRED
 PROPERTY = {"commercial": "Not residential", "homes_13": "Residential, 13 or more units", "homes_12": "Residential, 12 or fewer units"}
-OWNERS = {"private": "A private owner", "public": "The state, a county, a city, a school or another public owner",
-          "small_local": "A county under 10,000 people or a city under 2,500", "federal": "The federal government"}
+OWNERS = jobowner.OWNERS
 PAY_TERMS = {"days": "Sets its own payment days", "none": "Sets no payment days"}
 CONTRACT_FROM = {"payapp": "The pay app", "paid": "The day they are paid"}
 PAY_CLAUSES = {"when_paid": "Pay when paid", "if_paid": "Pay if paid"}
@@ -152,13 +152,14 @@ def facts(state: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
         code = ""
     # Who hired you: the answer here, the lien dates' answer, then the client's type. "Other" says nothing.
     by_type = {"gc": "contractor", "sub": "lower", "owner": "owner", "homeowner": "owner", "public": "owner"}.get(kind, "")
-    hired, hired_from = ((saved["hired"], "saved") if saved.get("hired") in HIRED else (lien["tier"], "lien") if lien.get("tier") in HIRED
-                         else (by_type, "client" if by_type else ""))
+    hired, hired_from = jobowner.saved_hired(state, job)
+    if not hired:
+        hired, hired_from = by_type, "client" if by_type else ""
     prop, prop_from = ((saved["property"], "saved") if saved.get("property") in PROPERTY
                        else ("homes_12", "client") if kind == "homeowner" else ("", ""))
-    owner, owner_from = ((saved["owner"], "saved") if saved.get("owner") in OWNERS
-                         else ("private", "client") if kind in {"owner", "homeowner"} else ("", ""))
-    owner_public = not owner and (kind == "public" or lien.get("tier") == "public")
+    who = jobowner.owner(state, job)   # one answer, shared with the lien dates
+    owner, owner_from = who["owner"], who["from"]
+    owner_public = not owner and who["public"]
     if code and code != "GA":
         excluded = f"No prompt pay dates: this job is in {code}, and Duracash works them out for Georgia only." + (" The state was typed on its lien dates, in Jobs, Compliance." if typed else "")
     elif prop == "homes_12":
@@ -639,6 +640,13 @@ def set_terms(state: dict[str, Any], job_id: str, body: dict[str, Any], actor: s
         raise domain.GateError("Not saved.", fields=errors)
     before = _late(state, job, today)
     job["prompt_pay"] = {**{k: v for k, v in out.items() if v != ""}, "updated_at": domain.utcnow(), "updated_by": actor}
+    # The lien dates' copy of who hired you, from before the two pages shared it, follows.
+    lien = ((state.get("compliance") or {}).get("liens") or {}).get(job_id)
+    if lien and lien.get("tier") in HIRED:
+        lien["tier"] = out["hired"]
+    if lien and out["owner"]:
+        lien.pop("public", None)
+        lien["tier"] = "" if lien.get("tier") == "public" else lien.get("tier", "")
     after = _late(state, job, today)
     for inv in job["invoices"]:   # late from these answers: known today, so tomorrow's email says so
         if after.get(inv["id"]) and after[inv["id"]] != before.get(inv["id"]):
