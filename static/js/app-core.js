@@ -8,7 +8,7 @@ import { FIELD_HELP, NAV_HELP, helpFor } from "./help.js";
 import { readJson, setNetBanner, noAnswer, UNSURE } from "./net.js";
 import { sendOf, forgetSends, askNumber, answers, numberOf } from "./sends.js";
 import { labelTables } from "./dom.js";
-import { refuseForm, clearForm, clearAllForms, askZipState } from "./forms.js";
+import { refuseForm, clearForm, clearAllForms, askZipState, keepFiles } from "./forms.js";
 import { setBillingStyle, termText } from "./terms.js";
 import { state, me, currentView, currentJobId, currentDetailId, formOpen, setData, clearSession, onSessionEnd, setLocation, closeForms, pendingPath, pendingSearch, setPending, setCameraAsk, setTeamData, setDrawerOpen, setQueueExpanded, idleMinutes, setSignedOutNote } from "./state.js";
 import { startIdleWatch, stopIdleWatch, idleWatching } from "./idle.js";
@@ -258,7 +258,7 @@ export function setState(data) {
   setBillingStyle(state.company && state.company.billing_style);
   state.jobs.forEach(withPayer);
   Object.values(jobDetails).forEach(placeJob);
-  Object.values(listPages).forEach(p => { p.stale = true; });
+  Object.values(listPages).forEach(p => { p.stale = true; p.failed = false; });
   jobDetailFailed = null;   // the server answered: a job that didn't load is asked for again
 }
 
@@ -300,12 +300,14 @@ export async function loadJobDetail(id) {
   if (currentJobId === id) render();
 }
 
-// A paged list for a view; fetched on first use, refreshed in place after changes.
+// A paged list for a view; fetched on first use, refreshed in place after changes. One that didn't
+// load says so (listWaiting) and is asked for again by Try again, on the next visit (nav) or after
+// the next change, not on every redraw.
 export function listPage(kind, job = "all") {
   const p = listPages[kind];
   if (p && p.job === job) {
-    if (p.stale && !p.loading) loadListPage(kind, job, 0, Math.max(50, p.entries.length));
-    return p.entries.length || !p.loading ? p : null;
+    if (p.stale && !p.loading && !p.failed) loadListPage(kind, job, 0, Math.max(50, p.entries.length));
+    return p.entries.length || !(p.loading || p.failed) ? p : null;
   }
   listPages[kind] = { job, entries: [], total: 0, loading: true };
   loadListPage(kind, job, 0, 50);
@@ -315,17 +317,28 @@ export function listPage(kind, job = "all") {
 export async function loadListPage(kind, job, offset, limit) {
   const p = listPages[kind];
   p.loading = true;
+  p.failed = false;
+  const version = stateVersion;
+  const redraw = () => { if (listPages[kind] === p && currentView === (LIST_VIEWS[kind] || kind)) render(); };
   try {
     const filter = LIST_QUERY.has(kind) ? (job ? "&" + job : "") : job !== "all" ? "&job=" + encodeURIComponent(unesc(job)) : "";
     const res = await fetch(`${LIST_URLS[kind]}offset=${offset}&limit=${limit}${filter}`);
-    if (!res.ok) { p.loading = false; return; }
+    if (!res.ok) { p.loading = false; p.failed = true; redraw(); return; }
     const data = escDeep(await readJson(res));
     if (listPages[kind] !== p) return;
     const rows = (data.entries || data.jobs || []).map(r => (kind === "history" ? withPayer(r) : r));
-    Object.assign(p, { entries: offset ? p.entries.concat(rows) : rows, total: data.total, loading: false, stale: false });
-  } catch (_) { setNetBanner(true); p.loading = false; return; }
-  if (currentView === (LIST_VIEWS[kind] || kind)) render();
+    Object.assign(p, { entries: offset ? p.entries.concat(rows) : rows, total: data.total, loading: false,
+      stale: version !== stateVersion });   // a change saved while this loaded may not be in it
+  } catch (_) { setNetBanner(true); p.loading = false; p.failed = true; redraw(); return; }
+  redraw();
 }
+
+// What a list's page shows before there is anything to list: it is loading, or it couldn't.
+export const TRY_AGAIN = (attrs) => `<p class="notice load-failed" role="status">Couldn't load this. <button class="btn small secondary" ${attrs}>Try again</button></p>`;
+export function listWaiting(kind) {
+  return listPages[kind] && listPages[kind].failed ? TRY_AGAIN(`data-action="list-retry" data-kind="${kind}"`) : `<p class="sub">Loading…</p>`;
+}
+const failedListsAgain = () => Object.values(listPages).forEach(p => { p.failed = false; if (!p.entries.length) p.stale = true; });
 
 // opts.formKey: the form this came from: what was typed is forgotten once it saves, and the
 // server's field errors show under its inputs. opts.close: the formOpen key to close once saved.
@@ -443,7 +456,8 @@ function showRefusal(anchor, data) {
 // opts.fresh: the trail starts again here (Back to a fixed parent, D1).
 export function nav(view, jobId = null, detailId = null, opts = {}) {
   if (view === "team") setTeamData(null);  // fresh team list each time the page opens
-  jobDetailFailed = null;   // a job that didn't load is asked for again
+  jobDetailFailed = null;   // a job or a list that didn't load is asked for again
+  failedListsAgain();
   const moved = view !== currentView || jobId !== currentJobId || detailId !== currentDetailId;
   setLocation(view, jobId, detailId);
   if (opts.fresh) resetTrail(view, jobId, detailId);
@@ -563,6 +577,7 @@ export function finishHtml(root) {
   labelTables(root);
   decorateHelp(root);
   a11yPass(root);
+  keepFiles(root);
   askZipStates(root);
 }
 

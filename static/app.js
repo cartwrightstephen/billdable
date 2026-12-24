@@ -5,12 +5,12 @@
 // static/js/state.js.
 import { esc, unesc, escDeep, companyLine } from "./js/format.js";
 import { waiverHint, waiverAskText } from "./js/jobs.js";
-import { DETAIL_PARENT, routeFromPath } from "./js/routes.js";
+import { DETAIL_PARENT, pathFor, routeFromPath } from "./js/routes.js";
 import { readJson, setNetBanner, readTokenFromUrl } from "./js/net.js";
 import { formDraft, watchForms } from "./js/forms.js";
 import { pickPayApp } from "./js/payimport.js";
 import { termText } from "./js/terms.js";
-import { state, me, currentView, currentJobId, setMe, clearSession, setAccount, setSignedOutNote, helperAdmin, setPending, drawerOpen, cameraAsk, setCameraAsk, setDrawerOpen } from "./js/state.js";
+import { state, me, currentView, currentJobId, currentDetailId, setMe, clearSession, setAccount, setSignedOutNote, helperAdmin, setPending, drawerOpen, cameraAsk, setCameraAsk, setDrawerOpen } from "./js/state.js";
 import { nav, DEMO_COMPANY_ID, applyLocation, load, toast, hideHelpTip, jobDetails, missingJobs, jobDetailLoading, jobDetailFailed, loadJobDetail, emptyState, finishHtml, listPages, loadListPage, toggleForm, runAction, moreDetails, setPage, showAnchor, can } from "./js/app-core.js";
 import { moneyStripHtml, loadFinancials } from "./js/views/financials.js";
 import { views, actions as pageActions } from "./js/views/index.js";
@@ -26,7 +26,7 @@ import { loadHelperReview, loadAdminCompanies, companySwitch, setAuditJobFilter 
 import { approverTick } from "./js/approvers.js";
 import { handleTokenLink, tokenScreen, renderLanding, rememberSignIn, renderOutage, setDataNotice, setAuthMode, checkDemo, verifyBannerHtml, heldShareHtml } from "./js/views/auth.js";
 import { setAiVisible, updateAiContext } from "./js/views/helper.js";
-import { focusSignature, findBySignature } from "./js/dom.js";
+import { cancelConfirm, focusSignature, findBySignature } from "./js/dom.js";
 import { daily } from "./js/views/daily.js";
 
 // ---------- navigation: six destinations with tabs; every page has its own address ----------
@@ -201,6 +201,9 @@ function render() {
   // a keyboard user stays on it, or on the one that took its place, instead of the page's top.
   const keepSig = !keep && was && app.contains(was) ? focusSignature(was) : null;
   const whole = shell !== shellHtml || !document.getElementById("view");
+  // Worked out before the shell is replaced: a view that reads its own boxes, to keep a pick or a tick
+  // not saved yet, still finds them on the page.
+  const viewHtml = withBanners(verifyBannerHtml() + heldShareHtml(), views[currentView] ? views[currentView]() : emptyState("Page not found", "There is nothing at this address.", `<button class="btn" data-action="nav" data-view="dashboard">Go to Dashboard</button>`));
   if (whole) {
     const tabsLeft = document.querySelector(".tabs")?.scrollLeft || 0;
     app.innerHTML = shell;
@@ -214,7 +217,7 @@ function render() {
   const stripHtml = moneyStripHtml();
   if (strip && strip.innerHTML !== stripHtml) strip.innerHTML = stripHtml;
   const view = document.getElementById("view");
-  view.innerHTML = withBanners(verifyBannerHtml() + heldShareHtml(), views[currentView] ? views[currentView]() : emptyState("Page not found", "There is nothing at this address.", `<button class="btn" data-action="nav" data-view="dashboard">Go to Dashboard</button>`));
+  view.innerHTML = viewHtml;
   if (keep && !document.activeElement?.id) {
     const again = document.getElementById(keep.id);
     if (again && again !== document.activeElement) {
@@ -292,6 +295,7 @@ const ACTIONS = {
   // The Back button opened from a link or a refresh: the page's fixed parent, in this page's place (D1).
   "up": (el) => { nav(el.dataset.view, el.dataset.id || null, null, { replace: true, fresh: true }); },
   "list-more": (el) => { const k = el.dataset.kind, pg = listPages[k]; if (pg && !pg.loading) loadListPage(k, pg.job, pg.entries.length, 50); },
+  "list-retry": (el) => { const k = el.dataset.kind, pg = listPages[k]; if (pg && !pg.loading) { loadListPage(k, pg.job, 0, 50); render(); } },
   "copy": async (el) => {
     const text = document.getElementById(el.dataset.target)?.textContent || "";
     try { await navigator.clipboard.writeText(text); toast("Copied"); }
@@ -386,6 +390,8 @@ window.addEventListener("hashchange", async () => {
 // Back and Forward move between pages; the address is the source of truth.
 window.addEventListener("popstate", () => {
   if (!state || tokenScreen) return;
+  // Back with a question open closes it, as Cancel does, and stays on its page.
+  if (cancelConfirm()) { history.pushState(null, "", pathFor(currentView, currentJobId, currentDetailId)); return; }
   const r = routeFromPath(location.pathname);
   if (r) nav(r.view, r.jobId || null, r.detailId || null, { fromHistory: true });
 });

@@ -27,6 +27,13 @@ export function labelTables(root) {
   });
 }
 
+// Answer an open askConfirm with Cancel (the browser's Back). True when there was one.
+export function cancelConfirm() {
+  const open = document.querySelector("dialog.confirm-dialog[open]");
+  if (open) open.dispatchEvent(new Event("cancel", { cancelable: true }));
+  return !!open;
+}
+
 // An in-page confirmation instead of the browser's confirm(): styled like the app, the focus
 // stays inside it, Escape cancels. The message is plain text. Resolves true for the main button,
 // false for Cancel, and "alt" for altLabel's button when there is one (a second, gentler way out).
@@ -79,7 +86,7 @@ export function askConfirm(message, okLabel = "Yes", danger = false, altLabel = 
 // data-n, data-id...), so the redraw can put the focus back on the one that does the same thing
 // (a filter chip, a row's button). Null for anything without a data-action: nothing to go by.
 export function focusSignature(el) {
-  if (!el || !el.dataset || !el.dataset.action || !el.tagName) return null;
+  if (!el || !el.dataset || !(el.dataset.action || el.dataset.key) || !el.tagName) return null;
   return { tag: el.tagName.toLowerCase(), data: { ...el.dataset } };
 }
 export function findBySignature(root, sig) {

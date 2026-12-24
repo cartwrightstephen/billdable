@@ -10,7 +10,7 @@ import { jobsInOrder, choiceJobs, choiceLine, pasteGuess } from "../inbox.js";
 import { termText } from "../terms.js";
 import { draftValue, clearForm } from "../forms.js";
 import { state, me, currentView, currentJobId, clearSession, onSessionEnd, formOpen } from "../state.js";
-import { load, toast, renderLanding, render, clearJobDetails, post, setState, DEMO_COMPANY_ID, emptyState, nav, listPage, can, may, fileLink } from "../app-core.js";
+import { load, toast, renderLanding, render, clearJobDetails, post, setState, DEMO_COMPANY_ID, emptyState, nav, listPage, listWaiting, can, may, fileLink } from "../app-core.js";
 import { moreButton } from "../dom.js";
 import { printSheet } from "./communications.js";
 import { stageRecordFiles, rememberDailyJob } from "./daily.js";
@@ -147,11 +147,14 @@ export function newAddressButton(kind) {
   return can("company") ? `<button class="btn small secondary" data-action="rotate-token" data-kind="${kind}">Make a new address</button>` : "";
 }
 
-// Import's "Which job?": what the box on screen shows (a redraw keeps a pick), else Not sure.
+// Import's "Which job?" as last picked, while that job is open; else Not sure.
+let uploadJob = "";
 function uploadJobPick() {
-  const onScreen = document.getElementById("upload-job");
-  return onScreen ? onScreen.value : "";
+  return state.jobs.some(j => j.id === uploadJob && !j.closed) ? uploadJob : "";
 }
+
+// The job and kind picked on each waiting card, until it is filed: any save redraws the cards.
+const cardPicks = {};   // item id -> {job, kind}
 
 function uploadJobOptions() {
   const openJobs = state.jobs.filter(j => !j.closed);
@@ -238,7 +241,7 @@ document.addEventListener("change", (e) => {
 });
 
 // Signed out: the private email, text and calendar addresses, and a job picked in a filter, are that company's.
-onSessionEnd(() => { importSettings = null; inboxOpen.clear(); receivedFilter = { ...NO_FILTER }; });
+onSessionEnd(() => { importSettings = null; inboxOpen.clear(); uploadJob = ""; for (const k of Object.keys(cardPicks)) delete cardPicks[k]; receivedFilter = { ...NO_FILTER }; });
 
 // A row's status in words: Waiting, Filed to <job> as <kind>, Filed automatically to <job>, or Dismissed.
 export function receivedStatus(r) {
@@ -288,7 +291,7 @@ function receivedHtml() {
           <td>${receivedStatus(r)}${r.why ? `<div class="sub">${r.why}</div>` : ""}
             <div class="row-actions">${r.status === "new" ? "" : `<button class="btn small secondary" data-action="inbox-undo" data-item="${r.id}">Undo</button>`}<button class="linkish" data-action="print-received" data-item="${r.id}">Print</button></div></td></tr>`).join("")}
       </table></div>${moreButton("inbox", page)}`
-      : !page ? `<p class="sub">Loading…</p>` : emptyState(filtered ? "Nothing matches these filters" : "Nothing received yet", "", filtered ? "" : `<button class="btn" data-action="nav" data-view="import">Import</button>`)}
+      : !page ? listWaiting("inbox") : emptyState(filtered ? "Nothing matches these filters" : "Nothing received yet", "", filtered ? "" : `<button class="btn" data-action="nav" data-view="import">Import</button>`)}
     </div>`;
 }
 
@@ -302,12 +305,13 @@ function inboxItemCard(i) {
   const files = (i.file_ids || []).map(fid => (state.files || []).find(x => x.id === fid)).filter(Boolean);
   const title = i.subject || (files[0] && files[0].name) || (i.text || "").split("\n")[0].slice(0, 80) || "Untitled";
   const preview = (i.text || "").slice(0, 600);
-  const picked = fileKindPick(i.kind, `${i.subject || ""} ${i.text || ""}`);
+  const mine = cardPicks[i.id] || {};
+  const picked = mine.kind || fileKindPick(i.kind, `${i.subject || ""} ${i.text || ""}`);
   const kinds = FILE_KINDS.map(([k, v]) => `<option value="${k}" ${picked === k ? "selected" : ""}>${termText(v)}</option>`).join("");
   const suggested = i.suggested_job_id && openJobs.find(j => j.id === i.suggested_job_id);
   const choices = suggested ? [] : choiceJobs(i, openJobs);
   // Nothing suggested and only one open job: that one (R2-07).
-  const pick = i.suggested_job_id || defaultJobId(openJobs);
+  const pick = mine.job ?? (i.suggested_job_id || defaultJobId(openJobs));
   const jobs = `<option value="">Pick a job…</option>` + jobsInOrder(openJobs, i.candidates || []).map(j => `<option value="${j.id}" ${pick === j.id ? "selected" : ""}>${j.name} (${j.code})</option>`).join("");
   const selects = !suggested || inboxOpen.has(i.id);
   const kindName = termText((FILE_KINDS.find(([k]) => k === picked) || [])[1] || i.kind);
@@ -507,8 +511,8 @@ export const actions = {
     // would show the suggested job and kind again.
     const picks = (state.inbox || []).filter(i => i.status === "new" && i.suggested_job_id && (!i.by_text || can("company"))).map(i => {
       const select = document.querySelector(`#inb-job-${i.id}`);
-      const jobId = select ? select.value : i.suggested_job_id;   // a row set back to "Pick a job" is skipped
-      return { id: i.id, jobId, kind: document.querySelector(`#inb-kind-${i.id}`)?.value || i.kind };
+      const jobId = select ? select.value : (cardPicks[i.id] || {}).job ?? i.suggested_job_id;   // a row set back to "Pick a job" is skipped
+      return { id: i.id, jobId, kind: document.querySelector(`#inb-kind-${i.id}`)?.value || (cardPicks[i.id] || {}).kind || i.kind };
     }).filter(p => p.jobId);
     let filed = 0;
     for (const p of picks) {
@@ -569,7 +573,10 @@ export const actions = {
 
 // Which job? says where the paste box's text goes, in place: a redraw would lose nothing, but needn't happen.
 document.addEventListener("change", (e) => {
+  const card = e.target && /^inb-(job|kind)-(.+)$/.exec(e.target.id || "");
+  if (card) (cardPicks[card[2]] ||= {})[card[1]] = e.target.value;
   if (e.target && e.target.id === "upload-job") {
+    uploadJob = e.target.value;
     const add = document.getElementById("paste-add");
     if (add) add.textContent = e.target.value ? "Add to job" : "Add to Inbox";
   }

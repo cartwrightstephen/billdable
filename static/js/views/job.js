@@ -11,7 +11,7 @@ import { moreButton, askConfirm, focusAfterDraw } from "../dom.js";
 import { field, moneyField, formErrorLine, refuseForm, formValues, formDraft, draftValue, clearForm } from "../forms.js";
 import { termText, actionWords } from "../terms.js";
 import { state, me, currentJobId, currentView, formOpen } from "../state.js";
-import { may, can, listPage, DEMO_COMPANY_ID, perms, post, toast, render, jobDetailLoading, jobDetailFailed, backButton, emptyState, nav, moreDetails } from "../app-core.js";
+import { may, can, listPage, listPages, listWaiting, DEMO_COMPANY_ID, perms, post, toast, render, jobDetailLoading, jobDetailFailed, backButton, emptyState, nav, moreDetails } from "../app-core.js";
 import { jobFields, jobFieldErrors, savedJobFields, assigneeField } from "./jobs.js";
 import { coSignControls, newCoCardHtml, coAmountText } from "./job-cos.js";
 import { sovCardHtml, progressDone } from "./job-sov.js";
@@ -146,7 +146,7 @@ function jobHistoryHtml(j) {
   const rows = moreDetails["job-activity-all"] ? all : all.slice(0, ACTIVITY_SHOWN);
   const total = page ? Math.max(page.total || 0, all.length) : 0;
   const last = all[0];
-  const summary = !page ? "" : total ? `${total} ${total === 1 ? "entry" : "entries"} · last: ${last.kind === "email" ? "Email" : actionWords(last.action)} ${shortDay(last.at)}` : "Nothing yet";
+  const summary = !page ? (listPages.timeline?.failed ? "Couldn't load" : "") : total ? `${total} ${total === 1 ? "entry" : "entries"} · last: ${last.kind === "email" ? "Email" : actionWords(last.action)} ${shortDay(last.at)}` : "Nothing yet";
   return `<details class="card job-history" data-more="job-activity"${openAttr("job-activity")}>
     <summary><h2>Activity</h2><span class="sub">${summary}</span></summary>
     ${rows.length ? `<ol class="timeline">${rows.map(e => `<li>
@@ -154,7 +154,7 @@ function jobHistoryHtml(j) {
         <div class="sub">${fmtDateTime(e.at)}${e.who ? " · " + e.who : ""}${e.kind === "email" ? ` · to ${e.to} · ${emailStatusHtml(e)}` : ""}</div>
         ${activityAlsoHtml(e)}
       </li>`).join("")}</ol>${rows.length < all.length ? `<p><button class="btn small secondary" data-action="activity-all">Show all</button></p>` : moreButton("timeline", page)}`
-      : !page ? `<p class="sub">Loading…</p>` : `<p class="sub">Nothing has happened on this job yet.</p>`}
+      : !page ? listWaiting("timeline") : `<p class="sub">Nothing has happened on this job yet.</p>`}
   </details>`;
 }
 
@@ -531,9 +531,7 @@ export const actions = {
   "pencil-changes": async (el, id) => {
     const note = (document.getElementById("pencil-note")?.value || "").trim();
     if (!note) { toast("Say what the client wants changed."); document.getElementById("pencil-note")?.focus(); return; }
-    formOpen.pencilchanges = false;
-    const r = await post(`/api/jobs/${id}/pencil-response`, { agreed: false, note });
-    if (r && r.ok) clearForm("pencilchanges");
+    await post(`/api/jobs/${id}/pencil-response`, { agreed: false, note }, { formKey: "pencilchanges", close: "pencilchanges" });
   },
   // Add more work (J9): the finished job opens again, with a reason in its activity.
   "reopen": async (el, id) => {

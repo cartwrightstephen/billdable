@@ -4,12 +4,12 @@ import { esc, unesc, escDeep, money, centsFrom, percentFrom, dollarsText, fmtDat
 import { nextStep, statusPill, CLIENT_TYPES, clientTypeLabel, openJobs, startDateLimits, newJobRetainage } from "../jobs.js";
 import { pathFor } from "../routes.js";
 import { moreButton } from "../dom.js";
-import { field, moneyField, formErrorLine, refuseForm, formValues, formDraft, formErrors, draftValue } from "../forms.js";
+import { field, moneyField, formErrorLine, refuseForm, formValues, formDraft, formErrors, draftValue, tickBox } from "../forms.js";
 import { checkFields, US_STATES } from "../validate.js";
 import { readJson, sendFile } from "../net.js";
 import { localDay } from "../tasks.js";
 import { state, me, formOpen, teamData, setTeamData, onSessionEnd } from "../state.js";
-import { nav, can, emptyState, listPage, post, toast, render, load, clearJobDetails, moreDetails } from "../app-core.js";
+import { nav, can, emptyState, listPage, listWaiting, post, toast, render, load, clearJobDetails, moreDetails } from "../app-core.js";
 
 // Who pays you, as the older pages had it: Owner or GC. Client type (J2) is the finer word.
 export const ROLE_OPTIONS = [["Owner", "The homeowner or property owner"], ["GC", "A general contractor (you are the sub)"]];
@@ -156,7 +156,17 @@ export function showSameCustomer(formKey, prefix, data) {
   const box = document.querySelector(`[data-same-customer="${formKey}"]`);
   const same = data && data.same_customer;
   if (!box || !same || !same.name) return false;
-  box.innerHTML = `<button type="button" class="btn small" data-action="${prefix}-same-use" data-name="${esc(same.name)}" data-id="${esc(same.id || "")}">Use ${esc(same.name)}</button>`
+  // The question is said here, beside its two answers, and not under the name box: that line clears
+  // when the box is left, and the buttons would move under the tap.
+  const asked = Object.entries(data.fields || {}).map(([name, words]) => {
+    if (formErrors[formKey]) delete formErrors[formKey][name];
+    const input = document.querySelector(`[data-form-key="${formKey}"] [data-field="${name}"]`);
+    input?.removeAttribute("aria-invalid");
+    const line = input && document.getElementById(`${input.id}-err`);
+    if (line) line.textContent = "";
+    return words;
+  });
+  box.innerHTML = `<p class="same-job-q">${esc(asked.join(" ") || data.error || "")}</p><button type="button" class="btn small" data-action="${prefix}-same-use" data-name="${esc(same.name)}" data-id="${esc(same.id || "")}">Use ${esc(same.name)}</button>`
     + `<button type="button" class="btn small secondary" data-action="${prefix}-same-keep" data-name="${esc(same.typed || "")}">Keep “${esc(same.typed || "")}” as a new client</button>`;
   box.hidden = false;
   return true;
@@ -480,7 +490,7 @@ export const views = {
             ${f({ name: "note", id: "nj-note", label: "Notes (kept in the job records)", helpKey: "job_notes", multiline: true, wide: true, placeholder: "Gate code, who to call, contract notes" })}
           </div>
           ${newJobSovHtml()}
-          <label class="check-line"><input type="checkbox" id="nj-earlier"> This job already has pay apps: enter them on the job page next</label>
+          <label class="check-line">${tickBox({ form: "newjob", name: "has_earlier", id: "nj-earlier", label: "This job already has pay apps: enter them on the job page next" })}</label>
           <button class="btn" data-action="create-job">Save job</button>
         </div>` : ""}
       ${open.length ? `<div class="table-wrap">
@@ -527,7 +537,7 @@ export const views = {
               <td>${j.done_notes || j.status_label}</td>
             </tr>`).join("")}
         </table>
-      </div>${moreButton("history", page)}` : !page ? `<p class="sub">Loading…</p>` : emptyState("No finished jobs yet", "", openJobs(state.jobs).length ? `<button class="btn" data-action="nav" data-view="jobs">Open jobs</button>` : `<button class="btn" data-action="onb-newjob">New job</button>`)}
+      </div>${moreButton("history", page)}` : !page ? listWaiting("history") : emptyState("No finished jobs yet", "", openJobs(state.jobs).length ? `<button class="btn" data-action="nav" data-view="jobs">Open jobs</button>` : `<button class="btn" data-action="onb-newjob">New job</button>`)}
     `;
   },
 };
@@ -586,7 +596,7 @@ export const actions = {
     }
     if (refuseForm("newjob", errors)) return;
     const before = new Set(state.jobs.map(j => j.id));
-    const earlier = !!document.getElementById("nj-earlier")?.checked;   // started mid-project (Nov 27)
+    const earlier = !!v.has_earlier;   // started mid-project (Nov 27)
     const r = await post("/api/jobs", {
       sov_lines: sovRead ? sovRead.lines : newJobSovLines(v),
       name: v.name, street: v.street, city: v.city, state: v.state, zip: v.zip, customer, approver,
