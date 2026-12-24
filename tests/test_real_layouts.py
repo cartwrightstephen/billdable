@@ -1,0 +1,536 @@
+"""Real schedule layouts, from public bodies' posted pay applications and software makers' own pages
+(research of Dec 24): the headings and the structure as they were recorded, with made-up names and
+figures, and the truth written by hand. Each one loads right, asks, or refuses with the right reason."""
+
+import json
+import os
+import random
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import sov
+import sov_sheet
+from test_schedule_files import got, tabs, xlsx
+
+LS = lambda item, desc, value: (item, desc, "1", "LS", f"{value:.2f}")
+WORK = ["FROM PREVIOUS APPLICATION (D+E)", "THIS PERIOD"]
+
+
+def loads(total, lines, billed=None, says=(), silent=(), check="match", retainage=None):
+    return {"does": "loads", "total": total, "lines": lines, "billed": billed, "says": says, "silent": silent, "check": check, "retainage": retainage}
+
+
+def asks(why, best=None, columns="", total=None, says=()):
+    """best: the column put forward as the scheduled value; columns: the person's picks, which come to total."""
+    return {"does": "asks", "why": why, "best": best, "columns": columns, "total": total, "says": says}
+
+
+def refuses(why):
+    return {"does": "refuses", "why": why}
+
+
+# Eight columns of an engineer's unit price sheet, after the bid's own.
+EJCDC_UNIT = ["Bid Item No.", "Description", "Item Quantity", "Units", "Unit Price ($)"]
+
+LAYOUTS = {
+    # ---------- public bodies ----------
+    "G1 Georgia city, engineer's 14 columns, misspelled": ([
+        ["A ITEM NO.", "B DESCRIPTION OF WORK", "C ESTIMATED QUNATITY", "D UNITS", "E UNIT PRICE", "F SCHEULED VALUE (C*E)", "G CURRENT QUANTITY", "H CURRENT VALUE (E*G)", "I PREVIOUS QUANTITY", "J PREVIOUS VALUE (E*I)",
+         "K MATERIALS PRESENTLY STORED (NOT IN H OR J)", "L TOTAL COMPLETED AND STORED TO DATE (H+J+K)", "M PERCENT COMPLETE % (L/F)", "N BALANCE TO FINISH (F-L)"],
+        ["1", "Mobilization", 1, "LS", "$9,000.00", "$9,000.00", 0, "$ -", 1, "$9,000.00", "$ -", "$9,000.00", "", "$ -"],
+        ["2", "12\" pipe, 6' deep", 200, "LF", "$40.00", "$8,000.00", 50, "$2,000.00", 100, "$4,000.00", "$ -", "$6,000.00", "", "$2,000.00"],
+        ["3", "Striping", 0.11, "MI", "$10,000.00", "$1,100.00", 0, "$ -", 0, "$ -", "$ -", "$ -", "", "$1,100.00"],
+        ["CO # 2", "Extra inlet", 1, "EA", "$2,500.00", "$2,500.00", 1, "$2,500.00", 0, "$ -", "$ -", "$2,500.00", "", "$ -"],
+        ["", "TOTAL", "", "", "", "$20,600.00", "", "$4,500.00", "", "$13,000.00", "$ -", "$17,500.00", "", "$3,100.00"]],
+        loads(18100, [("1", "Mobilization", "1", "LS", "9000.00"), ("2", "12\" pipe, 6' deep", "200", "LF", "40.00"), ("3", "Striping", "0.11", "MI", "10000.00")],
+              billed="change order", says=["1 change order row, $2,500.00, left out"])),
+    "G2 Georgia city, change orders after the original total": ([
+        ["ITEM NO.", "DESCRIPTION OF WORK", "ESTIMATED QUANTITY", "UNITS", "UNIT PRICE", "SCHEDULED VALUE", "BALANCE TO FINISH"],
+        ["1", "Clearing", 2, "AC", "$ 5,500.00", "$11,000.00", "$11,000.00"], ["2", "Base", 100, "TN", "$ 30.50", "$3,050.00", "$3,050.00"],
+        ["", "ORIGINAL TOTAL", "", "", "", "$14,050.00", "$14,050.00"], ["", "Change Order 2", "", "", "", "", ""],
+        ["31", "Added culvert", 1, "EA", "$2,000.00", "$2,000.00", "$2,000.00"], ["", "", "", "", "", "$16,050.00", "$16,050.00"]],
+        loads(14050, [("1", "Clearing", "2", "AC", "5500.00"), ("2", "Base", "100", "TN", "30.50")], says=["1 change order row, $2,000.00, left out"])),
+    "G3 Georgia city, price at the end, headed Total Cost": ([
+        ["Item No.", "Description", "Qty", "Unit", "Total Cost"], ["00-A", "Fee", 1, "LS", 4000], ["1", "Owner allowance", 1, "LS", 6000], ["2", "Pump", 2, "EA", 9000], ["", "Base Bid Total - $", "", "", 19000]],
+        loads(19000, [("00-A", "Fee", "1", "LS", "4000.00"), ("1", "Owner allowance", "1", "LS", "6000.00"), ("2", "Pump", "2", "EA", "4500.00")], says=["headed as a cost"])),
+    "G4 Georgia DOT estimate, three rows an item": ([
+        ["LIN", "Item Code", "Item Description 1", "Units", "Auth Qty / Unit Price", "Prev Qty / Qty This Period / Qty To Date", "Amount This Period", "Cumulative Amount"],
+        ["0010", "100-0000", "SILT FENCE, TF", "LF", "800.000", "300.000", "", ""], ["", "", "", "", "3.00000", "100.000", "300.00", ""], ["", "", "", "", "", "400.000", "", "1,200.00"]],
+        refuses("Type each item with its authorized quantity and unit price")),
+    "6 EJCDC 2013 unit price, a dash for a quantity": ([
+        ["A Item: Bid Item No.", "Description", "Contract Information: Item Quantity", "Units", "Unit Price", "B Total Value of Item ($)", "Estimated Quantity Installed This Period", "C Total Quantity Installed to Date", "D Value of Work Installed to Date",
+         "E Materials Presently Stored (not in C)", "F Total Completed and Stored to Date (D + E)", "% (F / B)", "G Balance to Finish (B - F)"],
+        ["", "Unit 4", "", "", "", "", "", "", "", "", "", "", ""],
+        ["1", "Patching", 100, "SY", 50, 5000, 20, 60, 3000, "", 3000, "60%", 2000], ["2", "Curb", 40, "LF", 25, 1000, 0, 0, 0, "", 0, "0%", 1000], ["3", "Unused item", "-", "EA", 500, "-", "", "", "", "", "", "N/A", ""],
+        ["", "Unit 4 Total", "", "", "", 6000, "", "", 3000, "", 3000, "50%", 3000],
+        ["", "Unit 5", "", "", "", "", "", "", "", "", "", "", ""],
+        ["1", "Patching", 10, "SY", 60, 600, 10, 10, 600, "", 600, "100%", 0],
+        ["", "Unit 5 Total", "", "", "", 600, "", "", 600, "", 600, "100%", 0], ["", "Units 4 - 5 Total", "", "", "", 6600, "", "", 3600, "", 3600, "54.5%", 3000]],
+        loads(6600, [("1", "Unit 4: Patching", "100", "SY", "50.00"), ("2", "Curb", "40", "LF", "25.00"), ("1", "Unit 5: Patching", "10", "SY", "60.00")],
+              billed=(3600, None), says=["Unused item", "carry the heading above"])),
+    "7a EJCDC 2018 lump sum": ([
+        ["A Item No.", "B Description", "C Scheduled Value ($)", "Work Completed", "", "F Materials Currently Stored (not in D or E) ($)", "G Work Completed and Materials Stored to Date (D + E + F) ($)", "H % of Scheduled Value (G / C) (%)", "I Balance to Finish (C - G) ($)"],
+        ["", "", "", "D (D + E) From Previous Application ($)", "E This Period ($)", "", "", "", ""],
+        ["1", "Tanks", 40000, 10000, 5000, 2000, 17000, "42.5%", 23000], ["2", "Reeds", 10000, 0, 1000, 0, 1000, "10%", 9000], ["", "Project Totals", 50000, 10000, 6000, 2000, 18000, "36%", 32000]],
+        loads(50000, [LS("1", "Tanks", 40000), LS("2", "Reeds", 10000)], billed=(18000, None))),
+    "7b EJCDC 2018 unit price": ([
+        [*EJCDC_UNIT, "Value of Bid Item (C X E) ($)", "Estimated Quantity Incorporated in the Work", "Value of Work Completed to Date (E X G) ($)", "Materials Currently Stored (not in G) ($)", "Work Completed and Materials Stored to Date (H + I) ($)", "% of Value of Item (J / F) (%)", "Balance to Finish (F - J) ($)"],
+        ["1", "Pipe", 100, "LF", 30, 3000, 50, 1500, 200, 1700, "56.7%", 1300], ["2", "Valve", 4, "EA", 500, 2000, 1, 500, 0, 500, "25%", 1500], ["", "Project Totals", "", "", "", 5000, "", 2000, 200, 2200, "44%", 2800]],
+        loads(5000, [("1", "Pipe", "100", "LF", "30.00"), ("2", "Valve", "4", "EA", "500.00")], billed=(2200, None))),
+    "8 EJCDC unit price with two columns for this pay application": ([
+        [*EJCDC_UNIT, "Value of Bid Item (C X E) ($)", "Quantities Incorporated this Pay Application", "Value of Work Incorporated this Pay Application ($)", "Estimated Quantity Incorporated in the Work", "Value of Work Completed to Date (E X G) ($)", "Materials Currently Stored (not in G) ($)",
+         "Work Completed and Materials Stored to Date (H + I) ($)", "% of Value of Item (J / F) (%)", "Balance to Finish (F - J) ($)"],
+        ["02500 A", "Gravel", 100, "CY", 20, 2000, 10, 200, 30, 600, 0, 600, "30%", 1400], ["02500 B", "Asphalt", 50, "TN", 90, 4500, 0, 0, 10, 900, 0, 900, "20%", 3600], ["", "Project Totals", "", "", "", 6500, "", 200, "", 1500, 0, 1500, "23%", 5000]],
+        loads(6500, [("02500 A", "Gravel", "100", "CY", "20.00"), ("02500 B", "Asphalt", "50", "TN", "90.00")], billed=(1500, None))),
+    "9 EJCDC unit price with a previous estimate": ([
+        [*EJCDC_UNIT, "Bid Item Value ($)", "Quantity Previous Estimate", "Value Previous Estimate", "Estimated Quantity Incorporated in the Work", "Value of Work Completed to Date ($)", "Materials Currently Stored ($)", "Work Completed and Materials Stored to Date ($)", "% of Value of Item", "Balance to Finish ($)"],
+        ["", "BASE BID", *[""] * 12], ["", "PART 1 - STREETS", *[""] * 12],
+        ["1", "Mill", 200, "SY", 5, 1000, 100, 500, 150, 750, 0, 750, "75%", 250], ["", "TOTAL PART 1", "", "", "", 1000, "", 500, "", 750, 0, 750, "75%", 250],
+        ["", "PART 2 - STORM", *[""] * 12], ["2", "Inlet", 3, "EA", 800, 2400, 0, 0, 1, 800, 0, 800, "33%", 1600], ["", "TOTAL PART 2", "", "", "", 2400, "", 0, "", 800, 0, 800, "33%", 1600],
+        ["", "TOTAL BASE BID", "", "", "", 3400, "", 500, "", 1550, 0, 1550, "46%", 1850]],
+        loads(3400, [("1", "Mill", "200", "SY", "5.00"), ("2", "Inlet", "3", "EA", "800.00")], billed=(1550, None))),
+    "10 EJCDC unit price, three quantities done": ([
+        [*EJCDC_UNIT, "Value of bid Item (CxE) ($)", "Estimated Quantity Incorporated Previously", "Estimated Quantity Incorporated This Period", "Estimated Quantity Incorporated To Date", "Value of Work Completed to Date (E*I) ($)", "Materials Currently Stored (not in G or H) ($)",
+         "Work Completed and Materials Stored to Date (J+K) ($)", "% of Value of Item (L/F)", "Balance to Finish (F - L) ($)"],
+        ["1", "Tower", 1, "LS", 90000, 90000, 0.5, 0.1, 0.6, 54000, 3000, 57000, "63%", 33000], ["2", "Allowance", 5000, "UNIT", 1, 5000, 0, 0, 0, 0, 0, 0, "0%", 5000], ["", "Change Order #1", *[""] * 12],
+        ["", "Project Totals", "", "", "", 95000, "", "", "", 54000, 3000, 57000, "60%", 38000]],
+        loads(95000, [("1", "Tower", "1", "LS", "90000.00"), ("2", "Allowance", "5000", "UNIT", "1.00")], billed=(57000, None))),
+    "11 G703 with numbered rows left empty at zero": ([
+        ["ITEM NO.", "DESCRIPTION OF WORK", "SCHEDULED VALUE", "WORK COMPLETED", "", "MATERIALS PRESENTLY STORED (NOT IN D OR E)", "TOTAL COMPLETED AND STORED TO DATE (D+E+F)", "(G/C)", "BALANCE TO FINISH (C-G)", "RETAINAGE"], ["", "", "", *WORK, "", "", "", "", ""],
+        ["1", "Demolition", 8000, 0, 4000, 0, 4000, "50%", 4000, 200], ["2", "Drywall", 12000, 0, 0, 0, 0, "$0.00", 12000, 0], ["", "SUB TOTAL", 20000, 0, 4000, 0, 4000, "20%", 16000, 200],
+        ["31", "", "$0.00", "$0.00", "$0.00", "$0.00", "$0.00", "", "$0.00", "$0.00"], ["32", "", "$0.00", "$0.00", "$0.00", "$0.00", "$0.00", "#DIV/0!", "$0.00", "$0.00"],
+        ["", "SUB TOTALS", 0, 0, 0, 0, 0, "", 0, 0], ["", "GRAND TOTAL", 20000, 0, 4000, 0, 4000, "20%", 16000, 200]],
+        loads(20000, [LS("1", "Demolition", 8000), LS("2", "Drywall", 12000)], billed=(4000, None), retainage=200)),
+    "12 Electrical trade, labor and material pairs, change orders numbered on": ([
+        ["ITEM NO.", "DESCRIPTION OF WORK", "SCHEDULED VALUE", "WORK COMPLETED", "", "MATERIALS PRESENTLY STORED", "TOTAL COMPLETED AND STORED", "%", "BALANCE TO FINISH", "RETAINAGE"], ["", "", "", "FROM PREVIOUS APPLICATION", "THIS PERIOD", "", "", "", "", ""],
+        ["005", "Rough-in - L", 9000, 3000, 1500, "", 4500, "50%", 4500, 225], ["010", "Rough-in - M", 6000, 3000, "", "", 3000, "50%", 3000, 150],
+        ["085", "CO #1 - Add outlets", 1000, "", 1000, "", 1000, "100%", "", 50], ["090", "CO #4 - Credit", "(325.00)", "", "(325.00)", "", "(325.00)", "100%", "", "(16.25)"],
+        ["", "GRAND TOTALS", "15,675.00", 6000, "2,175.00", "", "8,175.00", "52%", 7500, "408.75"]],
+        loads(15000, [LS("005", "Rough-in - L", 9000), LS("010", "Rough-in - M", 6000)], billed="change order", says=["2 change order rows, $675.00, left out"])),
+    "13 Storm crews, the grand total called Labor & Equipment": ([
+        ["B DESCRIPTION OF WORK", "C SCHEDULED VALUE", "D FROM PREVIOUS APPLICATION (D + E)", "E THIS PERIOD", "F MATERIALS PRESENTLY STORED (NOT IN D OR E)", "G TOTAL COMPLETED AND STORED TO DATE (D + E + F)", "% (G / C)", "H BALANCE TO FINISH (C - G)"],
+        ["Crew 1", *[""] * 7], ["LABOR", 5000, 0, 5000, 0, 5000, "100%", 0], ["EQUIPMENT", 3000, 0, 3000, 0, 3000, "100%", 0], ["Subtotal", 8000, 0, 8000, 0, 8000, "100%", 0],
+        ["Crew 2", *[""] * 7], ["LABOR", 4000, 0, 4000, 0, 4000, "100%", 0], ["Hotels", 1000, 0, 1000, 0, 1000, "100%", 0], ["Subtotal", 5000, 0, 5000, 0, 5000, "100%", 0],
+        ["Labor & Equipment", 13000, 0, 13000, 0, 13000, "100%", 0]],
+        loads(13000, [LS("", "Crew 1: LABOR", 5000), LS("", "Crew 1: EQUIPMENT", 3000), LS("", "Crew 2: LABOR", 4000), LS("", "Crew 2: Hotels", 1000)], billed=(13000, None), says=["read as the sheet's total"])),
+    "14 Change orders in the middle, payments under the total": ([
+        ["Item #", "Description of Work", "Scheduled Value", "Previous Application", "This Period", "Stored Materials (not in D or E)", "Total Completed & Stored to Date", "% Complete", "Balance to Finish", "Retainage* 10%"],
+        ["9", "Doors", 7000, 7000, 0, 0, 7000, "100%", 0, 700], ["10", "Hardware", *[""] * 8], ["CO1", "Added door", 900, 900, 0, 0, 900, "100%", 0, 90], ["CO2", "Paint", 100, 100, 0, 0, 100, "100%", 0, 10],
+        ["11", "Glazing", 3000, 1000, 2000, 0, 3000, "100%", 0, 300], ["", "Profit and Overhead", 1000, 500, 500, 0, 1000, "100%", 0, 100],
+        ["", "Totals", 12000, 9500, 2500, 0, 12000, "100%", 0, 1200], ["", "Total pymts to date", "", 8550, "", "", "", "", "", ""]],
+        loads(11000, [LS("9", "Doors", 7000), LS("11", "Glazing", 3000), LS("", "Profit and Overhead", 1000)], billed="change order", says=["2 change order rows, $1,000.00, left out"])),
+    "15 Seven value columns": ([
+        ["A ITEM NO.", "B DESCRIPTION", "C EXHIBIT B VALUE", "C CHANGE AMOUNT", "C EXHIBIT C VALUE", "C CHANGE AMOUNT", "C EXHIBIT E SCHEDULED VALUE", "C CHANGE AMOUNT", "C EXHIBIT F SCHEDULED VALUE", "D FROM PREV APPLICATIONS (D+E)", "E THIS PERIOD",
+         "F MATERIALS PRESENTLY STORED (NOT IN D OR E)", "G TOTAL COMPLETED AND STORED TO DATE (D+E+F)", "% (G/C)", "H BALANCE TO FINISH (C-G)", "I RETAINAGE"],
+        ["23.1A", "Ductwork", 10000, 500, 10500, 0, 10500, 1500, 12000, 6000, 0, 0, 6000, "50%", 6000, 300], ["23.10", "Controls", 8000, 0, 8000, 0, 8000, 0, 8000, 0, 2000, 0, 2000, "25%", 6000, 0],
+        ["", "Contract Total", 18000, 500, 18500, 0, 18500, 1500, 20000, 6000, 2000, 0, 8000, "40%", 12000, 300]],
+        asks("could each be the scheduled value", best="I", columns="item,description,,,,,,,amount,previous,this,stored,to_date,,balance,retainage", total=20000, says=["already has the changes"])),
+    "16 Cost beside each quantity, installed columns": ([
+        ["Item No.", "", "Units", "Unit Cost", "Total Quantity", "Total Cost", "Previous Install", "Previous Cost", "This Period", "Period Cost", "Total Installed", "Total Installed Cost", "%"],
+        ["1", "Sewer pipe", "LF", 50, 100, 5000, 20, 1000, 10, 500, 30, 1500, "30%"], ["2", "Manhole", "EA", 2000, 3, 6000, 1, 2000, 1, 2000, 2, 4000, "67%"], ["", "TOTAL", "", "", "", 11000, "", 3000, "", 2500, "", 5500, "50%"]],
+        loads(11000, [("1", "Sewer pipe", "100", "LF", "50.00"), ("2", "Manhole", "3", "EA", "2000.00")], billed="any")),
+    "17 EJCDC lump sum, section codes for numbers": ([
+        ["A: Specification Section No.", "Description", "B Scheduled Value ($)", "C From Previous Application (C+D)", "D This Period", "E Materials Presently Stored (not in C or D)", "F Total Completed and Stored to Date (C+D+E)", "% (F/B)", "G Balance to Finish (B-F)"],
+        ["31 00 00", "Earthwork", *[""] * 7], ["31 00 00", "Strip topsoil", 4000, 4000, 0, 0, 4000, "100%", 0], ["31 00 00", "Trench", 6000, 2000, 1000, 0, 3000, "50%", 3000], ["", "Totals", 10000, 6000, 1000, 0, 7000, "70%", 3000]],
+        loads(10000, [LS("31 00 00", "Strip topsoil", 4000), LS("31 00 00", "Trench", 6000)], billed=(7000, None))),
+    "18 A split subtotal label and check rows": ([
+        ["A Item No.", "B Description of Work", "C Scheduled Value", "D-E Work Completed", "", "", "F Material Presently Stored (Not in D or E)", "G Total Completed and Stored To Date (D+E+F)", "H Percent Completed (G/C)", "I Balance To Finish (C-G)"],
+        ["", "", "", "From Previous Application", "This Period: Percent", "This Period: Amount", "", "", "", ""],
+        ["", "Division 15", *[""] * 8], ["15.1", "Piping", 60000, 10000, "10%", 6000, 0, 16000, "26.67%", 44000], ["15.2", "Pumps", 40000, 0, "0%", 0, 10000, 10000, "25%", 30000],
+        ["Subtotal for", "Division 15", 100000, 10000, "", 6000, 10000, 26000, "26%", 74000], ["", "check", 100000, "", "", "", "", "", "", ""],
+        ["", "Division 16", *[""] * 8], ["16.1", "Wiring", 90000, 0, "0%", 0, 0, 0, "0%", 90000], ["Subtotal for", "Division 16", 90000, 0, "", 0, 0, 0, "0%", 90000], ["", "check", 90000, "", "", "", "", "", "", ""],
+        ["", "Grand Total", 190000, 10000, "", 6000, 10000, 26000, "13.68%", 164000]],
+        loads(190000, [LS("15.1", "Piping", 60000), LS("15.2", "Pumps", 40000), LS("16.1", "Wiring", 90000)], billed=(26000, None), says=["repeats the total above it"])),
+    "19 Bid packages, a heading with a number and no money": ([
+        ["A: Bid Package", "Description", "B Scheduled Value ($)", "C From Previous Application", "D This Period", "E Materials Presently Stored (not in C or D)", "F Total Completed and Stored to Date (C + D + E)", "% (F / B)", "G Balance to Finish (B - F)"],
+        ["", "General Conditions", 5000, 5000, 0, 0, 5000, "100%", 0], ["02", "Concrete", *[""] * 7], ["02.A", "Labor", 7000, 7000, 0, 0, 7000, "100%", 0], ["02.B", "Material", 3000, 2000, 1000, 0, 3000, "100%", 0], ["", "Totals", 15000, 14000, 1000, 0, 15000, "100%", 0]],
+        loads(15000, [LS("", "General Conditions", 5000), LS("02.A", "Concrete: Labor", 7000), LS("02.B", "Concrete: Material", 3000)], billed=(15000, None))),
+    "20 A manager's summary of contracts": ([
+        ["DESCRIPTION OF WORK", "CONTRACTOR'S NAME", "ORIGINAL CONTRACT SUM", "NET CHANGES IN THE WORK", "CONTRACT SUM TO DATE", "WORK IN PLACE TO DATE", "STORED MATERIALS (Not in D or I)", "TOTAL COMPLETED AND STORED TO DATE (D+E)", "RETAINAGE (%)", "RETAINAGE AMOUNT", "PREVIOUS PAYMENTS",
+         "CURRENT PAYMENT (F-H-I)", "BALANCE FINISH (C-F)", "COMPL. (F/C)"],
+        ["Building", "Acme Frames", 40000, 1000, 41000, 20000, 1000, 21000, "5%", 1050, 10000, 9950, 20000, "51%"], ["Site", "Beta Dirt", 30000, 0, 30000, 0, 0, 0, "5%", 0, 0, 0, 30000, "0%"], ["", "", 0, 0, 0, 0, 0, 0, "", 0, 0, 0, 0, "#DIV/0!"]],
+        asks("could each be the scheduled value", best="E", columns="description,,,,amount,,,,,,,,,", total=71000, says=["already has the changes"])),
+    "21 Heading rows with numbers, #DIV/0! cells": ([
+        ["ITEM NO.", "DESCRIPTION OF WORK", "SCHEDULED VALUE", *WORK, "MATERIALS PRESENTLY STORED (NOT IN D OR E)", "TOTAL COMPLETED AND STORED TO DATE (D+E+F)", "% (G / C)", "BALANCE TO FINISH (C - G)", "RETAINAGE 5%"],
+        ["1", "HVAC and Plumbing", "", "", "", "", "", "#DIV/0!", "", ""], ["2", "Units", 20000, 5000, 5000, 0, 10000, "50%", 10000, 500], ["7", "Misc/overhead/profit", 780, 0, 0, 0, 0, "0%", 780, 0],
+        ["10", "Subcontractors", *[""] * 8], ["11", "Balancing", 3000, 0, 0, 0, 0, "0%", 3000, 0], ["15", "Misc/overhead/profit", 780, 0, 0, 0, 0, "0%", 780, 0],
+        ["", "CHANGE ORDER TOTALS", 0, 0, 0, 0, 0, "#DIV/0!", 0, 0], ["", "GRAND TOTALS", 24560, 5000, 5000, 0, 10000, "40.7%", 14560, 500]],
+        loads(24560, [LS("2", "Units", 20000), LS("7", "HVAC and Plumbing: Misc/overhead/profit", 780), LS("11", "Balancing", 3000), LS("15", "Subcontractors: Misc/overhead/profit", 780)], billed=(10000, None), retainage=500)),
+    "22 Tank builder, the value over four columns": ([
+        ["A ITEM NO.", "B DESCRIPTION OF WORK", "C SCHEDULED VALUE", "", "", "", "WORK COMPLETED", "", "G TOTAL COMPLETE", "% COMPLETE", "H BALANCE TO FINISH (C - G)", "I RETAINAGE"],
+        ["", "", "UNIT", "QTY", "UNIT PRICE", "VALUE", "D PRIOR APPLICATION", "E THIS PERIOD", "", "", "", ""],
+        ["1", "Foundation", "LS", 1, 50000, 50000, 50000, 0, 50000, "100%", 0, 2500], ["2", "Steel", "TN", 10, 3000, 30000, 6000, 9000, 15000, "50%", 15000, 750], ["", "Total", "", "", "", 80000, 56000, 9000, 65000, "81%", 15000, 3250]],
+        loads(80000, [("1", "Foundation", "1", "LS", "50000.00"), ("2", "Steel", "10", "TN", "3000.00")], billed=(65000, 56000), retainage=3250)),
+    "23 A budget code between the number and the words": ([
+        ["ITEM NO.", "BUDGET CODE", "DESCRIPTION OF WORK", "SCHEDULED VALUE", *WORK, "MATERIALS PRESENTLY STORED", "TOTAL COMPLETED AND STORED TO DATE", "%", "BALANCE TO FINISH", "RETAINAGE"],
+        ["1", "01-100 GC", "Supervision", 9000, 3000, 0, 0, 3000, "33%", 6000, 300], ["22", "02-200 ALT", "Alt-1 Paving", 6000, 0, 0, 0, 0, "0%", 6000, 0], ["", "", "GRAND TOTALS", 15000, 3000, 0, 0, 3000, "20%", 12000, 300]],
+        loads(15000, [LS("1", "Supervision", 9000), LS("22", "Alt-1 Paving", 6000)], billed=(3000, None), retainage=300)),
+    "24 Section code inside the words, no numbers": ([
+        ["ITEM NO.", "DESCRIPTION OF WORK", "SCHEDULED VALUE", *WORK, "MATERIALS PRESENTLY STORED", "TOTAL COMPLETED AND STORED TO DATE", "%", "BALANCE (C - G)", "RETAINAGE (IF VARIABLE RATE)"],
+        ["", "02 40 00 Demo", 6000, 0, 3000, 0, 3000, "50%", 3000, 150], ["", "08 50 00 Windows", 60000, 0, 0, 6000, 6000, "10%", 54000, 300], ["", "GRAND TOTALS", 66000, 0, 3000, 6000, 9000, "14%", 57000, 450]],
+        loads(66000, [LS("", "02 40 00 Demo", 6000), LS("", "08 50 00 Windows", 60000)], billed=(9000, None), retainage=450)),
+    "25 Headed Schedule of Values, material credits after": ([
+        ["ITEM NO.", "DESCRIPTION OF WORK", "SCHEDULE OF VALUES", *WORK, "MATERIAL PRESENTLY STORED (NOT IN D OR E)", "TOTAL COMPLETED AND STORED TO DATE (D + E + F)", "% (G / C4)", "BALANCE TO FINISH (C4 - G)", "RETAINAGE 2%"],
+        ["", "Garage", *[""] * 8], ["1", "Concrete", 30000, 10000, 5000, 0, 15000, "50%", 15000, 300], ["", "Podium", *[""] * 8], ["2", "Concrete", 20000, 0, 0, 0, 0, "0%", 20000, 0], ["", "Project Sub Total", 50000, 10000, 5000, 0, 15000, "30%", 35000, 300]],
+        loads(50000, [LS("1", "Garage: Concrete", 30000), LS("2", "Podium: Concrete", 20000)], billed=(15000, None), retainage=300)),
+    "26 G703 1992, page 2's headings with one letter more": ([
+        ["ITEM NO.", "DESCRIPTION OF WORK", "SCHEDULED VALUE", *WORK, "MATERIAL PRESENTLY STORED", "TOTAL COMPLETED AND STORED TO DATE", "%", "BALANCE TO FINISH", "RETAINAGE"],
+        ["", "LOBBY", *[""] * 8], ["", "Flooring", 15000, 0, 0, 0, 0, "0%", 15000, 0], ["", "Lighting", 9000, 0, 0, 0, 0, "0%", 9000, 0],
+        ["ITEM NO.", "DESCRIPTION OF WORK", "SCHEDULED VALUE", *WORK, "MATERIALS PRESENTLY STORED", "TOTAL COMPLETED AND STORED TO DATE", "%", "BALANCE TO FINISH", "RETAINAGE"],
+        ["", "Paint", 6000, 0, 0, 0, 0, "0%", 6000, 0], ["", "GRAND TOTALS", 30000, 0, 0, 0, 0, "0%", 30000, 0]],
+        loads(30000, [LS("", "Flooring", 15000), LS("", "Lighting", 9000), LS("", "Paint", 6000)])),
+    "27a A revised value beside the scheduled one": ([
+        ["A ITEM NO.", "B NAME", "C SCHEDULED VALUE", "D CHANGE ORDERS", "E REVISED VALUE", "F PREVIOUS", "G CURRENT PERIOD", "H MATERIALS STORED (Not in F or G)", "I TOTAL COMPLETED (F+G+H)", "% (I / E)", "J REMAINING (E - I)", "K RETENTION"],
+        ["1", "Sitework", 30000, 2000, 32000, 0, 8000, 0, 8000, "25.00", 24000, 400], ["2", "Masonry", 10000, 0, 10000, 0, 0, 0, 0, "0.00", 10000, 0], ["", "TOTAL", 40000, 2000, 42000, 0, 8000, 0, 8000, "19.05", 34000, 400]],
+        asks("could each be the scheduled value", best="E", columns="item,description,,,amount,previous,this,stored,to_date,,balance,retainage", total=42000, says=["count twice"])),
+    "27b Earthwork, the application's columns under two headings": ([
+        ["A CODE", "B DESCRIPTION OF WORK", "C SCHEDULED VALUE", "WORK COMPLETED", "", "", "G TOTAL COMP. & STORED TO DATE (D+E+F)", "H % (G/C)", "I BALANCE TO COMPLETE (C-G)", "J RETAINAGE"],
+        ["", "", "", "D Previous Applications", "This Application: E Work in Place", "F Stored Matls.", "", "", "", ""],
+        ["1", "Excavate", 20000, 5000, 5000, 0, 10000, "50%", 10000, 1000], ["2", "Haul", 10000, 0, 1000, 0, 1000, "10%", 9000, 100], *[[str(n), "", 0, 0, 0, 0, 0, "#DIV/0!", 0, 0] for n in range(8, 12)], ["", "TOTALS", 30000, 5000, 6000, 0, 11000, "37%", 19000, 1100]],
+        loads(30000, [LS("1", "Excavate", 20000), LS("2", "Haul", 10000)], billed=(11000, None), retainage=1100)),
+    "27c Utilities, material and labor under numbered headings, pending changes after": ([
+        ["ITEM NO.", "DESCRIPTION OF WORK", "SCHEDULED VALUE"],
+        ["1", "Mobilize", 1000], ["3", "DEMO:", "$ -"], ["4", "MATERIAL", 500], ["5", "LABOR", 1500], ["6", "SANITARY:", "$ -"], ["7", "MATERIAL", 1200], ["8", "LABOR", 800],
+        ["", "Changes to Contract", ""], ["1", "Reroute", 4000], ["", "Total", 9000], ["", "PENDING CHANGE ORDERS", ""], ["1", "Extra vault", 9000]],
+        loads(5000, [LS("1", "Mobilize", 1000), LS("4", "DEMO: MATERIAL", 500), LS("5", "DEMO: LABOR", 1500), LS("7", "SANITARY: MATERIAL", 1200), LS("8", "SANITARY: LABOR", 800)],
+              says=["carry the heading above", "$9,000.00 of that is still pending", "With the change orders of $4,000.00 left out, that agrees with the sheet's total of $9,000.00"])),
+    # ---------- software ----------
+    "s1 G703S for a subcontractor": ([
+        ["A Item No.", "B Description of Work", "C Scheduled Value", "D Work Completed From Previous Application (D+E)", "E Work Completed This Period", "F Materials Presently Stored (Not in D or E)", "G Total Completed and Stored to Date (D+E+F)", "% (G/C)", "H Balance to Finish (C-G)", "I Retainage"],
+        ["1", "Rough-in", 10000, 2000, 3000, 500, 5500, "55%", 4500, 550], ["2", "Trim", 5000, 0, 0, 0, 0, "0%", 5000, 0], ["", "GRAND TOTAL", 15000, 2000, 3000, 500, 5500, "37%", 9500, 550]],
+        loads(15000, [LS("1", "Rough-in", 10000), LS("2", "Trim", 5000)], billed=(5500, None), retainage=550)),
+    "s3 G703CW, the contract's changes in columns": ([
+        ["A Item No.", "B Portion of the Work", "C1 Original Scheduled Value", "C2 Change from Previous Applications", "C3 Change This Period", "C4 Current Scheduled Value", "D Previous Applications", "E This Period", "F Stored Materials", "G Total Completed and Stored", "H Balance to Finish"],
+        ["1", "Steel", 40000, 1000, 500, 41500, 10000, 5000, 0, 15000, 26500], ["2", "Deck", 9000, 0, 0, 9000, 0, 0, 0, 0, 9000], ["", "Total", 49000, 1000, 500, 50500, 10000, 5000, 0, 15000, 35500]],
+        asks("could each be the scheduled value", best="F", columns="item,description,,,,amount,previous,this,stored,to_date,balance", total=50500, says=["already has the changes"])),
+    "s3b G703CW, headings over two rows": ([
+        ["Item No.", "Description of Work", "Scheduled Value", "", "", "", "Previous Applications", "This Period", "Total Completed and Stored", "Balance to Finish"], ["", "", "Original", "Change Previous", "Change This Period", "Current", "", "", "", ""],
+        ["1", "Steel", 40000, 1000, 500, 41500, 10000, 5000, 15000, 26500], ["2", "Deck", 9000, 0, 0, 9000, 0, 0, 0, 9000], ["", "Total", 49000, 1000, 500, 50500, 10000, 5000, 15000, 35500]],
+        asks("could each be the scheduled value", best="F", columns="item,description,,,,amount,previous,this,to_date,balance", total=50500, says=["already has the changes"])),
+    "s5 Procore subcontractor invoice, retainage told over four columns": ([
+        ["Item No", "Sub Job", "Cost Code", "Cost Type", "Description Of Work", "Scheduled Value", "Work Completed: From Previous Application", "Work Completed: This Period", "Materials Presently Stored", "Total Completed and Stored To Date", "%", "Balance To Finish",
+         "From Previous Application", "Retained This Period: Work", "Retained This Period: Rate"],
+        ["1", "", "02-220", "S", "Trench", 50000, 10000, 5000, 0, 15000, "30.00%", 35000, 1000, 500, "10.00%"], ["2", "", "02-230", "S", "Backfill", 30000, 0, 0, 0, 0, "0.00%", 30000, 0, 0, "10.00%"], ["", "", "", "", "TOTALS", 80000, 10000, 5000, 0, 15000, "18.75%", 65000, 1000, 500, ""]],
+        loads(80000, [LS("1", "Trench", 50000), LS("2", "Backfill", 30000)], billed=(15000, None))),
+    "s6 Procore invoice, a Grand Totals block with its own headings": ([
+        ["Item No.", "Cost Code", "Description of Work", "Scheduled Value", "From Previous Application", "This Period", "Materials Presently Stored", "Total Completed and Stored to Date", "%", "Balance to Finish", "Retainage"], ["Contract Lines", *[""] * 10],
+        ["1", "02-220", "Trench", 50000, 10000, 5000, 0, 15000, "30%", 35000, 1500], ["2", "02-230", "Backfill", 30000, 0, 0, 0, 0, "0%", 30000, 0], ["", "", "TOTALS:", 80000, 10000, 5000, 0, 15000, "18.75%", 65000, 1500],
+        ["Grand Totals", *[""] * 10], ["", "", "Description of Work", "Scheduled Value", "From Previous Application", "This Period", "Materials Presently Stored", "Total Completed and Stored to Date", "%", "Balance to Finish", "Retainage"],
+        ["", "", "GRAND TOTALS:", 80000, 10000, 5000, 0, 15000, "18.75%", 65000, 1500]],
+        loads(80000, [LS("1", "Trench", 50000), LS("2", "Backfill", 30000)], billed=(15000, None), retainage=1500)),
+    "s7 Procore schedule import by amount": ([
+        ["Sub Job", "Cost Code", "Cost Type", "Description", "Tax Code", "Amount"], ["", "02-220", "S", "Trench", "", "5000.00"], ["", "02-230", "S", "Backfill", "", "3000.00"]],
+        loads(8000, [LS("02-220", "Trench", 5000), LS("02-230", "Backfill", 3000)], check="none")),
+    "s8 Procore schedule import by unit, priced by override": ([
+        ["Cost Code", "Cost Type", "Description", "Quantity", "UOM", "Unit Price", "Subtotal", "Override", "Tax Code"],
+        ["01-500", "S", "Mobilization", "", "", "", "", "10000.00", ""], ["22-100", "S", "Copper pipe", 400, "lf", "25.00", "10000.00", "", ""], ["22-400", "S", "Fixtures", 10, "ea", "300.00", "3000.00", "2800.00", ""]],
+        loads(22800, [LS("01-500", "Mobilization", 10000), ("22-100", "Copper pipe", "400", "lf", "25.00"), LS("22-400", "Fixtures", 2800)], check="none", says=["not the quantity times the unit price"])),
+    "s9 Procore subcontractor schedule, two amounts a row": ([
+        ["SOV Position Number", "Budget Code", "SOV Description", "SOV Amount", "Subcontractor SOV Description", "Subcontractor SOV Amount"],
+        ["1", "01-100 - Summary", "Electrical", 9000, "Rough-in", 6000], ["1", "01-100 - Summary", "Electrical", 9000, "Trim", 3000]],
+        asks("could each be the scheduled value")),
+    "s10 Procore budget import, a cost file": ([
+        ["Sub Job", "Cost Code", "Cost Type", "Description", "Manual Calculation", "Unit Qty", "UOM", "Unit Cost", "Budget Amount"], ["", "02-220", "S", "Trench", "", 100, "LF", 120, 12000], ["", "02-230", "S", "Backfill", "", 80, "CY", 100, 8000]],
+        loads(20000, [("02-220", "Trench", "100", "LF", "120.00"), ("02-230", "Backfill", "80", "CY", "100.00")], check="none", says=["This looks like a cost sheet", "markup"])),
+    "s14 GCPay unit price upload": ([
+        ["Item Number", "Description", "Units", "Unit Description", "Unit Value"], ["1", "Copper pipe", 400, "LF", 25], ["2", "Fixtures", 10, "EA", 300]],
+        loads(13000, [("1", "Copper pipe", "400", "LF", "25.00"), ("2", "Fixtures", "10", "EA", "300.00")], check="none")),
+    "s16 CMiC upload, the long description blank": ([
+        ["Task Code", "Task Name", "Units", "Weight/Measure", "Rate", "Amount", "Job Code", "Phase Code", "Category Code", "Bill Code", "Retainage %", "Expense Code", "Long Description"],
+        ["01", "Copper pipe", 400, "LF", 25, 10000, "J1", "22100", "S", "B1", 10, "", ""], ["02", "Fixtures", 10, "EA", 300, 3000, "J1", "22400", "S", "B1", 10, "", ""]],
+        loads(13000, [("01", "Copper pipe", "400", "LF", "25.00"), ("02", "Fixtures", "10", "EA", "300.00")], check="none")),
+    "s17 Sage 300 paste": ([
+        ["Contract Item", "Description", "Status", "Contract Amount"], ["100", "Framing", "Proposed", 5000], ["200", "Drywall", "Proposed", 7000]],
+        loads(12000, [LS("100", "Framing", 5000), LS("200", "Drywall", 7000)], check="none")),
+    "s19 Sage Intacct set up, seven cost budgets before the price": ([
+        ["Order", "CostCode", "CostCodeDescription", "ItemCode", "Quantity", "Units", "MatlBudget", "LbrBaseBudget", "SubBudget", "RevenueBudget"], ["1", "22100", "Copper pipe", "A", 400, "LF", 4000, 3000, 0, 10000], ["2", "22400", "Fixtures", "B", 10, "EA", 2000, 500, 0, 3000]],
+        loads(13000, [("A", "Copper pipe", "400", "LF", "25.00"), ("B", "Fixtures", "10", "EA", "300.00")], check="none")),
+    "s20 Buildertrend estimate, cost and price": ([
+        ["Item Title", "Cost Code", "Description", "Quantity", "Unit", "Unit Cost", "Builder Total Cost", "Markup", "Markup Amount", "Unit Price", "Total Price"],
+        ["Framing", "06100", "Frame walls", 100, "LF", 20, 2000, "25%", 500, 25, 2500], ["Paint", "09900", "Two coats", 10, "EA", 40, 400, "25%", 100, 50, 500]],
+        loads(3000, [("06100", "Frame walls", "100", "LF", "25.00"), ("09900", "Two coats", "10", "EA", "50.00")], check="none")),
+    "s22 FOUNDATION billing": ([
+        ["Item", "Description", "Schedule of Values", "Completed This Period", "Stored Material", "Completed and Stored to Date", "Percent Completed", "Balance to Finish", "Retainage"],
+        ["1", "Rough-in", 10000, 4000, 0, 4000, "40%", 6000, 400], ["2", "Trim", 5000, 0, 0, 0, "0%", 5000, 0], ["", "Totals", 15000, 4000, 0, 4000, "26.7%", 11000, 400]],
+        loads(15000, [LS("1", "Rough-in", 10000), LS("2", "Trim", 5000)], billed=(4000, None), retainage=400)),
+    "s23 QuickBooks progress invoice": ([
+        ["Item", "Description", "Est Amt", "Prior Amt", "Curr %", "Total %", "Amount"], ["01", "Rough-in", 10000, 2000, "30.0%", "50.0%", 3000], ["02", "Trim", 5000, 0, "0.0%", "0.0%", 0]],
+        asks("could each be the scheduled value", best="C", columns="item,description,amount,previous,,,this", total=15000)),
+    "s27 Autodesk Build": ([
+        ["SOV number", "Name", "Quantity", "Unit cost", "Amount"], ["1", "Copper pipe", 400, 25, 10000], ["2", "Fixtures", 10, 300, 3000]],
+        loads(13000, [("1", "Copper pipe", "400", "ea", "25.00"), ("2", "Fixtures", "10", "ea", "300.00")], check="none", says=["no unit on the sheet say ea", "headed as a cost"])),
+    "s29 Constructable, share of the contract": ([
+        ["Item No.", "Description of Work", "CSI Division or Cost Code", "Scheduled Value", "% of Contract", "Notes"], ["1", "Rough-in", "26 05 00", 10000, "66.7%", ""], ["2", "Trim", "26 27 00", 5000, "33.3%", "last"], ["", "Total", "", 15000, "100%", ""]],
+        loads(15000, [LS("1", "Rough-in", 10000), LS("2", "Trim", 5000)])),
+    "s30 PlanSwift takeoff": ([
+        ["Page", "Digitizer Item", "Item Number", "Unit value", "Units", "Color"], ["A1", "Copper pipe", "1", 400, "FT", "red"], ["A2", "Fixtures", "2", 10, "EA", "blue"]],
+        loads(0, [("1", "Copper pipe", "400", "FT", ""), ("2", "Fixtures", "10", "EA", "")], check="none", says=["takeoff"])),
+    "s31 STACK takeoff, three quantities": ([
+        ["Accounting Code", "Name", "Unit", "Quantity", "Wastage Qty", "Adjusted Quantity", "Unit Cost", "Measured Quantity", "Selling Price"], ["1", "Pipe", "LF", 100, 10, 110, 5, 100, 700], ["2", "Wire", "LF", 200, 20, 220, 2, 200, 600]],
+        asks("could each be")),
+    "s32 HeavyBid pricing": ([
+        ["Biditem", "Description", "Quantity", "Unit", "Balanced Price", "Bid Price", "Bid Total", "Status"], ["10", "Clearing", 5, "AC", 900, 1000, 5000, "U"], ["20", "Pipe", 100, "LF", 38, 35, 3500, ""]],
+        loads(8500, [("10", "Clearing", "5", "AC", "1000.00"), ("20", "Pipe", "100", "LF", "35.00")], check="none")),
+    "s33 A bid form with a Schedule column": ([
+        ["A Item No.", "B Description", "C Quantity", "D Unit", "Unit Price", "Extended Price", "Schedule", "Check", "Check Note"], ["10", "Clearing", 5, "AC", 1000, 5000, "A", "OK", ""], ["20", "Pipe", 100, "LF", 35, 3500, "A", "OK", ""]],
+        loads(8500, [("10", "Clearing", "5", "AC", "1000.00"), ("20", "Pipe", "100", "LF", "35.00")], check="none")),
+    "s35 e-Builder first load": ([
+        ["Account Code", "Description", "Current SOV", "Change Amount", "New SOV", "Actuals Approved", "Balance to Finish", "Retainage"], ["100", "Framing", 0, 5000, 5000, 0, 5000, 0], ["200", "Drywall", 0, 7000, 7000, 0, 7000, 0]],
+        loads(12000, [LS("100", "Framing", 5000), LS("200", "Drywall", 7000)], check="none")),
+    "s36 Wisconsin schedule, a contract number on every row": ([
+        ["Item #", "Contract Number", "Item Description", "Cost"], ["1", 2209, "Framing", 5000], ["2", 2209, "Drywall", 7000]],
+        loads(12000, [LS("1", "Framing", 5000), LS("2", "Drywall", 7000)], check="none")),
+    "s37 BuildWorkPro, percent before the balance": ([
+        ["Item", "Description", "Scheduled Value", "Previous Applications", "This Period", "Materials Stored", "Total Completed & Stored", "% Complete", "Balance to Finish", "Retainage"],
+        ["1", "Rough-in", 10000, 2000, 3000, 0, 5000, 0.5, 5000, 500], ["2", "Trim", 5000, 0, 0, 0, 0, 0, 5000, 0], ["", "Total", 15000, 2000, 3000, 0, 5000, 0.3333, 10000, 500]],
+        loads(15000, [LS("1", "Rough-in", 10000), LS("2", "Trim", 5000)], billed=(5000, None), retainage=500)),
+    "s39 Sheet-craft, a check flag and no stored column": ([
+        ["Item", "Description", "Scheduled Value", "Previous", "This Period", "Total to Date", "Balance to Finish", "% Complete", "Check"], ["1", "Rough-in", 10000, 2000, 3000, 5000, 5000, "50%", "OK"], ["2", "Trim", 5000, 0, 0, 0, 5000, "0%", "OK"], ["", "Total", 15000, 2000, 3000, 5000, 10000, "33%", "OK"]],
+        loads(15000, [LS("1", "Rough-in", 10000), LS("2", "Trim", 5000)], billed=(5000, 2000))),
+}
+
+
+class RealLayoutTests(unittest.TestCase):
+    maxDiff = None
+
+    def truth(self, name, out, want):
+        said = " ".join([*out.get("warnings", []), *out.get("notes", []), (out.get("check") or {}).get("message", ""), out.get("used", "")])
+        if want["does"] == "refuses":
+            self.assertIn(want["why"], out.get("error") or "", name)
+            self.assertFalse(out.get("lines"), name)
+            return
+        if want["does"] == "asks":
+            self.assertIn(want["why"], out.get("ask") or f"no question: {said}", name)
+            self.assertEqual(out["lines"], [], name)
+            if want["best"]:
+                self.assertEqual([c["letter"] for c in out["columns"] if c["field"] == "amount"], [want["best"]], name)
+            return
+        self.assertFalse(out.get("ask") or out.get("error"), (name, out.get("ask"), out.get("error")))
+        self.assertEqual(got(out), want["lines"], (name, said))
+        self.assertEqual(out["total_cents"], round(want["total"] * 100), name)
+        self.assertEqual(out["check"]["status"], want["check"], (name, said))
+        for words in want["says"]:
+            self.assertIn(words, said, name)
+        billed = out.get("billed")
+        if want["billed"] is None:
+            self.assertFalse(billed, (name, billed))
+        elif want["billed"] == "any":
+            self.assertTrue(billed, name)
+        elif isinstance(want["billed"], str):
+            self.assertIn(want["billed"], billed.get("problem") or "", (name, billed))
+        else:
+            self.assertEqual((billed.get("to_date_cents"), billed.get("previous_cents")), tuple(None if x is None else x * 100 for x in want["billed"]), (name, billed))
+            self.assertEqual(billed["retainage_cents"], None if want["retainage"] is None else want["retainage"] * 100, (name, billed))
+
+    def test_each_as_a_file_and_as_pasted_rows(self):
+        for name, (rows, want) in LAYOUTS.items():
+            with self.subTest(name):
+                self.truth(name, sov_sheet.read_file("a.xlsx", xlsx(rows)), want)
+                self.truth(name + ", pasted", sov_sheet.read_text(tabs(rows)), want)
+
+    def test_the_ones_asked_about_load_with_the_columns_picked(self):
+        for name, (rows, want) in LAYOUTS.items():
+            if want.get("columns"):
+                with self.subTest(name):
+                    out = sov_sheet.read_file("a.xlsx", xlsx(rows), 0, sov_sheet.columns_from(want["columns"]))
+                    self.assertFalse(out.get("ask"), out.get("ask"))
+                    self.assertEqual(out["total_cents"], want["total"] * 100, out["warnings"])
+                    for words in want["says"]:
+                        self.assertIn(words, " ".join(out["warnings"]))
+
+
+class ThirdLookTests(unittest.TestCase):
+    """The third look at the reader, and what the real layouts showed beside loading."""
+
+    def read(self, *rows, columns=None):
+        return sov_sheet.read_text(tabs(rows), sov_sheet.columns_from(columns) if columns else None)
+
+    def said(self, out):
+        return " ".join([out.get("ask", ""), *out.get("warnings", []), *out.get("notes", [])])
+
+    def test_payments_and_costs_are_not_work_billed(self):
+        for before, now in (("Previous Payments", "This Payment"), ("Prior Payments", "Current Payment"), ("Previously Paid", "Paid This Period"), ("Prior Costs", "Current Costs"), ("Previous Net Billed", "This Period Net"), ("Previously Received", "Received This Period")):
+            out = self.read(["Description", "Contract Amount", before, now, "Balance"], ["Rough", 30000, 13500, 8100, 8400], ["Finish", 20000, 0, 4500, 15500], ["Total", 50000, 13500, 12600, 23900])
+            self.assertEqual(out["total_cents"], 5_000_000, before)
+            self.assertIn("problem", out["billed"], before)
+            out = self.read(["Description", "Contract Amount", before, now], ["Rough", 30000, 13500, 8100], ["Total", 30000, 13500, 8100])
+            self.assertIn("problem", out["billed"], (before, "work was billed, and it says so"))
+
+    def test_a_balance_with_retainage_in_it_is_not_the_retainage(self):
+        for name in ("Balance to Finish, Including Retainage", "Balance + Retainage", "Balance to Finish plus Retainage", "Retainage Paid", "Amount Subject to Retainage", "Total Less Retainage", "Balance Incl. Retainage"):
+            out = self.read(["Description", "Scheduled Value", "Previous", "This Period", "Total Completed", name], ["Rough", 30000, 15000, 12000, 27000, 5700], ["Finish", 20000, 0, 15000, 15000, 6500], ["Total", 50000, 15000, 27000, 42000, 12200])
+            self.assertIsNone(out["billed"].get("retainage_cents"), (name, out["billed"]))
+        out = self.read(["Description", "Scheduled Value", "Previous", "This Period", "Total Completed", "Retainage Held"], ["Rough", 30000, 15000, 12000, 27000, 2700], ["Total", 30000, 15000, 12000, 27000, 2700])
+        self.assertEqual(out["billed"]["retainage_cents"], 270_000)
+        self.assertIn("Retainage from Retainage Held, column F.", out["used"])
+
+    def test_other_names_for_a_change_order_are_said(self):
+        for desc in ("Amendment No. 1", "Supplemental Agreement 2", "Change Request 3", "CR-4 outlets", "RCO 2", "FCO #1", "CHG 5", "Change Ord. 1", "Chg Order 2", "CO One", "Extra: outlets", "Additional work - trench"):
+            out = self.read(["Description", "Scheduled Value"], ["Rough", 30000], [desc, 2000], ["Total", 32000])
+            self.assertEqual(len(out["lines"]), 2, desc)
+            self.assertIn("change order", self.said(out), desc)
+        for title in ("AMENDMENTS", "CONTRACT AMENDMENTS", "ADDITIONS", "ADDED WORK", "ADDS / DEDUCTS", "CHANGE REQUESTS", "CO LOG"):
+            out = self.read(["Description", "Scheduled Value"], ["Rough", 30000], [title, ""], ["Outlets", 2000], ["Total", 32000])
+            self.assertIn("change order", self.said(out), title)
+        for desc in ("Extra heavy pipe", "Soil amendment", "Additional work platforms", "CRAC unit 2", "Change room lockers"):
+            self.assertNotIn("change order", self.said(self.read(["Description", "Scheduled Value"], ["Rough", 30000], [desc, 2000], ["Total", 32000])), desc)
+
+    def test_a_contract_price_beside_how_many(self):
+        for name in ("LF", "SF", "Hours", "Pieces", "Takeoff"):
+            for price in ("Contract Price", "Scheduled Price"):
+                self.assertTrue(self.read(["Description", name, price], ["Pipe", 400, 25], ["Wire", 200, 3]).get("ask"), (name, price))
+        self.assertEqual(self.read(["Description", "LF", "Contract Price"], ["Pipe", 400, 10000], ["Wire", 200, 600], ["Total", "", 10600])["total_cents"], 1_060_000)
+        self.assertEqual(self.read(["Description", "LF", "Scheduled Value"], ["Pipe", 400, 10000], ["Wire", 200, 600])["total_cents"], 1_060_000)
+
+    def test_original_and_revised_contract_rows(self):
+        for first, last in (("Original Contract", "Revised Contract"), ("Base Contract Sum", "Adjusted Contract Sum"), ("Original Subcontract", "Revised Subcontract Amount")):
+            out = self.read(["Description", "Scheduled Value"], ["Rough", 30000], ["Trim", 20000], [first, 50000], ["Change Order 1", 2000], [last, 52000])
+            self.assertEqual((out["total_cents"], out["check"]["status"], len(out["lines"])), (5_000_000, "match", 2), (first, out))
+            self.assertIn("1 change order row, $2,000.00", self.said(out))
+
+    def test_quantity_times_price_settles_it(self):
+        for head, rows in ((["Description", "Est. Qty", "Unit", "Unit Bid Price", "Extension"], (["Pipe", 400, "LF", 25, 10000], ["Wire", 200, "LF", 3, 600])),
+                           (["Description", "SQ", "Price/SQ", "Total"], (["Shingles", 40, 250, 10000], ["Felt", 40, 15, 600])),
+                           (["Description", "Hours", "Rate", "Total"], (["Foreman", 100, 100, 10000], ["Helper", 10, 60, 600])),
+                           (["Description", "Qty", "Unit Cost", "Unit Price", "Total Price"], (["Pipe", 400, 20, 25, 10000], ["Wire", 200, 2, 3, 600])),
+                           (["Description", "Value of Work"], (["Pipe", 10000], ["Wire", 600]))):
+            out = self.read(head, *rows)
+            self.assertEqual((out.get("ask"), out.get("total_cents")), (None, 1_060_000), head)
+        # A cost that multiplies, beside a price that doesn't, is still a question; so is a client's price.
+        self.assertTrue(self.read(["Description", "Qty", "Unit Cost", "Unit Price", "Total"], ["Pipe", 400, 20, 25, 8000], ["Wire", 200, 2, 3, 400]).get("ask"))
+        self.assertTrue(self.read(["Description", "Hours", "Rate", "Total", "Sell Price"], ["Foreman", 100, 100, 10000, 13000], ["Helper", 10, 60, 600, 800]).get("ask"))
+
+    def test_a_lump_sum_word_for_the_quantity(self):
+        out = self.read(["Description", "Quantity", "Unit Price", "Amount"], ["Mob", "LS", "", 5000], ["Pipe", 400, 25, 10000], ["Total", "", "", 15000])
+        self.assertEqual((got(out), out["check"]["status"]), ([LS("", "Mob", 5000), ("", "Pipe", "400", "ea", "25.00")], "match"))
+
+    def test_picking_columns_under_headings_nobody_knows(self):
+        out = self.read(["Ref", "What", "Dollars agreed"], ["1", "Mob", 5000], ["2", "Rough", 7000], ["", "Total", 12000], columns="item,description,amount")
+        self.assertEqual((got(out), out["check"]["status"]), ([LS("1", "Mob", 5000), LS("2", "Rough", 7000)], "match"))
+        self.assertEqual(self.said(out).count("must be a plain number"), 0)
+
+    # ---- what the real layouts showed
+    def test_a_line_priced_where_nothing_is_read_is_named(self):
+        out = self.read(["Description", "Scheduled Value", "Escrow"], ["Rough", 30000, ""], ["Mobilization", "", 10000], ["Trim", 5000, ""])
+        self.assertEqual(len(out["lines"]), 2)
+        self.assertIn("Mobilization", " ".join(out["warnings"]))
+        self.assertIn("column C", " ".join(out["warnings"]))
+
+    def test_the_last_row_that_is_everything_above_it(self):
+        rows = [["Item", "Description", "Scheduled Value"], ["1", "Rough", 30000], ["2", "Trim", 20000], ["3", "Test", 5000]]
+        out = self.read(*rows, ["", "Labor & Equipment", 55000])
+        self.assertEqual((out["total_cents"], out["check"]["status"]), (5_500_000, "match"))
+        self.assertIn("If it is a line of its own, add it", out["warnings"][0])
+        # With a number of its own it is a line, and the sum is still pointed out.
+        self.assertEqual(self.read(*rows, ["4", "Everything else", 55000])["total_cents"], 11_000_000)
+
+    def test_a_check_row_is_only_skipped_when_it_repeats_the_total(self):
+        rows = [["Description", "Scheduled Value"], ["Piping", 60000], ["Pumps", 40000], ["Subtotal", 100000]]
+        self.assertEqual(self.read(*rows, ["check", 100000], ["Grand Total", 100000])["check"]["status"], "match")
+        out = self.read(*rows, ["Check valves", 9000], ["Grand Total", 109000])
+        self.assertEqual((out["total_cents"], out["check"]["status"]), (10_900_000, "match"))
+
+    def test_the_picker_knows_percents_changes_and_quantities_done(self):
+        rows, _ = LAYOUTS["7b EJCDC 2018 unit price"]
+        out = self.read(*rows, columns="item,description,quantity,unit,rate,amount,,,stored,to_date,,balance")
+        self.assertEqual((out["total_cents"], out["billed"].get("to_date_cents")), (500_000, 220_000), out["billed"])
+        out = self.read(*rows, columns="item,description,quantity,unit,rate,amount,,,stored,to_date,pct,balance")
+        self.assertEqual(out["billed"].get("to_date_cents"), 220_000, out["billed"])
+        rows, want = LAYOUTS["27a A revised value beside the scheduled one"]
+        self.assertEqual(self.read(*rows, columns=want["columns"])["billed"].get("to_date_cents"), 800_000)
+        # A column of money whose heading says it was billed still stops it.
+        rows = [["Description", "Scheduled Value", "Previous", "This Period", "Total to Date", "Gross Billed"], ["Rough", 30000, 1000, 2000, 3000, 4000], ["Total", 30000, 1000, 2000, 3000, 4000]]
+        self.assertIn("problem", self.read(*rows, columns="description,amount,previous,this,to_date,")["billed"])
+
+    def test_rows_with_no_headings_and_a_change_order_title(self):
+        out = self.read(["Mobilize", 1000], ["PENDING CHANGE ORDERS", ""], ["Extra vault", 9000])
+        self.assertIn("may be change orders", " ".join(out["warnings"]))
+        self.assertTrue(self.read(["Unit", "Dollars"], ["LF", 25], ["EA", 300]).get("ask"), "nothing says what they are")
+
+    def test_a_subtotal_by_the_headings_own_name(self):
+        out = self.read(["Description", "Scheduled Value"], ["Division 15", ""], ["Piping", 60000], ["Pumps", 40000], ["Division 15", 100000], ["Division 16", ""], ["Wiring", 90000], ["Division 16", 90000])
+        self.assertEqual((len(out["lines"]), out["total_cents"]), (3, 19_000_000))
+        self.assertIn("(Division 15) looks like a total", " ".join(out["warnings"]))
+
+    def test_headings_half_known_and_a_change_order_code_under_a_strange_one(self):
+        self.assertTrue(self.read(["Description", "Contract Number"], ["Framing", 2209], ["Drywall", 2209]).get("ask"), "a contract number isn't a price")
+        out = self.read(["Ref.", "Description", "Scheduled Value"], ["1", "Pipe", 8000], ["CO # 2", "Extra inlet", 2500], ["", "Total", 10500])
+        self.assertEqual(out["total_cents"], 800_000)
+        self.assertIn("1 change order row, $2,500.00", self.said(out))
+        self.assertEqual(sov_sheet._field(sov_sheet._words("G CURERNT QUANTITY")), "progress")
+
+    def test_a_misspelled_heading_only_when_no_other_word_fits(self):
+        for word, field in (("Qunatity", "quantity"), ("Scheuled Value", "amount"), ("Descripton", "description"), ("Retanage", "retainage"), ("Balanced Price", "rate"), ("Pervious Concrete", "other")):
+            found = sov_sheet._field(sov_sheet._words(word))
+            self.assertTrue(found == field or field == "rate" and found not in ("balance", "to_date"), (word, found))
+
+
+class ShakenLayoutTests(unittest.TestCase):
+    """The real layouts with columns lost, moved, misspelled or added: whatever is left, no line is
+    worth anything but its own figure without a word about it. SEEDS=5000 for more of them."""
+
+    JUNK = ["Notes", "Paid to Date", "Cost to Date", "Hours", "", "Budget", "Change Orders", "Retainage Released", "Prior Payments", "LF"]
+
+    def shaken(self, rng):
+        name = rng.choice([n for n, (rows, want) in LAYOUTS.items() if want["does"] == "loads"])
+        rows, want = LAYOUTS[name]
+        width = max(len(r) for r in rows)
+        rows = [[*r, *[""] * (width - len(r))] for r in rows]
+        order = list(range(width))
+        for _ in range(rng.choice([0, 1, 1, 2, 3])):
+            # Not a column that alone says a row is a change order, a subtotal or priced some other way: without it nothing on the sheet does.
+            free = [c for c in order if len(order) > 1 and not any(str(r[c]).startswith(("CO", "Subtotal for", "Override")) for r in rows)]
+            if free:
+                order.remove(rng.choice(free))
+        if rng.random() < 0.2:
+            rng.shuffle(order)
+        rows = [[r[c] for c in order] for r in rows]
+        if rng.random() < 0.3:
+            at, junk = rng.randrange(len(order) + 1), rng.choice(self.JUNK)
+            rows = [[*r[:at], junk if k == 0 else rng.choice(["", rng.randint(1, 90000)]) if any(isinstance(x, (int, float)) for x in r) else "", *r[at:]] for k, r in enumerate(rows)]
+        if rng.random() < 0.2:   # two letters the wrong way round in one heading
+            at = rng.randrange(len(rows[0]))
+            h = rows[0][at]
+            if len(h) > 6:
+                k = rng.randrange(1, len(h) - 2)
+                rows[0][at] = h[:k] + h[k + 1] + h[k] + h[k + 2:]
+        if rng.random() < 0.15 and want["check"] == "match":
+            rows.pop()
+        return name, rows, want
+
+    def test_no_figure_is_wrong_without_a_word(self):
+        loaded = asked = 0
+        first, count = int(os.environ.get("SEED_FROM", "0")), int(os.environ.get("SEEDS", "400"))
+        for seed in range(first, first + count):
+            rng = random.Random(f"shaken {seed}")
+            name, rows, want = self.shaken(rng)
+            out = sov_sheet.read_text(tabs(rows)) if rng.random() < 0.5 else sov_sheet.read_file("a.xlsx", xlsx(rows))
+            where = f"seed {seed}: {name}\n" + "\n".join(" | ".join(map(str, r)) for r in rows) + "\n" + json.dumps({k: v for k, v in out.items() if k != "columns"}, ensure_ascii=False)[:2500]
+            if out.get("ask") or out.get("error"):
+                self.assertFalse(out.get("lines"), where)
+                asked += 1
+                continue
+            loaded += 1
+            said = " ".join(out["warnings"])
+            true = sorted(round(float(q) * float(r or 0) * 100) for _, _, q, _, r in want["lines"])
+            for line in out["lines"]:
+                cents = sov.extend(sov.to_milli(line["quantity"]), sov.to_cents(line["rate"])) if line["rate"] else None
+                if cents is None:
+                    self.assertIn("has no price", said, where)
+                elif cents in true:
+                    true.remove(cents)
+                else:
+                    self.assertNotEqual(out["check"]["status"], "match", where)
+                    self.assertRegex(said, "whole line's price|but the row says|headed as a cost|headed as costs|may be a change order|was read as one", where)
+            if true:
+                self.assertTrue(said or out["notes"], where)
+        self.assertGreater(loaded, count * .3)
+        self.assertGreater(asked, count * .1)
+
+
+if __name__ == "__main__":
+    unittest.main()
