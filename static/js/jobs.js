@@ -1,6 +1,7 @@
 // Where a job stands: blocked or not, the one next step, status pills, change-order signatures and waiver kinds.
 
-import { unesc, fmtDate, fmtDateTime, sentDay, toDate, centsFrom, percentFrom, money, words, waitingForSignature } from "./format.js";
+import { unesc, fmtDate, fmtDateTime, toDate, centsFrom, percentFrom, money, words, waitingForSignature } from "./format.js";
+import { clientTakes, wentText } from "./submitted.js";
 import { termText } from "./terms.js";
 import { draftValue } from "./forms.js";
 
@@ -108,7 +109,7 @@ function nextStepWords(j, now, listed = false, perms = null) {
     // domain.today_rows has the same sentence for the Dashboard's row.
     const changes = draft.pencil_status === "corrections";
     const said = draft.pencil_status === "agreed" ? "The client agreed to it. " : changes ? `The client wants changes${draft.pencil_note ? `: ${draft.pencil_note}` : ""}. Fix it, then ` : "";
-    const email = unesc((j.payer || {}).ap_email || "").trim() ? "" : `${changes ? "add" : "Add"} the pay app email for ${(j.payer || {}).name || "the client"}, then `;
+    const email = unesc((j.payer || {}).ap_email || "").trim() || clientTakes(j.payer) !== "email" ? "" : `${changes ? "add" : "Add"} the pay app email for ${(j.payer || {}).name || "the client"}, then `;
     return `${number}${draft.amount_cents != null ? ` for ${money(draft.amount_cents)}` : ""} to ${client} is ready. ${said}${email}Review & send.`;
   }
   if (j.waiver_due && !j.waiver_sent) return "Payment received. Choose waiver and send.";
@@ -480,7 +481,7 @@ export function waitingText(j, now = new Date()) {
   const inv = f.invoice;
   if (f.promised && f.due > now) return `Approved by ${inv.approved_by_payer || p.approver || p.name || "the client"} ${fmtDate(inv.approved_at)}; expect payment ${fmtDate(inv.expected_payment_on)}.`;
   if (f.noted && f.due > now) return `Waiting on ${p.approver || p.name || "the client"}. Conversation ${fmtDate(j.contact_noted_at)}; check again ${fmtDate(f.day)}.`;
-  return `Waiting on ${p.approver || p.name || "the client"}. Sent ${fmtDate(sentDay(f.invoice))}; ${when}.`;
+  return `Waiting on ${p.approver || p.name || "the client"}. ${wentText(f.invoice).replace(/^s/, "S")}; ${when}.`;
 }
 
 // The job page's buttons (R3-04): one main button (or none while the client has the pay app and
@@ -489,7 +490,7 @@ export function waitingText(j, now = new Date()) {
 // Who may take a job action (S6): the permission each needs, as domain/profiles.py
 // JOB_ACTION_PERMS on the server, which refuses the same. An action not listed is anyone's.
 export const ACTION_PERM = {
-  send: "send_payapps", "waiver-answer": "send_payapps", waiver: "send_waivers", "waiver-not-needed": "send_waivers", retainage: "ask_retainage",
+  send: "send_payapps", "submit-another-way": "send_payapps", "waiver-answer": "send_payapps", waiver: "send_waivers", "waiver-not-needed": "send_waivers", retainage: "ask_retainage",
   "match-payment": "record_payments", "retainage-paid": "record_payments", "retainage-credit": "record_payments",
   "overbilling-settled": "record_payments",
   "accept-short-pay": "void", "void-draft": "void", "void-sent": "void", revise: "void", delete: "void",

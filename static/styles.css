@@ -1093,3 +1093,22 @@ fieldset.co-items legend, fieldset.co-backup legend { color: var(--muted); font-
 .playbook-card summary::-webkit-details-marker { display: none; }
 .playbook-card details:not(.info-pop) > summary::before, details.playbook-card > summary::before { content: "▶"; font-size: 0.7em; color: var(--ink); width: 1.2em; flex: none; align-self: center; }
 .playbook-card details[open]:not(.info-pop) > summary::before, details.playbook-card[open] > summary::before { content: "▼"; }
+
+/* I submitted it another way, and the figures to copy into a portal (Dec 24). */
+.send-ways, .outside-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.outside-form { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.outside-lead .outside-form { border-top: 0; padding-top: 0; }
+.outside-lead h3, .outside-form h3 { margin: 12px 0 6px; }
+.email-instead { margin-top: 16px; border-top: 1px solid var(--line); }
+.email-instead > summary, .figures-copy > summary { min-height: 44px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; cursor: pointer; font-weight: 600; }
+.figures-copy > summary .sub { font-weight: 400; }
+.portal-open { display: inline-flex; align-items: center; min-height: 40px; }
+.figure-line { padding: 12px 0; border-top: 1px solid var(--line); }
+.figure-line h3 { margin: 0 0 8px; font-size: 15px; overflow-wrap: anywhere; }
+.copy-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 8px; }
+.copy-tile { display: grid; gap: 2px; align-content: start; min-height: 64px; padding: 8px 12px; text-align: left; font: inherit; color: var(--ink); background: var(--field-bg); border: 1px solid var(--field); border-radius: 8px; cursor: pointer; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.copy-tile .copy-word { color: var(--copper); font-size: 13px; text-decoration: underline; }
+.copy-tile:hover { border-color: var(--copper); }
+.copy-tile.copied { border-color: var(--green); background: var(--green-soft); }
+.copy-hidden { position: fixed; top: 0; left: 0; opacity: 0; }
+.copy-refused textarea { width: 100%; min-height: 88px; font-size: 16px; }

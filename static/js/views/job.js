@@ -1,7 +1,8 @@
 // The job page: where it stands, its next step and forms (progress, final pay app, record a payment),
 // the pay apps and change orders, and its activity; a finished job shows as its job file (J9). Its other cards have their own modules: job-money.js,
 // job-record.js, job-sov.js and job-cos.js (change orders).
-import { esc, unesc, money, centsFrom, percentFrom, dollarsText, fmtDate, fmtDateTime, sentDay, words, INVOICE_WORDS, invoicePill, emailStatusHtml } from "../format.js";
+import { wentText } from "../submitted.js";
+import { esc, unesc, money, centsFrom, percentFrom, dollarsText, fmtDate, fmtDateTime, words, INVOICE_WORDS, invoicePill, emailStatusHtml } from "../format.js";
 import { activityAlsoHtml } from "../activity.js";
 import { deleteDraftText } from "../payapp-text.js";
 import { unpaidPayApps, payAppNames, shortDay, jobPageActions, oneLumpLine, lumpDollars, closeBlockerActions, finalPayAppConfirm, closeoutMissing as closeoutMissingCount, closeoutShown, statusPill, coStatusWords, coOnPayApp, dollarBasis, progressFigures, shortPayable, shortPayLabel, shortPayAttrs, clientTypeLabel, waiverKindLabel } from "../jobs.js";
@@ -206,7 +207,7 @@ function archiveHtml(j) {
       <div class="card">
         <h2>${termText("Pay apps")}</h2>
         ${live.length ? live.map(i => `<div class="list-item"><strong>${i.number}</strong> ${invoicePill(i)} <span class="num">${money(i.amount_cents)}</span>
-          <div class="sub row-sub">${i.sent_at ? "sent " + fmtDate(sentDay(i)) : "not sent"}${i.received_at ? " · received " + fmtDate(i.received_at) : ""}${i.sent_at && i.status !== "void" ? ` · <a href="/api/jobs/${j.id}/payapp/${i.id}.pdf" target="_blank" rel="noopener">PDF</a>` : ""}</div></div>`).join("") : `<p class="sub">None.</p>`}
+          <div class="sub row-sub">${i.sent_at ? wentText(i) : "not sent"}${i.received_at ? " · received " + fmtDate(i.received_at) : ""}${i.sent_at && i.status !== "void" ? ` · <a href="/api/jobs/${j.id}/payapp/${i.id}.pdf" target="_blank" rel="noopener">PDF</a>` : ""}</div></div>`).join("") : `<p class="sub">None.</p>`}
         <h2 class="h2-gap">Payments received</h2>
         ${received.length ? received.map(p => `<div class="list-item">${fmtDate(p.at)} · ${p.what ? p.what + " · " : ""}${money(p.cents)}${p.reference ? ` · ${p.reference}` : ""}</div>`).join("") : `<p class="sub">None.</p>`}
         <h2 class="h2-gap">Change orders</h2>

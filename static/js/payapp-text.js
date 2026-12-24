@@ -1,6 +1,7 @@
 // What a pay app's confirms say: Approve & send (round 1, item 5) and Delete draft (item 20).
 // No page here, so node can test it, and both the pay app page and the job page can use it.
 import { unesc, money, fmtDate } from "./format.js";
+import { whereToUndo } from "./submitted.js";
 import { termText } from "./terms.js";
 
 // Who it goes to, how much and the period, as the waiver send names who it goes to.
@@ -18,5 +19,8 @@ export function deleteDraftText(j) {
   const cos = (j.change_orders || []).filter(c => carried.has(c.id) && c.included_in_billing).map(c => `CO ${unesc(String(c.number))}`);
   const names = cos.length === 1 ? cos[0] : cos.slice(0, -1).join(", ") + " and " + cos[cos.length - 1];
   const off = cos.length ? ` ${names} come${cos.length === 1 ? "s" : ""} off the bill.` : "";
-  return termText(`Delete the open draft pay app${d ? " " + unesc(d.number) : ""}?${off} You can draft it again from the job page.`);
+  // Submitted through a portal, then back to a draft: the version there is the person's to withdraw.
+  const went = ((d && d.revisions) || []).slice(-1)[0];
+  const there = went && went.submitted ? ` The version already submitted stays ${unesc(whereToUndo(went))} until you withdraw it there.` : "";
+  return termText(`Delete the open draft pay app${d ? " " + unesc(d.number) : ""}?${off}${there} You can draft it again from the job page.`);
 }

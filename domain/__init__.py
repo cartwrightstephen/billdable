@@ -4047,7 +4047,10 @@ def update_payer(state: dict[str, Any], payer_id: str, updates: dict[str, Any], 
         clean["client_type"] = "gc" if clean["role"] == "GC" else "owner"
     takes = client_takes({"takes_payapps": clean["takes_payapps"]} if "takes_payapps" in clean else payer)
     if takes != "portal" and "takes_payapps" in clean:
-        clean["portal_name"] = clean["portal_url"] = None   # a portal's name and link go with it
+        for k in ("portal_name", "portal_url"):   # a portal's name and link go with it
+            clean.pop(k, None)
+            if payer.get(k):
+                clean[k] = None
         errors.pop("portal_url", None)
     elif takes == "portal" and not (clean["portal_name"] if "portal_name" in clean else payer.get("portal_name")):
         errors["portal_name"] = "Enter the portal's name, like Textura."

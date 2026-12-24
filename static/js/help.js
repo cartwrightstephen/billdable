@@ -64,6 +64,7 @@ export const FIELD_HELP = {
   "job_notes": "Anything to keep with the job, like a gate code or who to call. The supporting documents each pay app needs are set in the Client playbook.",
   "customer_name": "The name you know them by. A new job for the same name, in any case, goes to this client.",
   "follow_up_days": "Days to wait after sending before a follow-up is due. Set it to the client's normal payment window. Blank goes back to 7.",
+  "takes_payapps": "Where this client wants pay apps: your email, a portal like Textura, Procore or GCPay, or paper. Review & send leads with it. You can still email one.",
   "payapp_due_day": "The day of the month their pay apps are due by, if the contract sets one. Leave it blank if not.",
   "usual_retainage": "The retainage a new job for this client starts at. Blank: 10% for a general contractor, a public agency or another subcontractor, none for an owner or homeowner.",
   "usual_approval_days": "How long this client usually takes to pay after a pay app is sent. Sets the expected date on the calendar. Blank goes back to 14.",

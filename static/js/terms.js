@@ -34,7 +34,7 @@ export function termText(text, s = style) {
 // ("Approve send" read like an order). Codes not listed fall back to their words.
 export const ACTION_WORDS = {
   job_paperwork: "Supporting documents changed",
-  approve_send: "Pay app sent", draft_invoice: "Pay app drafted", record_progress: "Progress recorded",
+  approve_send: "Pay app sent", submitted_another_way: "Pay app submitted another way", submission_proof: "Proof it was submitted", draft_invoice: "Pay app drafted", record_progress: "Progress recorded",
   draft_replaced: "Draft replaced", draft_kept: "Draft kept as it was", draft_skipped: "Draft replaced", void_draft: "Draft deleted", void_sent: "Pay app pulled back",
   match_payment: "Payment recorded", short_pay: "Short pay accepted", retainage_paid: "Held-back money received",
   chase_retainage: "Asked for held-back money", follow_up: "Follow-up sent", contact_noted: "Conversation logged",
