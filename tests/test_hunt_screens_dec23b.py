@@ -91,8 +91,22 @@ class Repeats(SentAgain):
             status, got = self.save(path, {"amount_cents": 100_000, "reference": ""}, "payment-0001")
             self.assertEqual((status, got.get("repeated")), (200, expected), got)
         self.assertEqual([p["amount_cents"] for p in self.state()["jobs"][0]["payments"]], [100_000])
-        self.save(path, {"amount_cents": 100_000, "reference": ""}, "payment-0002")
-        self.assertEqual(len(self.state()["jobs"][0]["payments"]), 2, "a second check for the same amount")
+
+    def test_a_second_equal_payment_is_asked_about_then_recorded_once(self):
+        self.request("POST", f"/api/jobs/{self.job}/sov-progress", {"done": {self.state()["jobs"][0]["sov"]["lines"][0]["id"]: "0.5"}}, cookie=self.owner)
+        self.edit(lambda s: s["jobs"][0]["invoices"][0].update(status="sent"))
+        path, body = f"/api/jobs/{self.job}/match-payment", {"amount_cents": 100_000, "reference": ""}
+        self.save(path, body, "payment-0001")
+        count = lambda: len(self.state()["jobs"][0]["payments"])
+        status, got = self.save(path, body, "payment-0002")
+        self.assertEqual((status, got.get("same_payment"), got.get("repeated"), count()), (409, True, None, 1), got)
+        self.assertIn("is already recorded on", got["error"])
+        status, got = self.save(path, {**body, "separate": True}, "payment-0002")   # It's another payment
+        self.assertEqual((status, got.get("repeated"), count()), (200, None, 2), "a second check for the same amount")
+        # The answer to that one was lost: Record again, with the question answered or not, is that save.
+        for again in (body, {**body, "separate": True}):
+            status, got = self.save(path, again, "payment-0002")
+            self.assertEqual((status, got.get("repeated"), got.get("same_payment"), count()), (200, True, None, 2), got)
 
     def test_a_job_record_is_saved_once(self):
         for _ in range(2):

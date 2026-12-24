@@ -49,9 +49,10 @@ export default async function ({ browser, BASE, step, errors }) {
 
   await step("A payment whose answer was lost says it couldn't be confirmed, and Record again doesn't record it twice", async () => {
     const { p, elm } = await company();
-    const inv = await sentPayApp(p, elm);
+    await sentPayApp(p, elm);
     await p.goto(`${BASE}/jobs/${elm}`);
-    await p.locator('[data-action="record-payment"], [data-action="toggle-form"][data-form="match"]').first().click();
+    const open = () => p.locator('[data-action="record-payment"], [data-action="toggle-form"][data-form="match"]').first().click();
+    await open();
     const form = p.locator('[data-form-key="match"]');
     await form.waitFor();
     await p.fill("#match-amt", "1000");
@@ -64,8 +65,21 @@ export default async function ({ browser, BASE, step, errors }) {
     await form.locator('[data-action="match"]').click();
     await toast(p, TWICE);
     assert.deepEqual(await paid(), [100_000]);
-    // A second one of the same amount, on purpose, is another payment.
-    await ok(p, `/api/jobs/${elm}/match-payment`, { amount_cents: 100_000, reference: "", invoice_id: inv });
+    // A second one of the same amount is asked about, and recorded once a person says it is another payment.
+    await form.waitFor({ state: "detached" });
+    await open();
+    await p.fill("#match-amt", "1000");
+    await form.locator('[data-action="match"]').click();
+    const asked = p.locator("dialog.confirm-dialog[open]", { hasText: "is already recorded on" });
+    await asked.waitFor();
+    assert.equal((await paid()).length, 1);
+    await loseAnswer(p, "**/match-payment");   // and that answer lost too: Record again asks nothing and records nothing more
+    await asked.getByRole("button", { name: "It's another payment" }).click();
+    await toast(p, UNSURE);
+    assert.equal((await paid()).length, 2);
+    await form.locator('[data-action="match"]').click();
+    await toast(p, TWICE);
+    assert.equal(await asked.count(), 0);
     assert.equal((await paid()).length, 2);
     await p.context().close();
   });

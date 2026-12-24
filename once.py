@@ -29,8 +29,8 @@ ID_RE = re.compile(r"[A-Za-z0-9-]{8,64}")
 
 STILL_SAVING = "Duracash is still working on your first try. Wait a moment, then save again."
 FIRST_SAVED = "Your first try was saved, without any changes you made after it. Check what was saved before you save this one too."
-# What a page adds when it sends the same thing again after a question ("Record it anyway?"): not a change.
-ANSWERS = {"over_ok", "looked_at"}
+# What a page adds when it sends the same thing again after a question ("Record it anyway?", "It's another payment"): not a change.
+ANSWERS = {"over_ok", "looked_at", "separate"}
 # Never summed: the sum is kept in the company's state and its backups, and one of a password, made
 # this fast, would let anyone holding those guess it past the account's own slow hash (Reset asks for one).
 SECRETS = {"password"}
