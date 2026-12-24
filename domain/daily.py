@@ -409,11 +409,13 @@ def _may_file(job: dict[str, Any], rec: dict[str, Any], actor: str) -> bool:
                    for packet in packets for item in packet or [] for a in item.get("attachments") or [])
 
 
-def clean_record_entries(job: dict[str, Any], raw: Any, actor: str = "", report: dict[str, list] | None = None) -> list[dict[str, Any]]:
+def clean_record_entries(job: dict[str, Any], raw: Any, actor: str = "", report: dict[str, list] | None = None,
+                         hidden: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """The form's document sections, checked: one entry per filled row, each with what its records
     will hold. Errors land under the row's own box (invoices_amount_0). Changes nothing. With report,
     a file the form can't file doesn't stop the save: this person's own already filed goes in
-    report["already_saved"], any other in report["not_added"]; without it, it is refused."""
+    report["already_saved"], any other in report["not_added"]; without it, it is refused. A row whose
+    note is hidden from this person (hidden) comes without it, and is still that row."""
     from domain import RECORD_KINDS, _refuse
     import sov
     records = {r["id"]: r for r in job.get("records", [])}
@@ -482,14 +484,16 @@ def clean_record_entries(job: dict[str, Any], raw: Any, actor: str = "", report:
                 clean["note"] = f"Hours: {sov.fmt_qty(hours)}"
         elif section == "conversation":
             said = " ".join(_text(entry.get("text"), 500, name("text"), "What was said").split())
-            if not said and not attachments:
+            unseen = clean["record_id"] in (hidden or {})
+            if not said and not attachments and not unseen:
                 continue
-            if not said:
+            if not said and not unseen:
                 _refuse("", {name("text"): "Enter what was said, like \"Check goes out Friday\"."})
             # On Edit, a conversation saved before keeps its date as it was, even one gone by.
             day = _next_on(job, entry.get("next_on"), name("next_on"), saved=bool(entry.get("record_id")))
             clean["note"] = said + (f" Check again {day.isoformat()}." if day else "")
-            clean["conversation"] = {"text": said, "day": day}
+            if said:
+                clean["conversation"] = {"text": said, "day": day}
         elif section == "invoices":
             clean["title"] = _joined(text("supplier", "The supplier"), text("number", "The invoice number"))
             if entry.get("amount") not in (None, ""):
@@ -510,11 +514,11 @@ def clean_record_entries(job: dict[str, Any], raw: Any, actor: str = "", report:
                 _refuse("", {name("kind"): "Pick what kind of document this is."})
             clean["title"] = text("label", "What it is", 120)
             clean["note"] = text("note", "The note", _TEXT_MAX)
-            if not clean["title"] and not attachments:
+            if not clean["title"] and not attachments and clean["record_id"] not in (hidden or {}):
                 if not clean["note"]:
                     continue
                 _refuse("", {name("label"): "Enter what this is, like \"Rough-in inspection passed\"."})
-        if clean["title"] or clean["note"] or attachments:
+        if clean["title"] or clean["note"] or attachments or clean["record_id"] in (hidden or {}):
             out.append(clean)
     return out
 
@@ -552,7 +556,22 @@ def _record_day(body: dict[str, Any]) -> str:
     return raw
 
 
-def _apply_entry(state: dict[str, Any], job: dict[str, Any], entry: dict[str, Any], day: str, actor: str, daily_id: str) -> None:
+def _sheet_words(rec: dict[str, Any]) -> str:
+    """A time sheet's note as the form words it, from the crew or the hours saved on it."""
+    import sov
+    if rec.get("crew"):
+        return "; ".join(f"{p['name']} {sov.fmt_qty(p['hours_milli'])} h" for p in rec["crew"])
+    return f"Hours: {sov.fmt_qty(rec['hours_milli'])}" if rec.get("hours_milli") else ""
+
+
+def _keeps_note(rec: dict[str, Any], entry: dict[str, Any], hidden: dict[str, Any] | None) -> bool:
+    """An Edit never saves over a note the person editing isn't shown (profiles.hidden_records),
+    except a time sheet's that only words its crew, when the crew is sent again."""
+    return rec["id"] in (hidden or {}) and not (entry["section"] == "time_sheets" and entry["note"] and rec.get("note") == _sheet_words(rec))
+
+
+def _apply_entry(state: dict[str, Any], job: dict[str, Any], entry: dict[str, Any], day: str, actor: str, daily_id: str,
+                 hidden: dict[str, Any] | None = None) -> None:
     """Make one section's records: its fields on each file it uploaded, one record per file, or
     one record of what was typed when no file came with it."""
     from domain import _log_conversation, _payer, add_job_record, audit, utcnow
@@ -578,7 +597,7 @@ def _apply_entry(state: dict[str, Any], job: dict[str, Any], entry: dict[str, An
             if rec.get("kind") == "waiver" and entry["kind"] != "waiver":
                 rec["was_waiver"] = True   # still a waiver going out for the waiver question (edit_record)
             rec["kind"] = entry["kind"]
-            if entry["note"]:
+            if entry["note"] and (hidden or {}).get(rec["id"], {}).get("own", True):
                 rec["note"] = entry["note"]
             rec.pop("awaiting_record", None)
             rec["filed_record"] = {"by": actor}
@@ -605,7 +624,7 @@ def _crew_from_sheet(details: dict[str, Any], entries: list[dict[str, Any]]) -> 
 
 
 def save_job_record(state: dict[str, Any], job_id: str, notes: str, actor: str, body: dict[str, Any],
-                    report: dict[str, list] | None = None, gate_over: bool = False) -> dict[str, Any]:
+                    report: dict[str, list] | None = None, gate_over: bool = False, hidden: dict[str, Any] | None = None) -> dict[str, Any]:
     """What the New job record form saves: the Diary and the day's details as a daily record, when
     there are any, and one job record per file or filled section. A document alone needs no Diary;
     the day's details do. Nothing is written if any of it is refused. A file the form lists that it
@@ -617,7 +636,7 @@ def save_job_record(state: dict[str, Any], job_id: str, notes: str, actor: str, 
     report = report if report is not None else {}
     report.setdefault("already_saved", [])
     report.setdefault("not_added", [])
-    entries = clean_record_entries(job, body.get("entries"), actor, report)
+    entries = clean_record_entries(job, body.get("entries"), actor, report, hidden)
     day = _record_day(body)
     if report["already_saved"]:
         entries = [e for e in entries if e["attachments"]]
@@ -646,7 +665,7 @@ def save_job_record(state: dict[str, Any], job_id: str, notes: str, actor: str, 
         add_daily_record(state, job_id, notes, actor, at=at, details=details, gate_over=gate_over)
         daily_id = state["daily_records"][-1]["id"]
     for entry in entries:
-        _apply_entry(state, job, entry, day, actor, daily_id)
+        _apply_entry(state, job, entry, day, actor, daily_id, hidden)
     if entries and not job.get("closed"):
         _refresh_draft_gate(job, state)
     return job
@@ -823,7 +842,7 @@ def _change_kind(state: dict[str, Any], job: dict[str, Any], rec: dict[str, Any]
 
 
 def update_job_record(state: dict[str, Any], job_id: str, daily_id: str, notes: str, actor: str, body: dict[str, Any],
-                      report: dict[str, list] | None = None, answerer: Any = None) -> dict[str, Any]:
+                      report: dict[str, list] | None = None, answerer: Any = None, hidden: dict[str, Any] | None = None) -> dict[str, Any]:
     """Edit on a saved job record (Stephen, Nov 26): the same form again, with all its parts. The
     body is what New job record sends; rows that came from the saved record carry their record_id.
     The Diary and the day's details are replaced; quantities changed come off the field totals and
@@ -843,7 +862,7 @@ def update_job_record(state: dict[str, Any], job_id: str, daily_id: str, notes: 
     report = report if report is not None else {}
     report.setdefault("already_saved", [])
     report.setdefault("not_added", [])
-    entries = clean_record_entries(job, body.get("entries"), actor, report)
+    entries = clean_record_entries(job, body.get("entries"), actor, report, hidden)
     linked = {r["id"]: r for r in job.get("records", []) if r.get("daily_record_id") == daily_id and r.get("kind") != "daily"}
     for entry in entries:
         if entry["record_id"] and entry["record_id"] not in linked:
@@ -892,9 +911,9 @@ def update_job_record(state: dict[str, Any], job_id: str, daily_id: str, notes: 
             kept.add(old["id"])
             _change_kind(state, job, old, entry, actor, answerer)
             head = f"{entry['word']}: {entry['title']}" if entry["word"] and entry["title"] else entry["title"]
-            if head:
+            if head and head[:200] != (hidden or {}).get(old["id"], {}).get("label"):
                 old["label"] = head[:200]
-            if entry["note"] or entry["section"] != "photos":
+            if (entry["note"] or entry["section"] != "photos") and not _keeps_note(old, entry, hidden):
                 old["note"] = entry["note"]
             for k in ("crew", "hours_milli", "amount_cents"):
                 old.pop(k, None)
@@ -904,7 +923,11 @@ def update_job_record(state: dict[str, Any], job_id: str, daily_id: str, notes: 
                 _apply_entry(state, job, {**entry, "record_id": ""}, day, actor, daily_id)
         else:
             _apply_entry(state, job, entry, day, actor, daily_id)
-    gone = [r for rid, r in linked.items() if rid not in kept and _drop_typed_record(state, job, r, actor)]
+    off = [r for rid, r in linked.items() if rid not in kept]
+    for r in off:
+        r.pop("daily_record_id", None)
+    # A row whose text is somebody else's and hidden from this person stays on the job records on its own.
+    gone = [r for r in off if (hidden or {}).get(r["id"], {}).get("own", True) and _drop_typed_record(state, job, r, actor)]
     rec["attachments"] = [rid for rid in keep_attached if rid in kept] + [r["id"] for r in job.get("records", [])
                           if r.get("daily_record_id") == daily_id and r.get("file_ids") and r["id"] not in keep_attached]
     label = f"Diary entry {day}" + (f": {_qty_words(job, new_q)}"[:160] if new_q else "")
@@ -1010,7 +1033,7 @@ def delete_record(state: dict[str, Any], job_id: str, record_id: str, actor: str
 
 
 def update_record(state: dict[str, Any], job_id: str, record_id: str, actor: str, body: dict[str, Any],
-                  report: dict[str, list] | None = None, answerer: Any = None) -> dict[str, Any]:
+                  report: dict[str, list] | None = None, answerer: Any = None, hidden: dict[str, Any] | None = None) -> dict[str, Any]:
     """Edit on a record that isn't a diary entry (Nov 27 audit): the New job record form with that
     record's own section, filled in. body is what that form sends: {entries: [one row carrying
     record_id], date}. The label, kind and note change as edit_record changes them (a lien waiver
@@ -1024,7 +1047,7 @@ def update_record(state: dict[str, Any], job_id: str, record_id: str, actor: str
     report = report if report is not None else {}
     report.setdefault("already_saved", [])
     report.setdefault("not_added", [])
-    entries = clean_record_entries(job, body.get("entries"), actor, report)
+    entries = clean_record_entries(job, body.get("entries"), actor, report, hidden)
     if not entries:
         _refuse("", {"entries": "Fill in the record, or Delete it from the job records."})
     if len(entries) > 1 or entries[0]["record_id"] != record_id:
@@ -1033,7 +1056,9 @@ def update_record(state: dict[str, Any], job_id: str, record_id: str, actor: str
     head = f"{entry['word']}: {entry['title']}" if entry["word"] and entry["title"] else entry["title"]
     label = (head or rec.get("label") or "")[:120]
     note = entry["note"] if (entry["note"] or entry["section"] != "photos") else None
-    edit_record(state, job_id, record_id, label, entry["kind"], actor, note, answerer=answerer)
+    if note is not None and not _keeps_note(rec, entry, hidden):
+        hidden = None
+    edit_record(state, job_id, record_id, label, entry["kind"], actor, note, answerer=answerer, hidden=hidden)
     for k in ("crew", "hours_milli", "amount_cents"):
         rec.pop(k, None)
     rec.update(entry["extra"])

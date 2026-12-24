@@ -105,8 +105,11 @@ def check_audit(state: dict[str, Any]) -> dict[str, Any]:
 
 
 def audit(state: dict[str, Any], job_id: str, action: str, detail: str, actor: str = "duracash",
-          record: tuple[str, Any] | None = None) -> None:
-    """Add a row. `record` is (where, the signature record) for a row about a signature."""
+          record: tuple[str, Any] | None = None, about: dict[str, Any] | None = None) -> None:
+    """Add a row. `record` is (where, the signature record) for a row about a signature. `about` is
+    for a row that quotes a job record: {"record_id", and "private" when its text takes "See payroll
+    and sensitive documents" to read}, which profiles.readable_audit goes by. They say how a row is
+    shown, not what happened, so the chain doesn't cover them."""
     rows = state.setdefault("audit", [])
     prev = rows[-1].get("hash", "") if rows else ""
     row = {
@@ -121,5 +124,7 @@ def audit(state: dict[str, Any], job_id: str, action: str, detail: str, actor: s
     }
     if record is not None:
         row["record"], row["record_sha256"] = record[0], record_sha256(record[1])
+    if about:
+        row.update({k: about[k] for k in ("record_id", "private") if about.get(k)})
     row["hash"] = _keyed_hash(prev, row)
     rows.append(row)

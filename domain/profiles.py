@@ -147,8 +147,28 @@ def may_send_again(user: dict[str, Any], email: dict[str, Any] | None, state: di
     return not need or has_perm(user, need, state)
 
 
+# What a sensitive record or Inbox item is called where its own first line would have been its title.
+CLOSED_TITLES = {"payroll": "Certified payroll", "waiver": "Lien waiver", "contract": "Contract", "ticket": "Time sheet"}
+
+
 def _sensitive_record(record: dict[str, Any]) -> bool:
     return record.get("kind") in SENSITIVE_KINDS or (record.get("kind") == "ticket" and record.get("ticket_type") in SENSITIVE_TICKETS)
+
+
+def _filed_sensitive(item: dict[str, Any]) -> bool:
+    """An Inbox item somebody filed as a sensitive kind, now or before an Undo (which keeps filed_kind)."""
+    return item.get("filed_kind") in SENSITIVE_KINDS or (item.get("filed_kind") == "ticket" and item.get("filed_ticket_type") in SENSITIVE_TICKETS)
+
+
+def sensitive_item(item: dict[str, Any]) -> bool:
+    return item.get("kind") in SENSITIVE_KINDS or _filed_sensitive(item)
+
+
+def closed_title(row: dict[str, Any]) -> str:
+    """The title of a sensitive record or Inbox item that has no subject and no file: its kind."""
+    kind = next((k for k in (row.get("filed_kind"), row.get("kind")) if k in SENSITIVE_KINDS), "")
+    sheet = "time_sheet" in (row.get("filed_ticket_type"), row.get("ticket_type")) or (row.get("filed_kind") == "ticket" and "filed_ticket_type" not in row)
+    return CLOSED_TITLES["ticket" if sheet else kind] if sheet or kind else "Private"
 
 
 def sensitive_file_ids(state: dict[str, Any]) -> set[str]:
@@ -162,11 +182,12 @@ def sensitive_file_ids(state: dict[str, Any]) -> set[str]:
             if _sensitive_record(record):
                 out.update(str(f) for f in record.get("file_ids") or [])
     for item in state.get("inbox", []):
-        if item.get("kind") in SENSITIVE_KINDS or item.get("filed_kind") in SENSITIVE_KINDS:
+        if sensitive_item(item):
             out.update(str(f) for f in item.get("file_ids") or [])
     # A field app's time sheets, waiting or imported (field_import.py).
     out.update(str(e.get("file_id")) for e in state.get("field_imports") or [])
-    out.update(str(f.get("id")) for f in state.get("files", []) if f.get("time_sheets"))   # and one long off its list
+    out.update(str(f.get("id")) for f in state.get("files", []) if f.get("time_sheets")   # and one long off its list
+               or f.get("sensitive"))   # on a job since deleted (keep_closed)
     # Jobs, Compliance: a W-9 or certified payroll (compliance.SENSITIVE_TYPES) is as private as
     # payroll on a job record, by /api/files/<id>, the compliance tab's own link and the export.
     import compliance
@@ -176,26 +197,221 @@ def sensitive_file_ids(state: dict[str, Any]) -> set[str]:
     return out
 
 
+def _typed_sheet(record: dict[str, Any]) -> bool:
+    """A time sheet typed on the form, with no file and nothing from the Inbox: its note is only its
+    crew and hours in words, which the diary and its Edit show everyone."""
+    return record.get("kind") == "ticket" and not (record.get("file_ids") or record.get("inbox_id") or record.get("private"))
+
+
+def _same_words(note: Any, text: Any) -> bool:
+    """Whether a record's note holds its Inbox item's own text: all of it, or a line of it."""
+    note, text = str(note or "").strip(), str(text or "")[:5000]   # as much as a record takes (importer.file_item)
+    return bool(note) and (note == text.strip() or any(len(line.strip()) >= 8 and line.strip() in note for line in text.splitlines()))
+
+
+def private_rows(state: dict[str, Any]) -> tuple[dict[str, dict], dict[str, dict]]:
+    """The job records and the Inbox items, by id, whose text takes "sensitive_docs" to read:
+    - a record of a sensitive kind, one whose Inbox item was filed as one, one filed by somebody the
+      item was hidden from ("private"), and one whose file is closed and whose note is that file's
+      own text. A note a person typed on an ordinary record stays readable, whatever its file is called;
+    - an item that is or was filed as a sensitive kind, or whose file is closed."""
+    closed = sensitive_file_ids(state)
+    held = lambda row: any(str(f) in closed for f in row.get("file_ids") or [])
+    inbox = {str(i.get("id")): i for i in state.get("inbox", [])}
+    items = {k: i for k, i in inbox.items() if sensitive_item(i) or held(i)}
+    records = {}
+    for job in state.get("jobs", []):
+        for r in job.get("records", []):
+            item = inbox.get(str(r.get("inbox_id") or ""))
+            if _sensitive_record(r) and not _typed_sheet(r):
+                if item:   # filed as a time sheet before its item kept the type
+                    items[str(item["id"])] = item
+            elif not (r.get("private") or (item and (_filed_sensitive(item) or (r.get("kind") != "daily" and held(r) and _same_words(r.get("note"), item.get("text")))))):
+                continue
+            records[str(r.get("id"))] = r
+    return records, items
+
+
+def _first_lines(state: dict[str, Any], records: dict[str, dict], items: dict[str, dict]) -> tuple[dict[str, str], dict[str, str]]:
+    """Titles saved before they were the kind's name (closed_title): the first line of a private
+    item's text, as records and pages cut it. ({cut line: title}, {record id: title})."""
+    lines: dict[str, str] = {}
+    for item in items.values():
+        first = (str(item.get("text") or "").strip().splitlines() or [""])[0].strip()
+        if first and not item.get("subject") and not item.get("file_ids"):
+            lines.update({first[:n].strip(): closed_title(item) for n in (80, 100, 120)})
+    return lines, {k: closed_title(r) if _sensitive_record(r) else lines[str(r["label"])] for k, r in records.items() if str(r.get("label")) in lines}
+
+
+def hidden_records(user: dict[str, Any], state: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The records whose note this person is not shown, for an edit (which keeps what it says):
+    {id: {"label": the title they are shown, "own": whether they closed it themselves}}."""
+    if has_perm(user, "sensitive_docs", state):
+        return {}
+    records, items = private_rows(state)
+    titles = _first_lines(state, records, items)[1]
+    return {k: {"label": titles.get(k, r.get("label")), "own": _closed_by(r, user)} for k, r in records.items() if r.get("note")}
+
+
+def hidden_item(user: dict[str, Any], state: dict[str, Any], item_id: str) -> bool:
+    """Whether an Inbox item's text is hidden from this person, who didn't close it themselves."""
+    item = private_rows(state)[1].get(item_id)
+    return bool(item) and not has_perm(user, "sensitive_docs", state) and not _closed_by(item, user)
+
+
+# ---------- who closed it: only they, or someone with the permission, may open it again ----------
+
+def _closed_by(row: dict[str, Any], user: dict[str, Any]) -> bool:
+    return bool(user.get("id")) and row.get("closed_by") == user["id"]
+
+
+def closed_now(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """What is closed, for a change to be held against (reopened, note_who_closed):
+    {"record:ID" | "item:ID" | "file:ID": {"by": the user ids that closed it, "note": a record's note}}."""
+    records, items = private_rows(state)
+    out: dict[str, dict[str, Any]] = {f"file:{f}": {"by": set()} for f in sensitive_file_ids(state)}
+    for what, rows in (("record", records), ("item", items)):
+        for k, row in rows.items():
+            by = str(row.get("closed_by") or "")
+            out[f"{what}:{k}"] = {"by": {by}, "note": row.get("note")}
+            for f in row.get("file_ids") or []:
+                if f"file:{f}" in out:
+                    out[f"file:{f}"]["by"].add(by)
+    return out
+
+
+def reopened(before: dict[str, dict], state: dict[str, Any], user: dict[str, Any]) -> bool:
+    """Whether the change opened something closed that this person didn't close themselves. A
+    record that is gone opened nothing."""
+    now, mine = closed_now(state), {str(user.get("id") or "nobody")}
+    there = {f"record:{r.get('id')}" for job in state.get("jobs", []) for r in job.get("records", [])}
+    return any(k not in now and was["by"] != mine for k, was in before.items() if not k.startswith("record:") or k in there)
+
+
+def note_who_closed(before: dict[str, dict], state: dict[str, Any], user: dict[str, Any]) -> None:
+    """Keep the id (a name can be changed by anyone) of the person a change closed a record or an
+    Inbox item by, so they can put their own mistake right. What came from something closed already
+    stays with whoever closed that, and a note somebody else has written on since is nobody's own."""
+    me = str(user.get("id") or "")
+    mine = lambda key: before.get(key, {}).get("by") == {me or "nobody"}
+    if not has_perm(user, "sensitive_docs", state):
+        # Their own upload, whose record they have just changed back: the Inbox item says so too, or
+        # its file and text would stay closed.
+        inbox = {i.get("id"): i for i in state.get("inbox", [])}
+        for job in state.get("jobs", []):
+            for r in job.get("records", []):
+                item = inbox.get(r.get("inbox_id"))
+                if item and _filed_sensitive(item) and not _sensitive_record(r) and mine(f"record:{r['id']}") and mine(f"item:{item['id']}"):
+                    item["filed_kind"], item["filed_ticket_type"] = r.get("kind"), r.get("ticket_type", "")
+    records, items = private_rows(state)
+    for what, rows in (("item", items), ("record", records)):
+        for k, row in rows.items():
+            was = before.get(f"{what}:{k}")
+            if was is None:
+                source = [before[s] for s in [f"item:{row.get('inbox_id')}", *(f"file:{f}" for f in row.get("file_ids") or [])] if s in before]
+                row["closed_by"] = me if all(s["by"] == {me} for s in source) else ""
+            elif row.get("closed_by") not in ("", None, me) and row.get("note") != was["note"]:
+                row["closed_by"] = ""
+    for job in state.get("jobs", []):
+        for r in job.get("records", []):
+            if "closed_by" in r and str(r.get("id")) not in records:
+                r.pop("closed_by")
+    for i in state.get("inbox", []):
+        if "closed_by" in i and str(i.get("id")) not in items:
+            i.pop("closed_by")
+
+
+def others_time_sheet(user: dict[str, Any], state: dict[str, Any], item_id: str) -> bool:
+    """Whether Undo on this Inbox item would take off a time sheet, or a record made sensitive after
+    it was filed, that somebody else saved."""
+    if has_perm(user, "sensitive_docs", state):
+        return False
+    item = next((i for i in state.get("inbox", []) if i.get("id") == item_id), None) or {}
+    ids = set(item.get("record_ids") or [])
+    return any(_sensitive_record(r) and not _closed_by(r, user) and item.get("filed_kind") not in SENSITIVE_KINDS
+               for job in state.get("jobs", []) for r in job.get("records", []) if r.get("id") in ids)
+
+
+def keep_item_closed(state: dict[str, Any], records: list[dict[str, Any]]) -> None:
+    """These records are going (Undo, a deleted job): the Inbox items they came from keep the
+    sensitive kind they had, so neither the text nor the file opens with the record gone."""
+    inbox = {i.get("id"): i for i in state.get("inbox", [])}
+    for r in records:
+        item = inbox.get(r.get("inbox_id"))
+        if item and _sensitive_record(r) and not _filed_sensitive(item):
+            item["filed_kind"], item["filed_ticket_type"] = r["kind"], r.get("ticket_type", "")
+
+
+def keep_closed(state: dict[str, Any], job: dict[str, Any]) -> None:
+    """Before a job is deleted: its sensitive files, which stay, are marked on their own entry."""
+    closed = sensitive_file_ids(state)
+    on_job = {str(f) for r in job.get("records", []) for f in r.get("file_ids") or []} | {str(job.get("contract_file_id") or "")}
+    for meta in state.get("files", []):
+        if str(meta.get("id")) in on_job & closed:
+            meta["sensitive"] = True
+    keep_item_closed(state, job.get("records", []))
+
+
+# ---------- reading ----------
+
+_NOTE_CHANGED = re.compile(r"^(.*? changed the note on '.*?') from '.*' to '.*'\.$", re.DOTALL)
+_QUOTING = {"import_filed", "add_record", "edit_record", "record_filed", "contact_noted"}   # audit rows that quote a record
+
+
+def _as_said(record: dict[str, Any]) -> str:
+    """A conversation's note without the date to check again that follows what was said."""
+    return re.sub(r" Check again \d{4}-\d\d-\d\d\.$", "", str(record.get("note") or ""))
+
+
+def readable_audit(state: dict[str, Any]) -> list[dict[str, Any]]:
+    """The audit rows as someone without "sensitive_docs" may read them. The saved rows are chained
+    (domain/trail.py) and never rewritten: what a private record's note said is left out of a copy.
+    A row about a changed note names its record since Dec 24; an older one doesn't, so what it
+    quotes is always left out."""
+    rows = state.get("audit", [])
+    records, items = private_rows(state)
+    lines = _first_lines(state, records, items)[0]
+    titled = re.compile(r"(?<!\w)(?:" + "|".join(re.escape(x) for x in sorted(lines, key=len, reverse=True)) + r")(?!\w)") if lines else None
+    private = set(records) | {a["record_id"] for a in rows if a.get("private") and a.get("record_id")}
+    said: dict[str, list[str]] = {}   # what a conversation since closed said, by job
+    for job in state.get("jobs", []):
+        for r in job.get("records", []):
+            if str(r.get("id")) in records and len(_as_said(r)) >= 8:
+                said.setdefault(job["id"], []).append(_as_said(r)[:500])
+
+    def read(row: dict[str, Any]) -> dict[str, Any]:
+        if row.get("action") not in _QUOTING:
+            return row
+        text = was = str(row.get("detail") or "")
+        if row["action"] == "edit_record" and " changed the note on '" in text and (row.get("private") or not row.get("record_id") or row["record_id"] in private):
+            hit = _NOTE_CHANGED.match(text)
+            text = f"{hit.group(1) if hit else 'The note on a record was changed'}. What it said is hidden."
+        if row["action"] == "contact_noted":
+            for note in said.get(row.get("job_id"), []):
+                text = text.replace(note, "(hidden)")
+        if titled:
+            text = titled.sub(lambda m: lines[m.group(0)], text)
+        return row if text == was else {**row, "detail": text, "hidden": True}
+
+    return [read(a) for a in rows]
+
+
 def hide_sensitive_text(payload: Any, state: dict[str, Any]) -> Any:
     """`payload` (a page's data) as someone without "sensitive_docs" may see it (H2):
-    - without the text of a payroll, time sheet, waiver or contract record or Inbox item: an
-      uploaded .txt or .csv puts its contents there (a record's note, an item's text);
+    - without the text of a payroll, time sheet, waiver or contract record or Inbox item
+      (private_rows): an uploaded .txt or .csv puts its contents there (a record's note, an item's
+      text), and one with no subject or file was titled by its first line;
+    - without what the audit trail quotes of them, where the payload is the whole company (an export);
     - with the client pages' addresses (/p/...) cut from the emails' copies (the Outbox): a
       client's page serves the files sent with the pay app, signed waivers and certified payroll
       among them, to whoever holds the address.
     Returns a copy where something is hidden; what it shares with `payload` is left as it was."""
     import domain
-    # By its files as well as its kind: a time sheet's Inbox item is a plain "ticket", and a payroll
-    # record changed to a note keeps its file closed through the item it came from. The text is
-    # that file's contents either way, so it is hidden wherever the file can't be opened.
-    closed = sensitive_file_ids(state)
-
-    def private(row: dict[str, Any]) -> bool:
-        return any(str(f) in closed for f in row.get("file_ids") or [])
-
-    records = {str(r.get("id")) for job in state.get("jobs", []) for r in job.get("records", []) if _sensitive_record(r) or private(r)}
-    items = {str(i.get("id")) for i in state.get("inbox", [])
-             if i.get("kind") in SENSITIVE_KINDS or i.get("filed_kind") in SENSITIVE_KINDS or private(i)}
+    records, items = private_rows(state)
+    lines, titles = _first_lines(state, records, items)
+    said = {_as_said(r) for r in records.values() if r.get("note")}
+    if payload is state:
+        payload = {**state, "audit": readable_audit(state)}
 
     def walk(value: Any) -> Any:
         if isinstance(value, list):
@@ -208,8 +424,20 @@ def hide_sensitive_text(payload: Any, state: dict[str, Any]) -> Any:
         rid = str(value.get("id") or "")
         if rid in records and out.get("note"):
             out["note"], out["hidden"] = "", True
+        if rid in titles and out.get("label"):
+            out["label"] = titles[rid]
         if rid in items and out.get("text"):
+            if "subject" in out and not out["subject"] and not out.get("file_ids"):
+                out["subject"] = closed_title(items[rid])   # what the page titles it by
             out["text"], out["hidden"] = "", True
+            if out.get("amounts"):
+                out["amounts"] = []   # read from that text
+        if rid in items and out.get("title") in lines:
+            out["title"] = lines[out["title"]]
+        if value.get("record_id") in titles and out.get("name") in lines:
+            out["name"] = titles[value["record_id"]]
+        if isinstance(out.get("last_contact"), dict) and out["last_contact"].get("text") in said:
+            out["last_contact"]["text"] = "(hidden)"
         return out
 
     return walk(payload)

@@ -3538,7 +3538,11 @@ def today_rows(state: dict[str, Any], now: datetime | None = None, today: date |
         job = jobs.get(item.get("suggested_job_id"))
         if job and not item.get("says_done_job_id"):
             # item_kind: the kind the Inbox guessed, which the row shows and lets you change before filing.
-            add(6, "inbox", job, "Inbox", "", (item.get("subject") or item.get("text") or "An item").split("\n")[0][:100], "Add to This Job",
+            from . import profiles
+            # Payroll or a contract with no subject is named by its file or its kind, not by its text.
+            named = (next((f.get("name") for f in state.get("files", []) if f.get("id") in (item.get("file_ids") or [])), "") or profiles.closed_title(item)) \
+                if profiles.sensitive_item(item) else item.get("text")
+            add(6, "inbox", job, "Inbox", "", (item.get("subject") or named or "An item").split("\n")[0][:100], "Add to This Job",
                 "/communications", item_id=item.get("id", ""), note=item.get("match_reason") or "", item_kind=item.get("kind") or "note")
     # What the job records should have and don't (Stephen, Nov 26): a business day with no job
     # record on a job being worked, and a signed change order with no work recorded against it.
@@ -6290,10 +6294,13 @@ def _keep_the_waiver_question(state: dict[str, Any], job: dict[str, Any], rec: d
 
 
 def edit_record(state: dict[str, Any], job_id: str, record_id: str, label: str, kind: str, actor: str = "owner",
-                note: str | None = None, answerer: "Answerer | None" = None) -> dict[str, Any]:
+                note: str | None = None, answerer: "Answerer | None" = None,
+                hidden: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     """Fix a record's label or kind (a supplier invoice filed as a pay app, a photo read as a note) (R5-07),
     or its note (what a client said on a conversation). note None leaves it as it is. The audit row
-    keeps what the note said. Paperwork it is attached to keeps it; the draft's paperwork check runs again.
+    keeps what the note said, marked for profiles.readable_audit to leave out when the record is
+    private. hidden (profiles.hidden_records): the records whose note this person isn't shown; theirs
+    stays as it is, whatever was sent. Paperwork it is attached to keeps it; the draft's paperwork check runs again.
     A lien waiver stays one for the waiver question whatever it is called since (was_waiver); changing
     the kind of one that is going out is for someone who can answer it (_keep_the_waiver_question)."""
     job = _job(state, job_id)
@@ -6305,6 +6312,12 @@ def edit_record(state: dict[str, Any], job_id: str, record_id: str, label: str, 
         raise GateError("A record needs a label.", fields={"label": "Enter what this is."})
     if kind not in RECORD_KINDS:
         raise GateError("Pick what kind of record this is.", fields={"kind": "Pick a kind."})
+    if record_id in (hidden or {}):
+        note = None
+        if label == str(hidden[record_id]["label"] or "")[:120]:
+            label = rec["label"]   # the title they were shown stands for this one
+    from . import profiles
+    private = record_id in profiles.private_rows(state)[0]
     before = (rec["label"], rec["kind"])
     if kind != rec["kind"] and _was_waiver(rec):
         _keep_the_waiver_question(state, job, rec, actor, answerer)
@@ -6313,13 +6326,14 @@ def edit_record(state: dict[str, Any], job_id: str, record_id: str, label: str, 
     rec["label"], rec["kind"] = label, kind
     if kind != "ticket":
         rec.pop("ticket_type", None)  # only a ticket is a delivery ticket or a time sheet (domain/daily.py)
+    about = {"record_id": record_id, "private": private or record_id in profiles.private_rows(state)[0]}
     if before != (label, kind):
-        audit(state, job_id, "edit_record", f"{actor} changed the record '{before[0]}' ({before[1]}) to '{label}' ({kind}).", actor)
+        audit(state, job_id, "edit_record", f"{actor} changed the record '{before[0]}' ({before[1]}) to '{label}' ({kind}).", actor, about=about)
     if note is not None:
         was, note = rec.get("note", ""), note.strip()[:RECORD_NOTE_MAX]
         if note != was:
             rec["note"] = note
-            audit(state, job_id, "edit_record", f"{actor} changed the note on '{label}' from '{was[:500]}' to '{note[:500]}'.", actor)
+            audit(state, job_id, "edit_record", f"{actor} changed the note on '{label}' from '{was[:500]}' to '{note[:500]}'.", actor, about=about)
     if not job.get("closed"):
         _refresh_draft_gate(job, state)
     return job
@@ -6860,6 +6874,8 @@ def delete_job(state: dict[str, Any], job_id: str, actor: str = "owner") -> None
     if not can_delete_job(job):
         raise GateError(f"{job['name']} has pay apps or payments, so it can't be deleted. Finish it instead.")
     drafts = len(job.get("invoices") or [])
+    from . import profiles
+    profiles.keep_closed(state, job)
     state["jobs"] = [j for j in state["jobs"] if j["id"] != job_id]
     state["daily_records"] = [r for r in state.get("daily_records", []) if r.get("job_id") != job_id]
     had = f"{drafts} deleted draft{'s' if drafts != 1 else ''}" if drafts else "no pay apps"

@@ -1672,6 +1672,8 @@ class Handler(BaseHTTPRequestHandler):
         with company_lock(user["company_id"]):
             state = load_company(user["company_id"])
             rows = state.get(key, [])
+            if key == "audit" and not has_perm(user, "sensitive_docs", state):
+                rows = profiles.readable_audit(state)   # without what payroll's note said (H2)
             if key == "audit" and (q.get("who") or [""])[0] == "people":
                 rows = [r for r in rows if r.get("actor") != domain.APP_ACTOR]   # without the app's own entries (round 1, item 14)
             page = domain.page(rows, offset, limit, (q.get("job") or [""])[0])
@@ -1945,6 +1947,8 @@ class Handler(BaseHTTPRequestHandler):
         if not any(j["id"] == job_id for j in state["jobs"]):
             self._json(404, {"error": "Job not found."})
             return
+        if not has_perm(user, "sensitive_docs", state):
+            state = {**state, "audit": profiles.readable_audit(state)}   # what payroll's note said, too (H2)
         self._json(200, domain.timeline_page(state, job_id, offset, limit))
 
     def _g_export(self, m, user) -> None:
@@ -2752,7 +2756,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _m_import_text(self, state: dict, m, ctx: "Ctx") -> None:
         file_now = (parse_qs(urlparse(self.path).query).get("file") or [""])[0] == "1"
-        self._import_text(state, ctx.body, ctx.actor if file_now else None)
+        _stays_private(ctx, state, lambda: self._import_text(state, ctx.body, ctx.actor if file_now else None))
 
     def _m_inbox(self, state: dict, m, ctx: "Ctx") -> None:
         item_id, verb, body, actor = m.group(1), m.group(2), ctx.body, ctx.actor
@@ -2763,18 +2767,21 @@ class Handler(BaseHTTPRequestHandler):
             raise domain.GateError("Filing a text needs the permission to edit company details, client settings and connections. Ask an owner.")
         # Filing and un-filing change a file's kind, so neither may open payroll to everybody
         # (filed as payroll, undone, filed again as a note), as an edit of the record may not.
+        hidden = profiles.hidden_item(ctx.user, state, item_id)
         if verb == "file":
-            _stays_private(ctx, state, lambda: importer.file_item(state, item_id, _text(body, "job_id"), _text(body, "kind"), actor))
+            _stays_private(ctx, state, lambda: importer.file_item(state, item_id, _text(body, "job_id"), _text(body, "kind"), actor, hidden=hidden))
         elif verb == "dismiss":
             importer.dismiss_item(state, item_id, actor)
         elif verb == "undo":
+            if profiles.others_time_sheet(ctx.user, state, item_id):
+                raise domain.GateError(NOT_YOURS_TO_OPEN)
             _stays_private(ctx, state, lambda: importer.undo_item(state, item_id, actor, can_pull_back=may_take(ctx.user, "void-sent", state)))
         elif verb == "mark-done":
             # Marking the work done is the Final pay app's step: it takes manage_jobs (Round 1, item 2),
             # whichever page it comes from. Without it the item can still be filed.
             if not may_take(ctx.user, "done", state):
                 raise OwnerOnly()
-            importer.file_and_mark_done(state, item_id, actor)
+            _stays_private(ctx, state, lambda: importer.file_and_mark_done(state, item_id, actor, hidden=hidden))
         else:
             raise UnknownAction()
 
@@ -3232,7 +3239,8 @@ class Handler(BaseHTTPRequestHandler):
                     notes.append(domain.file_signed_co_copy(state, job_id, signed_co, filed["record_ids"][0], actor,
                                                             signer_name=(query.get("signer") or [""])[0], signed_on=(query.get("signed_on") or [""])[0]))
 
-        status, payload = self._mutate(company_id, add, user, deliver=False)   # the snapshot as this person may see it
+        whose = Ctx(user=user, body={}, company_id=company_id, actor=actor)
+        status, payload = self._mutate(company_id, lambda st: _stays_private(whose, st, lambda: add(st)), user, deliver=False)   # the snapshot as this person may see it
         if status != 200:
             importer.discard(company_id, stored)
         else:
@@ -4600,15 +4608,19 @@ def _answerer(c: "Ctx", st: dict) -> "domain.Answerer":
                            owner=c.user.get("role", "owner") == "owner", id=str(c.user.get("id") or ""))
 
 
+NOT_YOURS_TO_OPEN = "Payroll, time sheets, lien waivers and contracts can be changed to another kind only by someone with \"See payroll and sensitive documents\"."
+
+
 def _stays_private(c: "Ctx", st: dict, change) -> dict:
-    """An edit of a job record by someone who can't open payroll and sensitive files: it can't make
-    one of those files a kind that everybody opens (payroll changed to a note, then downloaded)."""
-    if profiles.has_perm(c.user, "sensitive_docs", st):
-        return change()
-    before = profiles.sensitive_file_ids(st)
+    """An edit of a job record or an Inbox item by someone who can't open payroll and sensitive files:
+    it can't make one of those files, or the text of one with no file, a kind that everybody reads
+    (payroll changed to a note, then downloaded). What they made that kind themselves they may
+    change back, so who closed it is kept by their user id (profiles.note_who_closed)."""
+    before = profiles.closed_now(st)
     done = change()
-    if before - profiles.sensitive_file_ids(st):
-        raise domain.GateError("Payroll, time sheets, lien waivers and contracts can be changed to another kind only by someone with \"See payroll and sensitive documents\".")
+    if not profiles.has_perm(c.user, "sensitive_docs", st) and profiles.reopened(before, st, c.user):
+        raise domain.GateError(NOT_YOURS_TO_OPEN)
+    profiles.note_who_closed(before, st, c.user)
     return done
 
 
@@ -4755,7 +4767,8 @@ def _save_job_record(state: dict, job_id: str, ctx: "Ctx") -> dict:
     gone = day_pages.file_pages(state, job_id, ctx.body, ctx.user["id"], ctx.actor)
     if gone:
         ctx.reply["pages_gone"] = gone
-    return domain.save_job_record(state, job_id, _text(ctx.body, "notes"), ctx.actor, ctx.body, ctx.reply, gate_over=True)
+    return domain.save_job_record(state, job_id, _text(ctx.body, "notes"), ctx.actor, ctx.body, ctx.reply, gate_over=True,
+                                  hidden=profiles.hidden_records(ctx.user, state))
 
 
 def _queue_for_ocr(company_id: str, stored: list) -> None:
@@ -4909,9 +4922,9 @@ JOB_ACTIONS = {
     "pencil": (False, _sends("the draft", lambda h, st, j, i, c: domain.send_pencil(st, j, c.actor))),
     "pencil-response": (False, lambda h, st, j, i, c: domain.record_pencil_response(st, j, c.body.get("agreed") is True, _text(c.body, "note"), c.actor)),
     "add-evidence": (False, lambda h, st, j, i, c: domain.add_evidence(st, j, _filled(c.body, "label", "Enter what this evidence is."), _text(c.body, "kind", "note"), c.actor)),
-    "add-record": (False, lambda h, st, j, i, c: domain.add_job_record(st, j, _text(c.body, "label"), _text(c.body, "kind", "note"), _text(c.body, "note"), c.actor)),
+    "add-record": (False, lambda h, st, j, i, c: _stays_private(c, st, lambda: domain.add_job_record(st, j, _text(c.body, "label"), _text(c.body, "kind", "note"), _text(c.body, "note"), c.actor))),
     "edit-record": (True, lambda h, st, j, i, c: _stays_private(c, st, lambda: domain.edit_record(st, j, i, _text(c.body, "label"), _text(c.body, "kind"), c.actor, _text(c.body, "note") if "note" in c.body else None,
-                                                                          answerer=_answerer(c, st)))),
+                                                                          answerer=_answerer(c, st), hidden=profiles.hidden_records(c.user, st)))),
     "attach-record": (True, lambda h, st, j, i, c: domain.attach_record_to_packet(st, j, i, _text(c.body, "record_id"), c.actor, read_file=_file_reader(c.company_id, c.read_ahead),
                                                                                    looked=c.body.get("looked") is True, answer=_text(c.body, "answer"), answerer=_answerer(c, st))),
     "packet-confirm": (True, lambda h, st, j, i, c: domain.confirm_packet_item(st, j, i, c.actor, looked=c.body.get("looked") is True, read_file=_file_reader(c.company_id, c.read_ahead),
@@ -4958,9 +4971,11 @@ JOB_ACTIONS = {
     # A New job record can re-file an upload still waiting for its form, so it is held to the same rule.
     "daily-record": (False, lambda h, st, j, i, c: _stays_private(c, st, lambda: _save_job_record(st, j, c))),
     # Edit on a saved job record (Nov 26): the same form, with the rows it saved (domain.update_job_record).
-    "daily-record-edit": (True, lambda h, st, j, i, c: _stays_private(c, st, lambda: domain.update_job_record(st, j, i, _text(c.body, "notes"), c.actor, c.body, c.reply, answerer=_answerer(c, st)))),
+    "daily-record-edit": (True, lambda h, st, j, i, c: _stays_private(c, st, lambda: domain.update_job_record(st, j, i, _text(c.body, "notes"), c.actor, c.body, c.reply, answerer=_answerer(c, st),
+                                                                                                          hidden=profiles.hidden_records(c.user, st)))),
     "record-delete": (True, lambda h, st, j, i, c: domain.delete_record(st, j, i, c.actor, c.reply)),
-    "record-update": (True, lambda h, st, j, i, c: _stays_private(c, st, lambda: domain.update_record(st, j, i, c.actor, c.body, c.reply, answerer=_answerer(c, st)))),
+    "record-update": (True, lambda h, st, j, i, c: _stays_private(c, st, lambda: domain.update_record(st, j, i, c.actor, c.body, c.reply, answerer=_answerer(c, st),
+                                                                                                hidden=profiles.hidden_records(c.user, st)))),
     "attach": (True, lambda h, st, j, i, c: domain.add_packet_attachment(st, j, i, _text(c.body, "name"), c.actor, file_id=_text(c.body, "file_id"), read_file=_file_reader(c.company_id, c.read_ahead),
                                                                          looked=c.body.get("looked") is True, answer=_text(c.body, "answer"), answerer=_answerer(c, st))),
 }

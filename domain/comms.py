@@ -53,9 +53,10 @@ def _why(item: dict[str, Any]) -> str:
 
 
 def _row(item: dict[str, Any], files: dict[str, dict[str, Any]], names: dict[str, str]) -> dict[str, Any]:
+    from . import profiles
     text = item.get("text") or ""
     own = [files[fid] for fid in item.get("file_ids", []) if fid in files]
-    title = item.get("subject") or (own[0]["name"] if own else "") or text.split("\n")[0][:80] or "Untitled"
+    title = item.get("subject") or (own[0]["name"] if own else "") or (profiles.closed_title(item) if profiles.sensitive_item(item) else text.split("\n")[0][:80]) or "Untitled"
     job_id = _job_of(item)
     return {
         "id": item["id"],

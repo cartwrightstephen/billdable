@@ -32,6 +32,7 @@ from urllib.parse import parse_qsl
 import domain
 import storage
 import vault
+from domain import profiles
 
 UPLOADS = storage.DATA_DIR / "uploads"
 MAX_FILE_BYTES = 15 * 1024 * 1024
@@ -739,9 +740,10 @@ def add_item(
     return item
 
 
-def file_and_mark_done(state: dict[str, Any], item_id: str, actor: str) -> dict[str, Any]:
+def file_and_mark_done(state: dict[str, Any], item_id: str, actor: str, hidden: bool = False) -> dict[str, Any]:
     """File a "job's done" message to its job, mark the job done and draft the final pay app.
-    Sending still needs a person to approve it."""
+    Sending still needs a person to approve it. One filed as payroll before, then undone, is filed
+    as payroll again, not as the kind it was guessed to be. hidden is file_item's."""
     item = _item(state, item_id)
     job_id = item.get("says_done_job_id")
     if not job_id:
@@ -750,15 +752,20 @@ def file_and_mark_done(state: dict[str, Any], item_id: str, actor: str) -> dict[
     # the unpaid check below files it and opens a form that has nothing left to draft.
     if domain._open_job(state, job_id).get("work_status") == "complete":
         raise domain.GateError("Job is already marked done.")
-    file_item(state, item_id, job_id, item["kind"] if item["kind"] != "daily" else "note", actor)
+    filed = {"filed_kind": item.get("filed_kind"), "filed_ticket_type": item.get("filed_ticket_type")}
+    kind = item["kind"] if item["kind"] != "daily" else "note"
+    if profiles.sensitive_item(filed):
+        kind = "ticket:time_sheet" if filed["filed_kind"] == "ticket" else filed["filed_kind"]
+    file_item(state, item_id, job_id, kind, actor, hidden=hidden)
     # An earlier pay app unpaid needs a reason first (Stephen, 10 Nov, decision 6), and the reason
     # box is on the job's Final pay app form: the message is filed and the page opens that form,
     # rather than refusing here and leaving the message where it was.
     unpaid = domain.unpaid_pay_apps(domain._open_job(state, job_id))
     if unpaid:
         return {"needs_reason": [inv["number"] for inv in unpaid], "job_id": job_id}
-    note = (item.get("text") or "").strip().splitlines()[0][:300] if item.get("text") else ""
-    return domain.mark_done(state, job_id, actor, notes=f"From {item.get('from') or 'a message'}: {note}".strip(),
+    # The job's notes are read by everyone, so a sensitive message isn't quoted there.
+    note = (item.get("text") or "").strip().splitlines()[0][:300] if item.get("text") and not (hidden or profiles.sensitive_item(item)) else ""
+    return domain.mark_done(state, job_id, actor, notes=f"From {item.get('from') or 'a message'}: {note}".strip().rstrip(":"),
                             note_record=False)
 
 
@@ -779,9 +786,11 @@ def _ticket_type(item: dict[str, Any]) -> str:
     return "time_sheet" if re.search(r"\btime ?sheet\b", said, re.I) else "delivery"
 
 
-def file_item(state: dict[str, Any], item_id: str, job_id: str, kind: str, actor: str) -> dict[str, Any]:
+def file_item(state: dict[str, Any], item_id: str, job_id: str, kind: str, actor: str, hidden: bool = False) -> dict[str, Any]:
     """Put an inbox item on a job's record. Daily notes become daily records with their own date.
-    kind may be "ticket:delivery" or "ticket:time_sheet": kind ticket with that ticket_type."""
+    kind may be "ticket:delivery" or "ticket:time_sheet": kind ticket with that ticket_type.
+    hidden: the item's text is not shown to the person filing it (profiles.hidden_item), so whatever
+    kind they file it as, the record keeps it hidden."""
     item = _item(state, item_id)
     if item["status"] != "new":
         raise domain.GateError("This item was already filed or dismissed.")
@@ -793,7 +802,11 @@ def file_item(state: dict[str, Any], item_id: str, job_id: str, kind: str, actor
     if kind == "ticket":
         ticket_type = ticket_type if ticket_type in TICKET_WORDS else _ticket_type(item)
     files = [f for f in state.get("files", []) if f["id"] in item["file_ids"]]
-    label = item["subject"] or (files[0]["name"] if files else "") or (item["text"].strip().splitlines() or ["Imported note"])[0]
+    if hidden and kind == "daily":   # a diary entry is read by everyone
+        raise domain.GateError("This item can be filed as a diary entry only by someone with \"See payroll and sensitive documents\". File it as another kind.")
+    sensitive = kind in profiles.SENSITIVE_KINDS or (kind == "ticket" and ticket_type in profiles.SENSITIVE_TICKETS)
+    named = (TICKET_WORDS[ticket_type] if kind == "ticket" else KINDS[kind]) if hidden or sensitive else (item["text"].strip().splitlines() or ["Imported note"])[0]
+    label = item["subject"] or (files[0]["name"] if files else "") or named   # payroll is never named by its first line
     label = label.strip()[:120] or "Imported note"
     source_line = {"email": "Email", "sms": "Text message", "paste": "Pasted", "notes": "Notes import", "upload": "Upload", "payer_page": "Client page"}.get(item["source"], item["source"])
     if item["from"]:
@@ -806,7 +819,10 @@ def file_item(state: dict[str, Any], item_id: str, job_id: str, kind: str, actor
         record_ids.append(job["records"][-1]["id"])
     else:
         note = item["text"][:5000]
-        domain.add_job_record(state, job_id, label, kind, note, actor)
+        # A conversation is quoted in the job's history as it is added: a hidden one goes on after.
+        domain.add_job_record(state, job_id, label, kind, "" if hidden else note, actor)
+        if hidden:
+            job["records"][-1].update({"note": note.strip(), **({"private": True} if note.strip() else {})})
         record_ids.append(job["records"][-1]["id"])
     for rid in record_ids:
         rec = next(r for r in job["records"] if r["id"] == rid)
@@ -816,7 +832,7 @@ def file_item(state: dict[str, Any], item_id: str, job_id: str, kind: str, actor
         if kind == "ticket":
             rec["ticket_type"] = ticket_type
     domain._refresh_draft_gate(job, state)  # with its files now, it can be suggested for a missing item
-    item.update({"status": "filed", "filed_job_id": job_id, "filed_kind": kind, "record_ids": record_ids, "filed_at": utcnow(), "filed_by": actor})
+    item.update({"status": "filed", "filed_job_id": job_id, "filed_kind": kind, "filed_ticket_type": ticket_type if kind == "ticket" else "", "record_ids": record_ids, "filed_at": utcnow(), "filed_by": actor})
     domain.audit(state, job_id, "import_filed", f"{actor} filed {(TICKET_WORDS[ticket_type] if kind == 'ticket' else KINDS.get(kind, kind)).lower()} '{label}' ({source_line}) to the job's records.", actor)
     return item
 
@@ -954,6 +970,7 @@ def undo_item(state: dict[str, Any], item_id: str, actor: str, can_pull_back: bo
             if not p["attachments"] and not p.get("present_reason") and not p.get("marked_in_hand"):
                 p["present"] = False
     domain._refresh_draft_gate(job)
+    profiles.keep_item_closed(state, [r for r in job.get("records", []) if r["id"] in rids])
     job["records"] = [r for r in job.get("records", []) if r["id"] not in rids]
     dr_ids = {d["id"] for d in state.get("daily_records", []) if d.get("import_inbox_id") == item_id}
     state["daily_records"] = [d for d in state.get("daily_records", []) if d["id"] not in dr_ids]
