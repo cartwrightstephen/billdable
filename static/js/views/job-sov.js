@@ -2,19 +2,23 @@
 import { esc, unesc, money, fmtDate, commaProblem } from "../format.js";
 import { mayTake } from "../jobs.js";
 import { sovMilli, lumpDone, sovCents, sovBp, sovExtend, sovMarkup, fmtQty, blankSovLine, sovLineProblem, sovFixedNote, sovPeriodHtml, sovLostLines, progressEstimate, progressEstimateHtml } from "../sov.js";
-import { readJson, setNetBanner } from "../net.js";
-import { askConfirm } from "../dom.js";
+import { postJson, sendFile } from "../net.js";
+import { askConfirm, focusAfterDraw } from "../dom.js";
 import { field, formValues, formErrorLine, refuseForm, refuseCommas, clearForm } from "../forms.js";
 import { termText } from "../terms.js";
 import { state, formOpen, onSessionEnd, currentView, currentJobId } from "../state.js";
 import { perms, post, toast, render, nav } from "../app-core.js";
 import { qtyImportForJob } from "./data.js";
+import { takeRead, sheetHtml, columnsParam, offerFrom, offerHtml, carryFrom, MAX_SHEET_FILE } from "../sovfile.js";
+import { carryEarlier } from "./job-payapp-core.js";
 
 
 export let sovDraft = null; // schedule-of-values editor: { jobId, lines: [{id,item,description,quantity,unit,rate}], op_pct, warnings } (raw text, not escaped)
 // Signed out: a schedule being typed is that company's.
 let sovCorrecting = null; // the line whose field total is being corrected: { jobId, lineId }
-onSessionEnd(() => { sovDraft = null; sovCorrecting = null; });
+let sovReading = null;    // the draft a paste or a file is being read for: a second read waits for the first
+let sovOffer = null;      // what the sheet just saved shows as billed, to carry to Earlier pay apps (sovfile.js)
+onSessionEnd(() => { sovDraft = null; sovCorrecting = null; sovReading = null; sovOffer = null; });
 
 function sovStartEdit(j) {
   const v = j.sov_view || {};
@@ -94,9 +98,12 @@ function sovEditorHtml(j) {
     ${(j.sov_view || {}).auto ? `<p class="sub">Leave this blank to keep one lump-sum line for the contract amount.</p>` : ""}
     ${(j.sov_view || {}).open_draft ? `<p class="sub">Saving updates ${j.sov_view.open_draft.number}. Quantities done on lines you replace start again at zero.</p>` : ""}
     <div class="sov-paste">
-      <textarea id="sov-paste" rows="3" placeholder="Paste rows from Excel, Google Sheets, a CSV or a PDF: description, quantity, unit, unit rate, or a lump-sum amount. A header row is optional; total rows are skipped."></textarea>
+      <textarea id="sov-paste" rows="3" aria-label="Rows to paste" placeholder="Paste rows from a G703, Excel, Google Sheets, a CSV or a PDF: description, quantity, unit, unit rate, or a lump-sum amount. Copy the headings too; total rows are skipped."></textarea>
       <button class="btn small" data-action="sov-read">Read pasted rows</button>
+      <button class="btn small secondary" data-action="sov-choose-file">Choose the file</button>
     </div>
+    <p class="sub" id="sov-reading" role="status">A client's G703 or any Excel schedule: .xlsx or .csv.</p>
+    ${sheetHtml(sovDraft)}
     ${sovDraft.warnings.length ? `<div class="sov-warn">${sovDraft.warnings.map(w => `<div>${esc(w)}</div>`).join("")}</div>` : ""}
     <div class="table-wrap sov-wrap"><table class="sov-table sov-edit">
       <tr><th>Item</th><th>Description</th><th>Qty</th><th>Unit</th><th>Unit rate $</th><th>Scheduled value</th><th></th></tr>
@@ -180,10 +187,11 @@ export function sovCardHtml(j, open = true) {
   if (sovDraft && sovDraft.jobId === j.id) {
     return `<div class="card" id="sov-card"><h2>Schedule of values</h2>${sovEditorHtml(j)}</div>`;
   }
-  const fold = (body) => `<details class="card sov-file" id="sov-card" data-more="job-sov"${open || (sovCorrecting && sovCorrecting.jobId === j.id) ? " open" : ""}>
+  const fold = (body) => `<details class="card sov-file" id="sov-card" data-more="job-sov"${open || (sovCorrecting && sovCorrecting.jobId === j.id) || (sovOffer && sovOffer.jobId === j.id) ? " open" : ""}>
     <summary><h2>Schedule of values</h2><span class="sub">${sovSummary(v)}</span></summary>${body}</details>`;
   // The card is on every job (Nov 3 Decision 2): what it can't do, it says.
   const fixedNote = sovFixedNote(j, mayTake("void-draft", perms()));
+  const offer = sovOffer && sovOffer.jobId === j.id ? offerHtml(sovOffer, mayTake("earlier-payapps", perms())) : "";
   if (!v.present) {
     if (!v.editable) return fold(fixedNote);
     return fold(`
@@ -203,7 +211,7 @@ export function sovCardHtml(j, open = true) {
       <td class="num">${money(l.billed_cents)}</td>
       <td class="num">${money(l.scheduled_cents - l.to_date_cents)}</td>
     </tr>`).join("");
-  return fold(`
+  return fold(`${offer}
     <div class="table-wrap sov-wrap"><table class="sov-table">
       <tr><th>Item</th><th>Description</th><th>Qty</th><th>Unit rate</th><th>Scheduled value</th><th>Done to date</th><th>Earned to date</th><th>Billed</th><th>Balance to finish</th></tr>
       ${rows}
@@ -221,18 +229,37 @@ async function sovReadPaste() {
   if (!box || !sovDraft) return;
   const text = box.value;
   if (!text.trim()) { toast("Paste rows into the box first."); return; }
-  let res;
-  try {
-    res = await fetch("/api/sov/parse", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
-  } catch (_) { setNetBanner(true); toast("Can't reach Duracash."); return; }
-  const data = await readJson(res);
-  if (!res.ok) { toast(data.error || "Couldn't read the rows."); return; }
-  const kept = sovFilledLines();
-  sovDraft.lines = kept.concat((data.lines || []).map(l => ({ id: "", item: l.item, description: l.description, quantity: l.quantity, unit: l.unit, rate: l.rate, needsPrice: !!l.needs_price })));
-  if (!sovDraft.lines.length) sovDraft.lines = [blankSovLine()];
-  if (data.op_pct && !String(sovDraft.op_pct || "").trim()) sovDraft.op_pct = data.op_pct;
-  sovDraft.warnings = [`Read ${(data.lines || []).length} line${(data.lines || []).length === 1 ? "" : "s"}. Check them below, then save.`].concat(data.warnings || []);
+  return sovRead({ text });
+}
+
+export function sovReadFile(file) {
+  if (!sovDraft) return;
+  if (file.size > MAX_SHEET_FILE) { toast("That file is larger than 5 MB. Save only the schedule's sheet and choose that file."); return; }
+  return sovRead({ file, name: file.name });
+}
+
+// Read pasted rows or a file into the editor; nothing is saved. One read at a time: a second tap while
+// one is on its way would add its lines twice. An answer that comes after the editor closed is dropped.
+async function sovRead(source, { sheet = "", columns = "" } = {}) {
+  const draft = sovDraft;
+  if (!draft || sovReading === draft) return;
+  sovReading = draft;
+  const said = document.getElementById("sov-reading");
+  if (said) said.textContent = "Reading…";
+  const r = source.file
+    ? await sendFile(`/api/sov/file?${new URLSearchParams({ sheet, columns })}`, source.file, source.name, "application/octet-stream")
+    : await postJson("/api/sov/parse", { text: source.text, columns });
+  if (sovReading === draft) sovReading = null;
+  if (sovDraft !== draft) return;
+  if (!r.ok && !(source.file && r.status === 409 && !columns)) {
+    if (said) said.textContent = "";
+    toast(r.data.error || "Couldn't read the rows.");   // the choice of columns stays, to be put right
+    return;
+  }
+  takeRead(draft, r.data, source);
+  if (!draft.lines.length) draft.lines = [blankSovLine()];
   render();
+  focusAfterDraw(() => document.getElementById("sov-read-said"));
 }
 
 async function sovSave(jobId, updateContract) {
@@ -242,15 +269,18 @@ async function sovSave(jobId, updateContract) {
   if (t.bad) { toast("Some lines need a description, a quantity above zero and a rate above zero."); return; }
   const j = state.jobs.find(x => x.id === jobId);
   if (updateContract && !(await askConfirm(`Change the contract amount from ${money(j.contract_cents)} to ${money(t.total)} to match the schedule?`, "Change the contract"))) return;
-  const lines = sovFilledLines().map(l => ({ id: l.id || undefined, item: l.item, description: l.description, quantity: l.quantity, unit: l.unit, rate: l.rate }));
+  const sent = sovFilledLines();
+  const lines = sent.map(l => ({ id: l.id || undefined, item: l.item, description: l.description, quantity: l.quantity, unit: l.unit, rate: l.rate }));
   const lost = sovLostLines((j.sov_view || {}).lines, lines.map(l => l.id).filter(Boolean));
   if (lost.length && !(await askConfirm(`These lines are being replaced, and what is recorded on them is discarded: ${lost.map(l => `${unesc(l.description)} ${unesc(lineQty(l, l.done_milli))} (${money(l.to_date_cents)})`).join("; ")}.`, "Replace the lines", true))) return;
   const draftBefore = (j.sov_view || {}).open_draft;
   const r = await post(`/api/jobs/${jobId}/sov`, { lines, op_pct: sovDraft.op_pct, update_contract: !!updateContract });
   if (r && r.ok) {
+    const saved = state.jobs.find(x => x.id === jobId);
+    sovOffer = saved ? offerFrom(sovDraft, sent, saved) : null;
     sovDraft = null;
     render();
-    const saved = state.jobs.find(x => x.id === jobId);
+    if (sovOffer) focusAfterDraw(() => document.getElementById("sov-offer"));
     if (draftBefore && saved && !(saved.sov_view || {}).open_draft) toast(`${draftBefore.number} comes back when you enter quantities on the new lines.`);
   }
 }
@@ -346,6 +376,10 @@ document.addEventListener("input", (e) => {
   else if (sovDraft.lines[+el.dataset.sovRow]) sovDraft.lines[+el.dataset.sovRow][el.dataset.sovField] = el.value;
   updateSovTotals();
 });
+document.addEventListener("change", (e) => {   // what a column is, kept across a redraw
+  const n = e.target && e.target.dataset && e.target.dataset.sovCol;
+  if (n !== undefined && sovDraft && sovDraft.sheet) (sovDraft.sheet.choice ||= {})[n] = e.target.value;
+});
 document.addEventListener("paste", (e) => {
   if (e.target && e.target.id === "sov-paste") setTimeout(sovReadPaste, 0);
 });
@@ -356,6 +390,21 @@ export const actions = {
   "sov-add": () => { sovDraft.lines.push(blankSovLine()); render(); document.querySelectorAll(".sov-desc")[sovDraft.lines.length - 1]?.focus(); },
   "sov-remove": (el) => { sovDraft.lines.splice(+el.dataset.row, 1); if (!sovDraft.lines.length) sovDraft.lines.push(blankSovLine()); render(); },
   "sov-read": () => sovReadPaste(),
+  "sov-choose-file": () => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    input.addEventListener("change", () => { if (input.files && input.files[0]) sovReadFile(input.files[0]); });
+    input.click();
+  },
+  "sov-sheet": (el) => sovRead(sovDraft.sheet.source, { sheet: el.dataset.n }),
+  "sov-columns": () => { sovDraft.sheet.choosing = !sovDraft.sheet.choosing; sovDraft.sheet.choice = null; render(); },
+  "sov-columns-read": () => {
+    const s = sovDraft.sheet;
+    return sovRead(s.source, { sheet: s.data.sheet ?? "", columns: columnsParam(s.data.columns, s.choice) });
+  },
+  "sov-offer-close": () => { sovOffer = null; render(); },
+  "sov-carry": (el) => { const carry = carryFrom(sovOffer, el.dataset.which); sovOffer = null; carryEarlier(carry); },
   "sov-cancel": () => { sovDraft = null; render(); },
   "sov-save": (el, id) => sovSave(id, false),
   "sov-save-contract": (el, id) => sovSave(id, true),

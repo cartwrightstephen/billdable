@@ -1,0 +1,110 @@
+// A client's G703 or Excel schedule in the schedule editor: what was read is said, a question is
+// asked instead of a guess, one read at a time, and the billed figures are only offered.
+// node --test tests/js
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { installFakeDom, stubEl } from "./fakedom.mjs";
+
+const dom = installFakeDom();
+globalThis.requestAnimationFrame ||= (fn) => fn();
+const core = await import("../../static/js/app-core.js");
+const page = await import("../../static/js/state.js");
+await import("../../static/js/views/index.js");
+const sovView = await import("../../static/js/views/job-sov.js");
+const { takeRead, sheetHtml, columnsParam, offerFrom, offerHtml, carryFrom } = await import("../../static/js/sovfile.js");
+
+const line = (description, rate, to_date = 0, previous = 0) => ({ item: "", description, quantity: "1", unit: "LS", rate, billed: { to_date_cents: to_date, previous_cents: previous } });
+const read = (over = {}) => ({ lines: [line("Demo", "1000.00", 50000, 20000), line("Tile", "500.00")], warnings: [], notes: [], op_pct: "", header: true,
+  check: { status: "match", read: "2 lines, $1,500.00", message: "That agrees with the sheet's total of $1,500.00.", sheet_cents: 150000 },
+  columns: [{ n: 0, letter: "A", heading: "Work", samples: ["Demo"], field: "description" }, { n: 2, letter: "C", heading: "Value", samples: ["1,000"], field: "amount" }],
+  total_cents: 150000, billed: { to_date_cents: 50000, previous_cents: 20000, stored_cents: 0, retainage_cents: 5000 }, ...over });
+const draft = () => ({ jobId: "j1", lines: [{ id: "", description: "", quantity: "", unit: "", rate: "" }], op_pct: "", warnings: [] });
+const job = (over = {}) => ({ id: "j1", invoices: [], payments: [], change_orders: [], records: [], earlier_payapps: { count: 0, can_enter: true },
+  sov_view: { present: true, editable: true, op_bp: 0, lines: [{ id: "l1", description: "Demo", scheduled_cents: 100000 }, { id: "l2", description: "Tile", scheduled_cents: 50000 }] }, ...over });
+
+test("a read says what was read and whether it agrees; reading the same file again replaces its lines", () => {
+  const d = draft();
+  const file = { file: {}, name: "g703 <b>.xlsx" };
+  takeRead(d, read(), file);
+  assert.deepEqual(d.lines.map(l => l.description), ["Demo", "Tile"]);
+  const html = sheetHtml(d);
+  assert.match(html, /Read 2 lines, \$1,500\.00/);
+  assert.match(html, /agrees with the sheet/);
+  assert.match(html, /g703 &lt;b&gt;\.xlsx/);
+  assert.match(html, /\$500\.00 already billed/);
+  takeRead(d, read({ lines: [line("Paint", "9.00")], billed: null }), file);
+  assert.deepEqual(d.lines.map(l => l.description), ["Paint"]);
+  takeRead(d, read(), { text: "x" });
+  assert.deepEqual(d.lines.map(l => l.description), ["Paint", "Demo", "Tile"]);
+  assert.match(sheetHtml(d), /added below the 1 line already here/);
+});
+
+test("a question leaves no lines from a wrong reading, and the sheet's words are escaped", () => {
+  const d = draft();
+  const src = { text: "x" };
+  takeRead(d, read(), src);
+  takeRead(d, { lines: [], warnings: [], ask: "Two columns could be it.", columns: [{ n: 0, letter: "A", heading: "<img src=x>", samples: ["<script>"], field: "" }] }, src);
+  assert.equal(d.lines.length, 0);
+  const html = sheetHtml(d);
+  assert.match(html, /No lines were read/);
+  assert.match(html, /data-sov-col="0"/);
+  assert.doesNotMatch(html, /<img|<script/);
+  takeRead(d, { lines: [], pick_sheet: "Which sheet?", sheets: ["Sep <i>", "Oct"], likely: [0, 1] }, src);
+  assert.match(sheetHtml(d), /data-action="sov-sheet" data-n="1"[^>]*>Oct/);
+  assert.doesNotMatch(sheetHtml(d), /<i>/);
+});
+
+test("the columns are sent in their places, the person's choice first", () => {
+  const { columns } = read();
+  assert.equal(columnsParam(columns, null), "description,,amount");
+  assert.equal(columnsParam(columns, { 2: "previous", 0: "" }), ",,previous");
+  assert.equal(columnsParam([], null), "");
+});
+
+test("billed work is offered only when the saved lines are still the sheet's", () => {
+  const d = draft();
+  takeRead(d, read(), { file: {}, name: "g.xlsx" });
+  const offer = offerFrom(d, d.lines, job());
+  assert.deepEqual(offer.lines.map(l => [l.id, l.to_date_cents]), [["l1", 50000], ["l2", 0]]);
+  assert.match(offerHtml(offer, true), /Carry the total to date, \$500\.00/);
+  assert.match(offerHtml(offer, true), /Nothing is entered until you do/);
+  assert.doesNotMatch(offerHtml(offer, false), /sov-carry/);
+  assert.deepEqual(carryFrom(offer, "to_date").lines, { l1: 50000 });
+  assert.equal(carryFrom(offer, "to_date").retainage_cents, 5000);
+  assert.deepEqual([carryFrom(offer, "previous").to_date_cents, carryFrom(offer, "previous").retainage_cents], [20000, null]);
+  assert.match(offerFrom(d, d.lines.slice(1), job()).problem, /lines were changed/);
+  assert.match(offerFrom(d, d.lines, job({ sov_view: { ...job().sov_view, op_bp: 1000 } })).problem, /Overhead and profit/);
+  assert.match(offerFrom(d, d.lines, job({ earlier_payapps: { count: 1 } })).problem, /already/);
+  assert.match(offerFrom(d, d.lines, job({ earlier_payapps: { count: 0, can_enter: false } })).problem, /before the first pay app/);
+  const none = draft();
+  takeRead(none, read({ billed: null }), { text: "x" });
+  assert.equal(offerFrom(none, none.lines, job()), null);
+});
+
+test("two reads tapped together add their lines once, and an answer after Cancel is dropped", async () => {
+  page.setMe({ name: "Pat", company_id: "co-p", role: "owner" });
+  const j = job({ sov_view: { ...job().sov_view, auto: false, lines: [], totals: {} } });
+  core.setState({ company: { name: "Pine" }, jobs: [j], payers: [], inbox: [], email_log: [], email_log_total: 0 });
+  sovView.actions["sov-start"](stubEl({ dataset: { id: "j1" } }), "j1");
+  let release;
+  let gate = new Promise((r) => { release = r; });
+  dom.answers = [async (p) => (p.startsWith("/api/sov/file") ? (await gate, { status: 200, body: read() }) : undefined)];
+  const plain = globalThis.fetch;   // the fake reads a JSON body; a file isn't one
+  globalThis.fetch = (path, init) => plain(path, { ...init, body: undefined });
+  const file = { name: "g703.xlsx", size: 100 };
+  dom.requests.length = 0;
+  const a = sovView.sovReadFile(file), b = sovView.sovReadFile(file);
+  release();
+  await a; await b;
+  assert.equal(dom.requests.length, 1);
+  assert.match(sovView.sovCardHtml(j), /Read 2 lines/);
+  await sovView.sovReadFile({ name: "big.xlsx", size: 6 * 1024 * 1024 });
+  assert.equal(dom.requests.length, 1, "a file over 5 MB isn't sent");
+  gate = new Promise((r) => { release = r; });
+  const late = sovView.sovReadFile(file);
+  sovView.actions["sov-cancel"](stubEl({ dataset: { id: "j1" } }));
+  release();
+  await late;
+  assert.doesNotMatch(sovView.sovCardHtml(j), /Read 2 lines/);
+  globalThis.fetch = plain;
+});
