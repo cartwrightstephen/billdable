@@ -79,7 +79,7 @@ export async function mayDropPages() {
 export function dropPages() { [...daily.pages].forEach(p => takeOff(p)); }
 
 // The record picked up again (typed.js) already has a page's words in it: a tap would add them twice.
-const filledIn = (p) => !!p.text.trim() && daily.words.said.some(s => s.includes(p.text.trim().slice(0, 200)));
+const filledIn = (p) => !!p.text.trim() && Object.values(formDraft.daily || {}).some(Boolean) && daily.words.said.some(s => s.includes(p.text.trim().slice(0, 200)));
 export function pagesFilled() { daily.pages.forEach(p => { if (p.state === "ready" && filledIn(p)) Object.assign(p, { state: "done", why: "" }); }); }
 
 function newPage(name, more = {}) {

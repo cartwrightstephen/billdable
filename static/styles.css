@@ -751,6 +751,7 @@ span.due-item { cursor: default; }
 .typed-line ul { margin: 0 0 10px; padding-left: 20px; }
 .typed-line li { margin: 0 0 4px; }
 .typed-line .btn { min-height: 44px; }
+.typed-line .btn.secondary { background: var(--field-bg); }
 .typed-loose { margin: 0 0 10px; }
 .typed-loose pre { margin: 0 0 8px; padding: 10px; max-height: 220px; overflow: auto; border: 1px solid var(--field); border-radius: 8px; background: var(--field-bg); color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; }
 .day-pages { margin-top: 10px; }

@@ -46,14 +46,16 @@ export function scheduleAgainst(d, now, editable = true) {
   let theirs = 0, clash = 0, added = 0, gone = 0;
   const lines = [];
   for (const l of now.lines) {
-    const b = was.get(l.id), m = mine.get(l.id);
+    const b = was.get(l.id);
     if (!b) { added++; lines.push(l); continue; }            // new since
-    const changed = !sameLine(l, b);
+    // The server numbers the lines that have no item of their own: a new number alone is no one's change.
+    const changed = !sameLine({ ...l, item: b.item }, b), old = mine.get(l.id);
+    const m = old && said(old.item) === said(b.item) ? { ...old, item: l.item } : old;
     if (!m) { if (changed) { theirs++; lines.push(l); } continue; }   // taken off here: that stands, unless it was changed since
     if (!changed) { lines.push(m); continue; }
     theirs++;
     lines.push(l);
-    if (!sameLine(m, b) && !sameLine(m, l)) { clash++; left.push(m); }
+    if (!sameLine(old, b) && !sameLine(m, l)) { clash++; left.push(old); }
   }
   const here = new Set(now.lines.map(l => l.id));
   for (const [id, m] of mine) if (!here.has(id)) { gone++; if (!was.get(id) || !sameLine(m, was.get(id))) left.push(m); }
