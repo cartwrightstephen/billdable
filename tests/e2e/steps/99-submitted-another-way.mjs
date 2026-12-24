@@ -31,7 +31,14 @@ export default async function ({ BASE, step, browser, signedInPage, confirmDialo
     await p.goto(`${BASE}/jobs/clients`);
     const card = p.locator(`[data-payer-card="${payer}"]`);
     await card.waitFor();
-    if (await card.getAttribute("open") === null) await card.locator("> summary").click();
+    // Tapped just before a redraw, which the slow GitHub run hit: it stays as the person left it, open or shut.
+    const tap = () => p.evaluate(async (id) => {
+      const { render } = await import("/js/app-core.js"), it = () => document.querySelector(`[data-payer-card="${id}"]`);
+      it().querySelector("summary").click(); render(); render();
+      return it().open;
+    }, payer);
+    if (await card.getAttribute("open") === null) assert.equal(await tap(), true, "opened");
+    assert.equal(await tap(), false, "shut"); assert.equal(await tap(), true, "opened again");
     const form = card.locator(`[data-form-key="payer-${payer}"]`);
     assert.equal(await form.locator('[data-field="portal_name"]').isVisible(), false);
     await form.locator('[data-field="takes_payapps"]').selectOption("portal");

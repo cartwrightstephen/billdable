@@ -152,8 +152,16 @@ async function boot(checkLink = true) {
 // would come out the same, so a save or a filter doesn't rebuild the menu or move the focus.
 let shellHtml = "";
 
+// Folds (<details>) tapped and not yet told of: the browser fires "toggle" a moment after the tap. A redraw in between
+// would draw the card shut again under the person, so it tells the listeners that keep it open first.
+const tappedFolds = new Set();
+function tellFolds() {
+  for (const fold of [...tappedFolds]) { tappedFolds.delete(fold); if (fold.isConnected) fold.dispatchEvent(new Event("toggle")); }
+}
+
 function render() {
   if (!state) return;
+  tellFolds();
   hideHelpTip();
   const cj = currentJobId && state.jobs.find(j => j.id === currentJobId);
   if (currentJobId && (!cj || cj.summary) && !jobDetails[currentJobId] && !missingJobs.has(currentJobId) && jobDetailFailed !== currentJobId && jobDetailLoading !== currentJobId) loadJobDetail(currentJobId);
@@ -368,6 +376,8 @@ function listenForActions() {
     }
   });
   // A details' toggle doesn't bubble; catch it on the way down.
+  app.addEventListener("click", (e) => { const fold = e.target.closest && e.target.closest("summary")?.parentElement; if (fold && fold.tagName === "DETAILS") tappedFolds.add(fold); }, true);
+  app.addEventListener("toggle", (e) => { tappedFolds.delete(e.target); }, true);
   app.addEventListener("toggle", (e) => { if (e.target.dataset && e.target.dataset.more) moreDetails[e.target.dataset.more] = e.target.open; }, true);
   // Filter dropdowns listen for "change" only. A click handler that re-renders
   // destroys the open dropdown, which is why mouse selection used to fail.
