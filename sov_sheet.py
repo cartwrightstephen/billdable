@@ -1051,9 +1051,9 @@ def _read_table(table: dict[str, Any], file: bool) -> dict[str, Any]:
         if not desc and not item and not has_figure and not billed_here:
             continue
         if not is_total and not entry["error"] and entry["amount"]:
-            if _CHECK_ROW.match(desc) and (last := next((e for e in reversed(events) if e["kind"] in ("total", "line", "co")), None)) and last["kind"] == "total" and last["amount"] == entry["amount"]:
+            if _CHECK_ROW.match(desc) and (last := next((e for e in reversed(events) if e["kind"] in ("total", "line", "co")), None)) and last["kind"] == "total" and (last["error"] or last["amount"] == entry["amount"]):
                 events.append({**entry, "kind": "skip"})
-                warnings.append(f"{said} repeats the total above it and was skipped.")
+                warnings.append(f"{said} {'stands under a total that wasn’t read' if last['error'] else 'repeats the total above it'} and was skipped.")
                 continue
             # "Original Contract" under the lines, "Revised Contract" under the change orders: their sums.
             # And the heading's own name again, on what the rows under it come to.
