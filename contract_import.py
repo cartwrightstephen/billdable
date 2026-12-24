@@ -607,7 +607,7 @@ def suggest(text: str, company_name: str = "") -> dict[str, Any]:
 _PAID = (r"(?:receipt\s+(?:by\s+(?:the\s+)?\w+\s+)?of\s+(?:such\s+|the\s+|each\s+|progress\s+|corresponding\s+)*payments?(?!\s+(?:app|req))"
          r"|receiv(?:es?|ed|ing)\s+(?:such\s+|the\s+|each\s+|progress\s+|corresponding\s+)*payments?(?!\s+(?:app|req))"
          r"|(?:is|are|was|being|been|gets?)\s+paid(?:\s+by)?|payment\s+(?:to\s+(?:the\s+)?contractor\s+)?(?:by|from)\s+(?:the\s+)?(?:owner|client|customer))")
-_PAID_BEFORE = re.compile(r"\b(?:upon|after|following|on|once|when)\b[^.;\n]{0,40}?" + _PAID.replace(r"(?:is|are", r"contractor\s+(?:is|are"), re.I)
+_PAID_BEFORE = re.compile(r"\b(?:upon|after|following|on|once|when)\b[^.;\n]{0,40}?" + _PAID.replace(r"(?:is|are", r"(?<!sub)(?<!sub-)contractor\s+(?:is|are"), re.I)
 _PAID_AFTER = re.compile(r"\s*(?:after|of|from|following)\b[^.;\n]{0,60}?" + _PAID, re.I)
 _DAYS = re.compile(r"\bnet\s*(?P<net>\d{1,3})\b(?:\s+(?:calendar\s+)?days)?|(?:pa(?:y|id)|payment|due)[^.\n]{0,80}?within\s+(?:[a-z-]+\s*\()?(?P<n>\d{1,3})\)?\s+(?:calendar\s+)?days", re.I)
 

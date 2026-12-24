@@ -80,3 +80,14 @@ test("a record after the work was done is shown and asked about", async () => {
   assert.match(moved, /was to be filed by Dec 7, 2026/);
   assert.match(moved, /said by Pat/);
 });
+
+test("a DBE certification nobody has confirmed says Needs checking, there and under what clients need", async () => {
+  const doc = { id: "cdoc-1", type: "dbe", type_label: "DBE certification", status: "needs_check", expires_on: "2027-06-30", days_left: 188 };
+  const html = await compliance(null, { docs: [doc], requirements: [{ id: "creq-1", payer: "Northline", type_label: "DBE certification", status: "needs_check" }] });
+  assert.equal((html.match(/pill amber">Needs checking</g) || []).length, 2);
+  assert.match(html, /Every DBE firm is being rechecked \(49 CFR 26\.111\)/);
+  assert.match(html, /data-action="compliance-doc-checked"/);
+  const done = await compliance(null, { docs: [{ ...doc, status: "current", checked_on: "2026-12-20", checked_by: "Pat" }] });
+  assert.match(done, /Confirmed with the certifier Dec 20, 2026, Pat/);
+  assert.doesNotMatch(done, /Still certified/);
+});

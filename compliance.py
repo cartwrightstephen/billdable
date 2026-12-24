@@ -48,7 +48,7 @@ DOC_TYPES: dict[str, dict[str, Any]] = {
     "w9": {"label": "W-9", "file_kind": "other", "sensitive": True, "expires": False, "no_number": True},
     "license": {"label": "Contractor license", "file_kind": "other", "sensitive": False, "expires": True},
     "bond": {"label": "Bond", "file_kind": "other", "sensitive": False, "expires": True},
-    "dbe": {"label": "DBE certification", "file_kind": "other", "sensitive": False, "expires": True},
+    "dbe": {"label": "DBE certification", "file_kind": "other", "sensitive": False, "expires": True, "recheck_from": "2026-09-25"},
     "payroll": {"label": "Certified payroll", "file_kind": "payroll", "sensitive": True, "expires": False, "no_number": True},
     "other": {"label": "Other", "file_kind": "other", "sensitive": False, "expires": True},
 }
@@ -206,9 +206,34 @@ def update_doc(state: dict[str, Any], doc_id: str, body: dict[str, Any], actor: 
     fields = _doc_fields(state, {**{k: doc.get(k) for k in ("type",)}, **body})
     if fields["type"] != doc["type"] and doc.get("file_id") and DOC_TYPES[doc["type"]]["sensitive"] != DOC_TYPES[fields["type"]]["sensitive"]:
         raise _gate("Delete this document and add it again to change it to that kind.", {"type": "Delete it and add it again as that kind."})
+    if any((fields[k] or "") != (doc.get(k) or "") for k in ("type", "holder", "issuer", "number", "effective_on", "expires_on")):
+        for k in ("checked_on", "checked_by", "checked_at"):   # another certificate: confirmed again
+            doc.pop(k, None)
     doc.update(fields)
     doc["updated_at"], doc["updated_by"] = _now(), actor
     _audit(state, doc["job_id"], "compliance_doc_update", f"{actor} updated {doc_words(state, doc)}.", actor)
+    return doc
+
+
+def needs_check(doc: dict[str, Any]) -> bool:
+    """A DBE certification nobody has confirmed since 49 CFR 26.111 had every firm rechecked (effective
+    Sept 25, 2026): the paper on file can show dates that no longer hold."""
+    return bool(DOC_TYPES.get(doc.get("type"), {}).get("recheck_from")) and not doc.get("checked_on")
+
+
+def confirm_doc(state: dict[str, Any], doc_id: str, body: dict[str, Any], actor: str, today: date) -> dict[str, Any]:
+    """The person confirmed the certification with the certifier, on checked_on."""
+    doc = find_doc(state, doc_id)
+    since = DOC_TYPES.get(doc.get("type"), {}).get("recheck_from")
+    if not since:
+        raise _gate("Only a DBE certification is confirmed this way.")
+    day = _date(body, "checked_on", "the day you checked")
+    if not day or day > today.isoformat():
+        raise _gate("Enter the day you checked.", {"checked_on": "Enter the day you checked with the certifier, not a day to come."})
+    if day < since:
+        raise _gate("Check it again.", {"checked_on": "Enter a day on or after Sep 25, 2026, when the recheck of every firm began."})
+    doc["checked_on"], doc["checked_by"], doc["checked_at"] = day, actor, _now()
+    _audit(state, doc.get("job_id", ""), "compliance_doc_update", f"{actor} confirmed {doc_words(state, doc)} with the certifier, checked {day}.", actor)
     return doc
 
 
@@ -258,8 +283,10 @@ def doc_words(state: dict[str, Any], doc: dict[str, Any]) -> str:
 
 
 def doc_status(doc: dict[str, Any], today: date, warn_days: int) -> str:
-    """current, expiring (within the first reminder day), expired, or no_expiry."""
+    """current, expiring (within the first reminder day), expired, no_expiry, or needs_check (needs_check)."""
     exp = liens._day(doc.get("expires_on"))
+    if needs_check(doc) and not (exp and exp < today):
+        return "needs_check"
     if not exp:
         return "no_expiry"
     if exp < today:
@@ -358,12 +385,15 @@ def meets(req: dict[str, Any], doc: dict[str, Any]) -> bool:
 
 
 def requirement_status(state: dict[str, Any], req: dict[str, Any], today: date) -> tuple[str, dict[str, Any] | None]:
-    """(met | expired | missing, the best document): met by a document not expired; expired
-    when only expired ones fit."""
+    """(met | needs_check | expired | missing, the best document): met by a document not expired;
+    needs_check when the only ones are DBE certifications nobody has confirmed; expired when only
+    expired ones fit."""
     fits = [d for d in section(state)["docs"] if meets(req, d)]
     live = [d for d in fits if not liens._day(d.get("expires_on")) or liens._day(d["expires_on"]) >= today]
+    if live and all(needs_check(d) for d in live):
+        return "needs_check", max(live, key=lambda d: d.get("expires_on") or "9999")
     if live:
-        return "met", max(live, key=lambda d: d.get("expires_on") or "9999")
+        return "met", max((d for d in live if not needs_check(d)), key=lambda d: d.get("expires_on") or "9999")
     if fits:
         return "expired", max(fits, key=lambda d: d.get("expires_on") or "")
     return "missing", None
@@ -619,6 +649,8 @@ def reminder_items(state: dict[str, Any], today: date, jobs: dict[str, dict[str,
 
     for d in c.get("docs") or []:
         exp = liens._day(d.get("expires_on"))
+        if d["id"] not in replaced and doc_status(d, today, 0) == "needs_check" and not (d.get("job_id") and d["job_id"] not in jobs):
+            item(f"doc:{d['id']}:check", "The DBE certification needs checking: every DBE firm is being rechecked (49 CFR 26.111). Confirm it with the certifier.")
         if not exp or d["id"] in replaced or not DOC_TYPES.get(d.get("type"), {}).get("expires", True):
             continue
         # A document filed for one job goes quiet with it: closed or deleted, nobody renews its bond.
@@ -638,7 +670,7 @@ def reminder_items(state: dict[str, Any], today: date, jobs: dict[str, dict[str,
         if r["payer_id"] not in open_payers or (r.get("job_id") and r["job_id"] not in jobs):
             continue
         status, _ = requirement_status(state, r, today)
-        if status != "met":
+        if status not in {"met", "needs_check"}:   # one to check has its own reminder above
             job = jobs.get(r.get("job_id")) if r.get("job_id") else None
             named = " naming them as additional insured" if r.get("additional_insured") else ""
             item(f"req:{r['id']}:{status}", f"{_payer_name(state, r['payer_id'])} needs a {DOC_TYPES[r['type']]['label']}{named}; "

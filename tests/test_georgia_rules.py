@@ -449,5 +449,49 @@ class PaidAfterTheClientIsPaid(unittest.TestCase):
                 prompt_pay.confirm_after_paid(state, "j1", bad, "Pat")
 
 
+class DbeRecheck(unittest.TestCase):
+    """Item 8: 49 CFR 26.111 has every DBE firm rechecked, so a certificate on file isn't proof it still stands."""
+
+    def filed(self, expires="2027-06-30", kind="dbe"):
+        state = company()
+        doc = compliance.add_doc(state, {"type": kind, "expires_on": expires}, "Pat")
+        compliance.add_requirement(state, {"type": kind, "payer_id": "p1"}, "Pat")
+        return state, doc
+
+    def status(self, state, today="2026-12-24"):
+        v = compliance.view(state, D(today))
+        return v["docs"][0]["status"], v["requirements"][0]["status"]
+
+    def test_it_needs_checking_until_the_certifier_confirms(self):
+        for expires in ("2027-06-30", ""):
+            state, doc = self.filed(expires)
+            self.assertEqual(self.status(state), ("needs_check", "needs_check"))
+            self.assertIn("needs checking", " ".join(reminded(state, "2026-12-24")))
+            compliance.confirm_doc(state, doc["id"], {"checked_on": "2026-12-20"}, "Pat", D("2026-12-24"))
+            self.assertEqual(self.status(state)[1], "met")
+            self.assertEqual((compliance.view(state, D("2026-12-24"))["docs"][0]["checked_on"], doc["checked_by"]), ("2026-12-20", "Pat"))
+            self.assertEqual(reminded(state, "2026-12-24"), [])
+
+    def test_expired_is_still_expired_and_other_documents_are_as_before(self):
+        state, _ = self.filed("2026-12-01")
+        self.assertEqual(self.status(state), ("expired", "expired"))
+        state, doc = self.filed(kind="license")
+        self.assertEqual(self.status(state), ("current", "met"))
+        with self.assertRaises(domain.GateError):
+            compliance.confirm_doc(state, doc["id"], {"checked_on": "2026-12-20"}, "Pat", D("2026-12-24"))
+
+    def test_the_date_it_was_checked(self):
+        state, doc = self.filed()
+        for bad in ("", "2026-12-25", "2026-09-24"):   # not said, still to come, before the rule
+            with self.assertRaises(domain.GateError) as e:
+                compliance.confirm_doc(state, doc["id"], {"checked_on": bad}, "Pat", D("2026-12-24"))
+            self.assertIn("checked_on", e.exception.fields)
+        compliance.confirm_doc(state, doc["id"], {"checked_on": "2026-12-20"}, "Pat", D("2026-12-24"))
+        compliance.update_doc(state, doc["id"], {"expires_on": "2027-06-30", "note": "Portal copy"}, "Pat")
+        self.assertEqual(self.status(state)[0], "current", "a note changes nothing")
+        compliance.update_doc(state, doc["id"], {"expires_on": "2028-06-30"}, "Pat")
+        self.assertEqual(self.status(state)[0], "needs_check", "another certificate is checked again")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -4168,6 +4168,10 @@ class Handler(BaseHTTPRequestHandler):
         compliance.update_doc(state, m.group(1), ctx.body, ctx.actor)
         ctx.reply["compliance"] = compliance.view(state, self._viewer_today())
 
+    def _m_compliance_doc_checked(self, state: dict, m, ctx: "Ctx") -> None:
+        compliance.confirm_doc(state, m.group(1), ctx.body, ctx.actor, self._viewer_today())
+        ctx.reply["compliance"] = compliance.view(state, self._viewer_today())
+
     def _m_compliance_requirement_add(self, state: dict, m, ctx: "Ctx") -> None:
         compliance.add_requirement(state, ctx.body, ctx.actor)
         ctx.reply["compliance"] = compliance.view(state, self._viewer_today())
@@ -4479,6 +4483,7 @@ ROUTES = [
     Route("POST", r"/api/compliance/docs", "_m_compliance_doc_add", "mutate", perm="company"),
     Route("POST", r"/api/compliance/docs/(" + compliance.DOC_ID + r")/file", "_p_compliance_doc_file", "user", perm="company"),
     Route("POST", r"/api/compliance/docs/(" + compliance.DOC_ID + r")/delete", "_p_compliance_doc_delete", "body", perm="company"),
+    Route("POST", r"/api/compliance/docs/(" + compliance.DOC_ID + r")/checked", "_m_compliance_doc_checked", "mutate", perm="company"),
     Route("POST", r"/api/compliance/docs/(" + compliance.DOC_ID + r")", "_m_compliance_doc_update", "mutate", perm="company"),
     Route("POST", r"/api/compliance/requirements", "_m_compliance_requirement_add", "mutate", perm="company"),
     Route("POST", r"/api/compliance/requirements/(" + compliance.REQ_ID + r")/delete", "_m_compliance_requirement_delete", "mutate", perm="company"),

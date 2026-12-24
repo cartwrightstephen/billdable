@@ -57,13 +57,13 @@ export function complianceSendWarningHtml(job) {
 
 const DOC_PILL = {
   current: ["green", "Current"], expiring: ["amber", "Expires soon"], expired: ["red", "Expired"],
-  no_expiry: ["", "No expiry"], replaced: ["", "Replaced"],
+  no_expiry: ["", "No expiry"], needs_check: ["amber", "Needs checking"], replaced: ["", "Replaced"],
 };
 const LIEN_PILL = {
   done: ["green", "Done"], skipped: ["", "Not doing"], not_needed: ["", "Not needed"], waiting: ["", "Needs a date"],
   passed: ["red", "Passed"], due_soon: ["amber", "Due soon"], upcoming: ["", "Upcoming"],
 };
-const REQ_PILL = { met: ["green", "On file"], expired: ["red", "Expired"], missing: ["red", "Missing"] };
+const REQ_PILL = { met: ["green", "On file"], expired: ["red", "Expired"], missing: ["red", "Missing"], needs_check: ["amber", "Needs checking"] };
 const pill = (map, key, extra = "") => { const [tone, words] = map[key] || ["", key]; return `<span class="pill ${tone}">${words}${extra}</span>`; };
 
 function payerOptions(blank) {
@@ -74,6 +74,14 @@ function jobOptions(blank) {
 }
 
 // ---------- documents ----------
+
+// A DBE certification: 49 CFR 26.111 has every firm rechecked, so the paper on file doesn't settle it.
+function checkHtml(d, edit) {
+  const f = `cdoc-check-${d.id}`;
+  return `<div class="sub">Every DBE firm is being rechecked (49 CFR 26.111). Certifiers are due to finish by Dec 24, 2026, and some may have more time. Ask yours whether the recheck is done and the firm is still certified.</div>
+    ${edit ? `<div class="compliance-check" data-form-key="${f}">${field({ form: f, name: "checked_on", id: `${f}-on`, label: "Day the certifier confirmed it", type: "date" })}
+      <button class="btn small secondary" data-action="compliance-doc-checked" data-id="${d.id}">Still certified</button></div>` : ""}`;
+}
 
 function docRow(d, edit) {
   const days = d.days_left == null ? "" : d.days_left < 0 ? "" : ` (${d.days_left} day${d.days_left === 1 ? "" : "s"})`;
@@ -86,7 +94,7 @@ function docRow(d, edit) {
     <td><strong>${d.type_label}</strong>${d.sensitive ? ` <span class="pill">Private</span>` : ""}${d.payer ? `<div class="sub">For ${d.payer}${d.additional_insured ? ", additional insured" : ""}</div>` : ""}${who ? `<div class="sub">${who}</div>` : ""}${d.number ? `<div class="sub">No. ${d.number}</div>` : ""}</td>
     <td>${d.effective_on ? fmtDate(d.effective_on) : "—"}</td>
     <td>${d.expires_on ? fmtDate(d.expires_on) : "—"}</td>
-    <td>${pill(DOC_PILL, d.status, d.status === "expiring" ? days : "")}</td>
+    <td>${pill(DOC_PILL, d.status, d.status === "expiring" ? days : "")}${d.checked_on ? `<div class="sub">Confirmed with the certifier ${fmtDate(d.checked_on)}${d.checked_by ? `, ${d.checked_by}` : ""}</div>` : ""}${d.status === "needs_check" ? checkHtml(d, edit) : ""}</td>
     <td>${fileLink}${edit ? `<div class="compliance-upload" data-form-key="cfile-${d.id}">${keptFileInput({ name: "file", id: `cdoc-file-${d.id}`, attrs: `aria-label="File for ${d.type_label}" accept=".pdf,.png,.jpg,.jpeg,.heic,.doc,.docx"` })}
       <button class="btn small secondary" data-action="compliance-upload" data-id="${d.id}">${d.file_id ? "Replace file" : "Upload file"}</button>
       <button class="btn small secondary" data-action="compliance-delete-doc" data-id="${d.id}">Delete</button></div>` : ""}</td>
@@ -339,6 +347,11 @@ export const actions = {
     const f = "csettings";
     const days = String(formValues(f).remind_days || "").split(/[,\s]+/).filter(Boolean);
     const r = await post("/api/compliance/settings", { remind_days: days }, { formKey: f });
+    if (r && r.ok) { took(r.data); render(); }
+  },
+  "compliance-doc-checked": async (el) => {
+    const f = `cdoc-check-${el.dataset.id}`;
+    const r = await post(`/api/compliance/docs/${encodeURIComponent(unesc(el.dataset.id))}/checked`, formValues(f), { formKey: f });
     if (r && r.ok) { took(r.data); render(); }
   },
   "compliance-lien-save": (el) => saveLiens(el),
