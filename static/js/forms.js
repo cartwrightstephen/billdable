@@ -165,7 +165,7 @@ export function refuseCommas(selector) {
 export function showFieldErrors(key, errors = {}) {
   const root = document.querySelector(`[data-form-key="${key}"]`);
   const inputs = root ? [...root.querySelectorAll("[data-field]")] : [];
-  const shown = new Set(inputs.map(i => i.dataset.field));
+  const shown = new Set(inputs.filter(i => document.getElementById(`${i.id}-err`)).map(i => i.dataset.field));   // a bare box has no line of its own: said over the form
   const rest = Object.entries(errors).filter(([k]) => k !== "_form" && !shown.has(k)).map(([, m]) => m);
   if (errors._form) rest.unshift(errors._form);
   formErrors[key] = { ...errors, _form: rest.join(" ") };
