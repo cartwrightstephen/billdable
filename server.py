@@ -63,6 +63,7 @@ from domain import page_words, profiles, record_words
 import monthly
 import ocr
 import offsite
+import once
 import outbox
 import payapp_pdf
 import qbo
@@ -256,6 +257,15 @@ COMPANY_READ_ONLY_OK = DEMO_READ_ONLY_OK | {"_p_password", "_p_sessions_end", "_
                                              "_p_team_invite", "_p_team_revoke", "_p_team_role", "_p_team_remove", "_p_account_delete",
                                              "_p_qbo_payments", "_p_qbo_disconnect", "_p_billing_checkout", "_p_billing_portal",
                                              "_p_appearance", "_p_profile_save", "_p_profile_delete", "_p_admin_hand_over"}
+
+
+# The handlers besides "mutate" ones that add or change something and take a save sent again as done
+# (once.py): with the lost answer of the first, a second task, file, profile or email would be made.
+SENT_ONCE = {"_p_task_add", "_p_task_edit", "_p_task_done", "_p_task_assign", "_p_import_file", "_p_share_claim",
+             "_p_compliance_doc_file", "_p_compliance_doc_delete", "_p_client_form_upload",
+             "_p_profile_save", "_p_profile_delete", "_p_team_revoke", "_p_team_role", "_p_team_remove", "_p_team_reminders",
+             "_p_outbox_retry", "_p_outbox_resend"}
+RUNNING = once.Running()
 
 
 def demo_user() -> dict | None:
@@ -956,6 +966,8 @@ class Handler(BaseHTTPRequestHandler):
     # path with secrets removed, status, milliseconds and a request id. Never headers or cookies.
     _rid = ""
     _t0 = 0.0
+    # The save being made under a one-time id (once.py), and what its handler adds to the answer.
+    _saving: dict | None = None
 
     def handle_one_request(self) -> None:
         _HEADER_DEADLINES.arm(self.connection, HEADER_SECONDS)
@@ -1163,6 +1175,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise
                 # To Do assignments of rows that are gone, or of an earlier turn of a row, go (C5).
                 domain.prune_assignments(state)
+                self._keep_sent(state)
                 # The first paid pay app ends the free trial (trial.py): tell Stripe, once.
                 trial_sub = billing.trial_end_due(state) if end_trial and billing.configured() else None
                 save_company(company_id, state)
@@ -1193,6 +1206,68 @@ class Handler(BaseHTTPRequestHandler):
             # is written after that too, so a slow client can't stall other companies.
             payload = outbox.deliver_queued(SITE, company_id, user, only=queued, rid=self._rid) or payload
         return 200, payload
+
+    # ----- a save sent again (once.py) -----
+
+    def _sent_once(self, route: "Route", m: "re.Match", user: dict, what, run) -> None:
+        """Run a save that came with a one-time id, or, when this person's save with that id already
+        went through, answer with what is true now and do nothing. what: the request, to tell a
+        repeat from a changed form sent under the same id (that one is refused, with why). The
+        session, the read-only check and the route's permission were checked before this."""
+        rid = once.request_id(self.headers)
+        if not rid or not (route.access == "mutate" or route.handler in SENT_ONCE):
+            run()
+            return
+        company_id, summed = user["company_id"], once.digest(self.path, what)
+        with RUNNING.one((company_id, user["id"], rid)) as mine:
+            state = company_state(company_id) if mine else None
+            sent = once.find(state, user["id"], rid) if mine else None
+            if mine and not sent:
+                self._saving = {"user": user["id"], "id": rid, "sum": summed, "reply": {}}
+                try:
+                    run()
+                finally:
+                    self._saving = None
+                return
+            if route.access == "user":   # an upload's body is still on its way
+                self._drain(self._body_length())
+            if not mine:
+                self._json(409, {"error": once.STILL_SAVING})
+            elif sent["sum"] != summed:
+                self._json(409, {"error": once.FIRST_SAVED, "first_saved": True})
+            else:
+                self._json(200, self._said_again(route, m, user, state, sent))
+
+    def _keep_sent(self, state: dict) -> None:
+        """In _mutate, once the change went in: the save's one-time id goes in the same write."""
+        if self._saving:
+            once.keep(state, self._saving["user"], self._saving["id"], self._saving["sum"], self._saving["reply"])
+            self._saving = None   # one save per request
+
+    def _add_to_reply(self, **extra) -> None:
+        """What the handler will add to its answer, so a repeat is told it too. Never a link or a secret."""
+        if self._saving:
+            self._saving["reply"].update(extra)
+
+    def _said_again(self, route: "Route", m: "re.Match", user: dict, state: dict, sent: dict) -> dict:
+        """The answer to a repeat, in the shape of the handler's own: as things are now, as this person may see them."""
+        said = {**(sent.get("reply") or {}), "repeated": True}
+        if "day_page" in said:
+            return said
+        if route.handler.startswith(("_p_team_", "_p_profile_")):
+            return {**self._team_reply(user, state), **said}
+        out = {**domain.light_snapshot(state, perms=profiles.perms_of(user, state), today=self._page_day()), **said}
+        if "_compliance_" in route.handler:
+            out["compliance"] = compliance.view(state)
+        elif "_client_form_" in route.handler:
+            out["client_forms"] = gcforms.client_view(state, m.group(1), admin=is_helper_admin(user))
+        return out
+
+    def _body_length(self) -> int:
+        try:
+            return max(0, int(self.headers.get("Content-Length", "0") or "0"))
+        except ValueError:
+            return 0
 
     def _token(self, name: str = COOKIE) -> str | None:
         raw = self.headers.get("Cookie", "")
@@ -1325,7 +1400,10 @@ class Handler(BaseHTTPRequestHandler):
             if route.perm and not has_perm(user, route.perm):
                 self._json(403, {"error": NO_PERMISSION})
                 return
-            handler(m, user)
+            if route.method == "POST":
+                self._sent_once(route, m, user, [self.headers.get("X-Filename", ""), self._body_length()], lambda: handler(m, user))
+            else:
+                handler(m, user)
             return
         body = self._read_json()
         # Check the session again now the body is here: someone removed, demoted or signed out
@@ -1342,10 +1420,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         # The audit trail names the signed-in user. Any "actor" in the body is ignored.
         ctx = Ctx(user=user, body=body, company_id=user["company_id"], actor=user.get("name") or user.get("email") or "owner")
-        if route.access == "body":
-            handler(m, ctx)
-            return
+        self._sent_once(route, m, user, body, lambda: handler(m, ctx) if route.access == "body" else self._change(route, m, ctx))
 
+    def _change(self, route: "Route", m: "re.Match", ctx: "Ctx") -> None:
+        """A "mutate" route: its handler(state, m, ctx) changes the company's state (_mutate)."""
+        handler, body = getattr(self, route.handler), ctx.body
         if route.handler == "_m_job_action" and m.group(2) in DOCUMENT_ACTIONS and m.group(3):
             ctx.read_ahead = _read_ahead(ctx.company_id, m.group(1), m.group(3), _text(body, "record_id"), _text(body, "file_id"))
         elif route.handler == "_m_job_action" and m.group(2) in WAIVER_READING_ACTIONS and not m.group(3):
@@ -1368,6 +1447,8 @@ class Handler(BaseHTTPRequestHandler):
             if fresh is not None and fresh is not state:  # a reset hands back a new company
                 state.clear()
                 state.update(fresh)
+            # A repeat works these two out again (_said_again).
+            self._add_to_reply(**{k: v for k, v in ctx.reply.items() if k not in {"compliance", "client_forms"}})
 
         status, payload = self._mutate(ctx.company_id, change, ctx.user)
         if status == 200 and route.handler == "_m_reset":
@@ -2560,6 +2641,7 @@ class Handler(BaseHTTPRequestHandler):
             if not may_take(user, "daily-record", state):
                 raise OwnerOnly()
             dropped.extend(day_pages.hold(state, meta, user["id"]))
+            self._add_to_reply(day_page={"id": meta["id"], "name": meta["name"]})
 
         status, payload = self._mutate(user["company_id"], add, user, deliver=False)
         day_pages.discard(user["company_id"], dropped if status == 200 else [meta])
@@ -2787,13 +2869,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _p_outbox_retry(self, m, ctx: "Ctx") -> None:
         if not self._send_again_refused(ctx, m.group(1)):
-            self._json(*outbox.retry_email(SITE, ctx.company_id, ctx.user, m.group(1), self._rid))
+            self._json(*outbox.retry_email(SITE, ctx.company_id, ctx.user, m.group(1), self._rid, saving=self._keep_sent))
 
     def _p_outbox_resend(self, m, ctx: "Ctx") -> None:
         """Send to this recipient again (Siteline comparison, item 5): one address of an email."""
         if self._send_again_refused(ctx, m.group(1)):
             return
-        self._json(*outbox.resend_to(SITE, ctx.company_id, ctx.user, m.group(1), _text(ctx.body, "email", limit=254), ctx.actor, self._rid))
+        self._json(*outbox.resend_to(SITE, ctx.company_id, ctx.user, m.group(1), _text(ctx.body, "email", limit=254), ctx.actor, self._rid,
+                                       saving=self._keep_sent))
 
     def _g_open_pixel(self, m) -> None:
         """The open-tracking image (delivery.py), only in emails of a company that turned it on.
@@ -3032,6 +3115,7 @@ class Handler(BaseHTTPRequestHandler):
             saved.update(profiles.save_profile(st, profile_id, ctx.body.get("name"), ctx.body.get("perms"), ctx.actor))
             # Approve pay apps taken off the profile: its holders come off the approvers lists (decision 8).
             domain.drop_approvers_without(st, approver_pool(ctx.company_id, st))
+            self._add_to_reply(profile=dict(saved))
 
         status, payload = self._mutate(ctx.company_id, change, ctx.user, deliver=False)
         if status != 200:
@@ -3223,6 +3307,7 @@ class Handler(BaseHTTPRequestHandler):
                     # order as its backup, and it stays pending for someone who can.
                     notes.append(domain.file_signed_co_copy(state, job_id, signed_co, filed["record_ids"][0], actor,
                                                             signer_name=(query.get("signer") or [""])[0], signed_on=(query.get("signed_on") or [""])[0]))
+            self._add_to_reply(**({"uploaded_record_ids": made} if made else {}), **({"message": " ".join(notes)} if notes else {}))
 
         status, payload = self._mutate(company_id, add, user, deliver=False)   # the snapshot as this person may see it
         if status != 200:

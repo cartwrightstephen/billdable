@@ -1,0 +1,95 @@
+"""A save that is sent again does nothing the second time (Dec 23 hunt, item 2).
+
+A phone can lose the answer to a save that went through. The page then sends the same save again
+under the same one-time id (static/js/sends.js), and the server answers with what is true now
+instead of recording a second payment. What was saved is kept in the company's own state
+(state["recent_requests"]), written in the same save as the change itself: the two are there
+together or not at all, in both storage modes and after a restart.
+
+Each person's ids are their own list: no one can see, use up or block another's. A refused save
+isn't kept, so the corrected one goes through under the same id.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import threading
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+
+HEADER = "X-Duracash-Request"
+KEY = "recent_requests"          # in the state: {user id: [{id, sum, at, reply}]}, oldest first
+KEEP = 30                        # saves kept for each person
+KEEP_HOURS = 24
+REPLIES = 5                      # of those, the newest that keep what the handler added to its answer
+REPLY_CHARS = 8000               # an answer larger than this isn't kept: the save itself still is
+WAIT_SECONDS = 20                # how long a repeat waits for the first one, still running
+ID_RE = re.compile(r"[A-Za-z0-9-]{8,64}")
+
+STILL_SAVING = "Duracash is still working on your first try. Wait a moment, then save again."
+FIRST_SAVED = "Your first version was saved, without the changes you made after it. Check what was saved before you save this one too."
+
+
+def request_id(headers) -> str:
+    """The one-time id a save came with, or "" (none, or not one of ours)."""
+    given = (headers.get(HEADER) or "").strip()
+    return given if ID_RE.fullmatch(given) else ""
+
+
+def digest(path: str, what) -> str:
+    """What was asked, so an id that comes back with something else is told apart from a repeat."""
+    return hashlib.sha256(json.dumps([path, what], sort_keys=True).encode()).hexdigest()[:32]
+
+
+def _recent(state: dict, user_id: str) -> list:
+    since = (datetime.now(timezone.utc) - timedelta(hours=KEEP_HOURS)).isoformat(timespec="seconds")
+    return [e for e in (state.get(KEY) or {}).get(user_id) or [] if e["at"] >= since]
+
+
+def find(state: dict, user_id: str, rid: str) -> dict | None:
+    """This person's save with this id, if it went through."""
+    return next((e for e in _recent(state, user_id) if e["id"] == rid), None)
+
+
+def keep(state: dict, user_id: str, rid: str, summed: str, reply: dict | None = None) -> None:
+    """Keep that this save went through, in the state about to be saved. reply: what the handler
+    added to its answer, given again to a repeat."""
+    entry = {"id": rid, "sum": summed, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    if reply:
+        if len(json.dumps(reply)) <= REPLY_CHARS:
+            entry["reply"] = reply
+        else:
+            entry["reply_left_out"] = True
+    everyone = {uid: kept for uid in (state.get(KEY) or {}) if (kept := _recent(state, uid))}
+    mine = (everyone.get(user_id) or [])[-(KEEP - 1):] + [entry]
+    for old in mine[:-REPLIES]:
+        if old.pop("reply", None):
+            old["reply_left_out"] = True
+    everyone[user_id] = mine
+    state[KEY] = everyone
+
+
+class Running:
+    """The saves being worked on now, so a repeat that arrives before the first has finished waits
+    for it rather than running beside it."""
+
+    def __init__(self) -> None:
+        self._changed = threading.Condition()
+        self._keys: set = set()
+
+    @contextmanager
+    def one(self, key: tuple, wait: float | None = None):
+        """Yields True once this is the only one with this key, or False when the first is still
+        running after the wait."""
+        with self._changed:
+            mine = self._changed.wait_for(lambda: key not in self._keys, WAIT_SECONDS if wait is None else wait)
+            if mine:
+                self._keys.add(key)
+        try:
+            yield mine
+        finally:
+            if mine:
+                with self._changed:
+                    self._keys.discard(key)
+                    self._changed.notify_all()
