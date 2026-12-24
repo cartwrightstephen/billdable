@@ -30,7 +30,7 @@ beforeEach(() => {
   page.clearSession();
   dom.answers = [];
   toasted = "";
-  dom.byId.toast = stubEl({ set textContent(t) { toasted += t; }, append(...x) { toasted += x.map(n => n.textContent || n).join(""); } });
+  dom.byId.toast = Object.defineProperty(stubEl(), "textContent", { set(t) { toasted += t; } });
   for (const k of Array.from({ length: localStorage.length }, (_, n) => localStorage.key(n))) localStorage.removeItem(k);
   resetDaily(); signIn(); localStorage.setItem("duracash-daily-job", "j1");
 });

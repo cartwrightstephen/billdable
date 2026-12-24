@@ -86,14 +86,13 @@ export const actions = {
   "takeoff-open": async (el, id) => {
     const { j, p, retainage } = find(el);
     if (!p) return;
-    const r = await post(`/api/jobs/${id}/payment-take-off`, { payment_id: unesc(p.id), retainage, check_only: true }, { quiet: true, looks: true });
-    if (!r || !r.ok) return;
     const key = keyOf(j, p);
-    asking = { key, changes: escDeep(r.data.take_off.changes) };
-    clearForm(key);
-    formOpen[key] = true;
-    render();
-    document.getElementById(`${key}-reason`)?.focus();
+    const r = await post(`/api/jobs/${id}/payment-take-off`, { payment_id: unesc(p.id), retainage, check_only: true }, { quiet: true, looks: true, then: (d) => {
+      asking = { key, changes: escDeep(d.take_off.changes) };
+      clearForm(key);
+      formOpen[key] = true;
+    } });
+    if (r && r.ok) document.getElementById(`${key}-reason`)?.focus();
   },
   "takeoff-save": async (el, id) => {
     const { j, p, retainage } = find(el);

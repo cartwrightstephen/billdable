@@ -525,12 +525,13 @@ export const actions = {
     const v = formValues(key);
     if (refuseForm(key, v.reason ? {} : { reason: "Enter what needs correcting, like the quantity on line 3." })) return;
     if (j && !(await askConfirm(`Put ${unesc(i ? i.number : termText("this pay app"))} back to a draft to revise it? The version ${i && i.submitted ? "submitted" : "sent"} stays in its history. ${unesc(reviseText(i || {}, "Nothing is emailed until you send it again."))} ${promptPayReviseText(i)}`.trim(), "Revise"))) return;
-    const r = await post(`/api/jobs/${id}/revise/${inv}`, { reason: v.reason }, { formKey: key, close: key });
-    if (!r || !r.mine || !r.ok || !r.data.draft_change) return;
-    // A field total corrected since it went: it was drafted again at that total, or says why it wasn't.
-    const draft = (state.jobs.find(x => x.id === id)?.invoices || []).find(x => ["draft", "awaiting_approval"].includes(x.status));
-    if (draft && draft.id !== inv && currentView === "payapp-detail" && currentDetailId === inv) nav("payapp-detail", id, draft.id, { replace: true });
-    toast(r.data.draft_change);
+    await post(`/api/jobs/${id}/revise/${inv}`, { reason: v.reason }, { formKey: key, close: key, then: (d) => {
+      if (!d.draft_change) return;
+      // A field total corrected since it went: it was drafted again at that total, or says why it wasn't.
+      const draft = (state.jobs.find(x => x.id === id)?.invoices || []).find(x => ["draft", "awaiting_approval"].includes(x.status));
+      if (draft && draft.id !== inv && currentView === "payapp-detail" && currentDetailId === inv) nav("payapp-detail", id, draft.id, { replace: true });
+      toast(d.draft_change);
+    } });
   },
   "open-payapp": (el) => {
     nav("payapp-detail", el.dataset.job, el.dataset.inv);

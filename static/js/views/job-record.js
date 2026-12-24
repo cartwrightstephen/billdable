@@ -6,7 +6,7 @@ import { draftValue, clearForm, formDraft } from "../forms.js";
 import { askConfirm } from "../dom.js";
 import { termText } from "../terms.js";
 import { state, onSessionEnd } from "../state.js";
-import { post, toast, render, nav, fileLink, may, HIDDEN_TEXT_WORDS } from "../app-core.js";
+import { post, toast, render, fileLink, may, HIDDEN_TEXT_WORDS } from "../app-core.js";
 
 
 // A record on the job page, with Edit for its label, kind and what a conversation or note says
