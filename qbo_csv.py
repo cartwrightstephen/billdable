@@ -99,6 +99,16 @@ def _col(ref: str) -> int:
     return max(n - 1, 0)
 
 
+def _letters(col: int) -> str:
+    """The letters of a column number: 0 is "A", 27 is "AB"."""
+    out = ""
+    col += 1
+    while col:
+        col, left = divmod(col - 1, 26)
+        out = chr(65 + left) + out
+    return out
+
+
 def _rounded(number: str, digits: int) -> str:
     """"30.000000000000004" as "30", "12.5" as "12.5": at most `digits` decimals, no trailing zeros."""
     try:
@@ -263,21 +273,26 @@ class _Targets(_Workbook):
             self.parts[attrs.get("Id", "")] = target.lstrip("/") if target.startswith("/") else "xl/" + target
 
 
-def _open_workbook(z: zipfile.ZipFile, names: set[str]) -> tuple[str, list[str], datetime]:
-    """(the part to read, the sheets a person sees by name with the one read first, day zero): the
-    first tab that isn't hidden; or, when the workbook's parts don't say, the first sheet's part."""
+def _shown_sheets(z: zipfile.ZipFile, names: set[str]) -> tuple[list[tuple[str, str]], datetime]:
+    """([(name, part)] of the sheets a person sees, in the order of their tabs, day zero)."""
     book, targets = _Workbook(), _Targets()
     if "xl/workbook.xml" in names:
         _read_part(z, "xl/workbook.xml", book)
     if "xl/_rels/workbook.xml.rels" in names:
         _read_part(z, "xl/_rels/workbook.xml.rels", targets)
     shown = [(name, targets.parts.get(rid, "")) for name, visible, rid in book.sheets if visible]
-    shown = [(name, part) for name, part in shown if part in names and part.startswith("xl/worksheets/")]
+    return [(name, part) for name, part in shown if part in names and part.startswith("xl/worksheets/")], book.day_zero
+
+
+def _open_workbook(z: zipfile.ZipFile, names: set[str]) -> tuple[str, list[str], datetime]:
+    """(the part to read, the sheets a person sees by name with the one read first, day zero): the
+    first tab that isn't hidden; or, when the workbook's parts don't say, the first sheet's part."""
+    shown, day_zero = _shown_sheets(z, names)
     if shown:
-        return shown[0][1], [name for name, _ in shown], book.day_zero
+        return shown[0][1], [name for name, _ in shown], day_zero
     parts = sorted(n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"))
     first = "xl/worksheets/sheet1.xml"
-    return first if first in names else parts[0] if parts else "", [], book.day_zero
+    return first if first in names else parts[0] if parts else "", [], day_zero
 
 
 class _SheetRows:
@@ -374,6 +389,102 @@ class _SheetRows:
         if self.digits is not None and kind in (None, "n") and re.fullmatch(r"-?\d+(\.\d+)?([eE][-+]?\d+)?", v):
             return _rounded(v, self.digits)
         return v
+
+
+class _SheetGrid(_SheetRows):
+    """A worksheet's rows as cells, each with the row number Excel shows, for a sheet whose figures must
+    not be guessed at (sov_sheet.py): a formula with no saved value is said (unsaved, as (row, column)),
+    never read as an empty cell, and a TRUE or FALSE is not the number 1 or 0."""
+
+    def __init__(self, *args: Any) -> None:
+        super().__init__(*args)
+        self.grid: list[tuple[int, list[str]]] = []
+        self.unsaved: set[tuple[int, int]] = set()
+        self.hidden_rows: set[int] = set()
+        self.more = False
+        self.at = self.kept = self.next_col = 0
+        self.formula = False
+
+    def start(self, tag: str, attrs: dict[str, str]) -> None:
+        if tag == _XL + "row":
+            self.more = self.rows > MAX_ROWS + 20
+            number = attrs.get("r", "")
+            self.at = int(number) if re.fullmatch(r"\d{1,7}", number) else self.at + 1
+            self.next_col = 0
+        elif tag == _XL + "c":
+            self.formula = False
+            if not attrs.get("r"):   # a cell may leave its address out: it is the one after the last
+                attrs = {**attrs, "r": _letters(self.next_col)}
+            self.next_col = _col(attrs["r"]) + 1
+        elif tag == _XL + "f":
+            self.formula = True
+        super().start(tag, attrs)
+
+    def _cell_value(self) -> str:
+        if self.cell.get("t") == "b" and self.value:
+            return "TRUE" if "".join(self.value).strip() == "1" else "FALSE"
+        value = super()._cell_value()
+        if self.formula and not value and self.cell.get("t") != "str":   # a formula that gives "" is saved as an empty string
+            self.unsaved.add((self.at, _col(self.cell.get("r", ""))))
+        return value
+
+    def end(self, tag: str) -> None:
+        if tag != _XL + "row" or self.cells is None:
+            super().end(tag)
+            return
+        if self.cells:
+            row = [self.cells.get(i, "") for i in range(max(self.cells) + 1)]
+            self.kept += sum(len(c) + 1 for c in row)
+            if self.kept > MAX_XLSX_TEXT:
+                raise ValueError("too large")
+            self.grid.append((self.at, row))
+            if self.row_hidden:
+                self.hidden_rows.add(self.at)
+        self.cells = None
+
+
+MAX_SHEETS_READ = 12             # the most sheets of a workbook looked through for a schedule
+MAX_WORKBOOK_XML = 24 * 1024 * 1024   # and the most they may inflate to, together
+
+
+def read_grids(data: bytes, sheet: int | None = None) -> dict[str, Any] | None:
+    """The sheets a person sees of an Excel file, cell by cell, under read_xlsx's limits: {names: every
+    one, sheets: [{at: its place in names, rows: [(row number, cells)], unsaved, hidden, more}]}, all of
+    them or only the one asked for. Values are the saved ones, a number to six decimals. None when it
+    can't be read; a sheet past the limits is left out of sheets."""
+    try:
+        if contract_import._zip_directory_size(data) > contract_import.MAX_ZIP_DIRECTORY:
+            return None
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            names = set(z.namelist())
+            shown, day_zero = _shown_sheets(z, names)
+            if not shown:
+                part = _open_workbook(z, names)[0]
+                if not part:
+                    return None
+                shown = [("", part)]
+            shared, styles = _SharedStrings(), _NumberStyles()
+            if "xl/sharedStrings.xml" in names:
+                _read_part(z, "xl/sharedStrings.xml", shared)
+            if "xl/styles.xml" in names:
+                _read_part(z, "xl/styles.xml", styles)
+            out: dict[str, Any] = {"names": [name for name, _ in shown], "sheets": []}
+            wanted = range(len(shown))[:MAX_SHEETS_READ] if sheet is None else [sheet] if 0 <= sheet < len(shown) else []
+            room = MAX_WORKBOOK_XML
+            for at in wanted:
+                part = shown[at][1]
+                room -= z.getinfo(part).file_size
+                if room < 0:
+                    break
+                grid = _SheetGrid(shared.strings, styles.found(), 6, False, day_zero)
+                try:
+                    _read_part(z, part, grid)
+                except ValueError:
+                    continue
+                out["sheets"].append({"at": at, "rows": grid.grid, "unsaved": grid.unsaved, "hidden": grid.hidden_rows, "more": grid.more})
+            return out
+    except (zipfile.BadZipFile, KeyError, ValueError, OSError, EOFError, zlib.error, NotImplementedError, RuntimeError):
+        return None
 
 
 def xlsx_to_csv(data: bytes, digits: int | None = None, times: bool = False) -> str:

@@ -762,7 +762,10 @@
         "Can I paste my estimate?",
         "Import my schedule of values from Excel",
         "Overhead and profit",
-        "G703 continuation sheet"
+        "G703 continuation sheet",
+        "Load my client's G703",
+        "Upload a schedule of values file",
+        "Which column is the scheduled value?"
       ],
       "keywords": [
         "schedule values",
@@ -777,7 +780,7 @@
         "g703",
         "continuation"
       ],
-      "answer": "A schedule of values breaks the contract into lines: a quantity at a unit rate (or a lump sum), with overhead and profit on top. Every new job has one: enter the lines on New job, or leave them blank and the job gets one lump-sum line for the contract amount. To change it, open the job and tap Enter schedule lines or Edit schedule on the Schedule of values card. Paste rows straight from Excel, Google Sheets, a CSV or your estimate PDF and tap Read pasted rows, or type them; then tap Save schedule. A row with a count but no price, like 3 loads, comes in with the unit rate blank and says it needs a price: enter it before you save. The total has to equal the contract. A schedule can be changed until the first pay app is sent, and a draft is updated from it. While a draft is with the client for their review the lines and rates are fixed, but quantities keep coming in. An older job with no schedule can add one until its first pay app is sent; after that it keeps billing in dollars, and the card says so. Quantities from job records add up on the card, under This billing period, to a suggested pay app value. Signed change orders add their own lines.",
+      "answer": "A schedule of values breaks the contract into lines: a quantity at a unit rate (or a lump sum), with overhead and profit on top. Every new job has one: enter the lines on New job, or leave them blank and the job gets one lump-sum line for the contract amount. To change it, open the job and tap Enter schedule lines or Edit schedule on the Schedule of values card. Tap Choose the file for an Excel or CSV file, your client's G703 included, or paste rows with their headings and tap Read pasted rows, or type them; then tap Save schedule. Duracash says how many lines it read and whether they agree with the sheet's own total, and asks which column is which when it can't tell. A row with a count but no price, like 3 loads, comes in with the unit rate blank and says it needs a price: enter it before you save. The total has to equal the contract. A schedule can be changed until the first pay app is sent, and a draft is updated from it. While a draft is with the client for their review the lines and rates are fixed, but quantities keep coming in. An older job with no schedule can add one until its first pay app is sent; after that it keeps billing in dollars, and the card says so. Quantities from job records add up on the card, under This billing period, to a suggested pay app value. Signed change orders add their own lines.",
       "handler": null,
       "needs_job": false,
       "actions": [

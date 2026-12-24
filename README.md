@@ -360,7 +360,8 @@ Company data (requires a session; scoped to the signed-in company). The audit tr
 - `GET /api/jobs/{id}/final-preview`: what Final pay app would bill; `POST /api/jobs/{id}/done`: `{notes, period_to}`
 - `POST /api/jobs/{id}/progress`: `{completed_cents, notes}` (jobs without a schedule of values)
 - `POST /api/jobs` and `/api/jobs/{id}/edit` take `period_end_day` (1 to 31): the day the job's pay period ends, from its contract
-- `POST /api/sov/parse`: `{text}` → `{lines, warnings, op_pct}`; reads pasted rows, saves nothing
+- `POST /api/sov/parse`: `{text, columns}` → `{lines, warnings, notes, op_pct, check, columns, total_cents, billed}`; reads pasted rows, saves nothing. When the columns can't be told: no lines, and `ask` with the `columns` to choose from; `columns` in the request is the answer, one field a column (`item,description,,amount`)
+- `POST /api/sov/file?sheet=&columns=`: the same for an Excel (.xlsx) or CSV file sent as the raw body, its name in `X-Filename` (5 MB, 2,000 rows); a workbook with several likely sheets answers `pick_sheet` and `sheets`. The file isn't kept
 - `POST /api/jobs/{id}/sov`: `{lines: [{id?, item, description, quantity, unit, rate}], op_pct, update_contract}`
 - `POST /api/jobs/{id}/sov-progress`: `{done: {line_id: quantity_to_date}, stored, notes, period_to}`; lump sums take a fraction (0.35 = 35%); a line left out is at its suggestion
 - `POST /api/jobs/{id}/sov-amounts`: `{amounts: {line_id: dollars}}`, blank for the suggestion; `/sov-correct`: `{line_id, qty, reason, below_billed}`; `/quantities-undo/{record_id}`: `{below_billed}`

@@ -429,7 +429,7 @@ function newJobSovHtml() {
   const open = "nj-sov" in moreDetails ? moreDetails["nj-sov"] : typedLines > 0;
   return `<details class="nj-sov" data-more="nj-sov"${open ? " open" : ""}>
     <summary>Schedule of values${typedLines ? ` <span class="sub">${typedLines} line${typedLines === 1 ? "" : "s"}</span>` : ""}</summary>
-    <p class="sub">Leave the lines blank for one lump-sum line. You can change the schedule on the job page until the first pay app is sent.</p>
+    <p class="sub">Leave the lines blank for one lump-sum line. You can change the schedule on the job page until the first pay app is sent. Have it in Excel or on a G703? Save the job, then choose the file on its Schedule of values card.</p>
     <p class="form-error" id="nj-sov-err" role="alert" hidden></p>
     <div class="table-wrap sov-wrap"><table class="sov-table sov-edit"><tr class="head-row"><th>Description</th><th>Qty</th><th>Unit</th><th>Unit rate $</th></tr>${rows}</table></div>
     <button class="btn small secondary" data-action="nj-sov-add">Add line</button></details>`;

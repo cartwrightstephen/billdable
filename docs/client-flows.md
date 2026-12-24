@@ -193,7 +193,7 @@ flowchart TD
 
 Code: the card `earlierCardHtml`, static/js/views/job-payapp-core.js, and the link on Edit job `earlierLinkHtml`; the New job box `nj-earlier` in `create-job`, static/js/views/jobs.js. Server `import_earlier_payapps`, `remove_earlier_payapps` and `attach_history_file`, domain/payapp_core.py (routes `earlier-payapps`, `earlier-payapps-remove`, and `history=` on POST /api/import/file); both need **Change a job's contract, change orders and mark work done** (`manage_jobs`). Each earlier pay app is an ordinary pay app with `imported` set: its continuation sheet holds every line's total to date, so the next pay app's Previous column, the G702 summary and the job's money (billed, paid, outstanding, retainage held) read it like any other, and `_next_number` continues after the highest one. What was paid on it is a payment marked `imported`; one paid in full has its lien waivers taken as handled before (**Not needed**, with that reason), and on one paid in part only money recorded later owes a waiver. It is never emailed, pulled back or put in QuickBooks (`qbo_pushable`; the pay app's page says "Billed before Duracash"). They are entered while no pay app has been made in Duracash, in number order, and need the schedule of values first, which they then fix as a sent pay app would. A line can't go below what was billed before it or past its scheduled value; the amount paid can't be more than the pay app came to after retainage. **Take them off** keeps them on the job as void and puts the lines back where they stood.
 
-**Taps from start to done:** one box on New job; then per earlier pay app the boxes and **Save pay app**, or one **Save totals**.
+**Taps from start to done:** one box on New job; then per earlier pay app the boxes and **Save pay app**, or one **Save totals**. With the client's own G703 loaded as the schedule, its billed figures can be carried here (section 4): the number, the date and what was paid are left to enter.
 
 ---
 
@@ -207,9 +207,15 @@ flowchart TD
     A --> B{"Can it still change?"}
     B -->|"Yes: no pay app sent, work not finished, no draft with the client"| B1["'Edit schedule', or 'Enter schedule lines' on the one lump-sum line; a job with none: 'Set up schedule of values'"]
     B1 --> B2{"Have it in a spreadsheet or estimate?"}
-    B2 -->|"Yes"| C["Paste rows into the paste box, then tap 'Read pasted rows'; a row like '3 loads' comes in with the rate blank and 'needs a price'"]
+    B2 -->|"Yes"| C["'Choose the file' (.xlsx or .csv, a client's G703 included), or paste rows with their headings and tap 'Read pasted rows'; a row like '3 loads' comes in with the rate blank and 'needs a price'"]
+    C --> CR{"Can the columns be told?"}
+    CR -->|"Yes"| CS["'Read 24 lines, $412,000.00', and whether that agrees with the sheet's own total. Rows left out are named"]
+    CR -->|"No"| CQ["'No lines were read', why, and each column with its first figures: pick what each is, 'Read with these columns'"]
+    CR -->|"Several sheets could be it"| CP["'Which sheet has the schedule?': tap one"]
+    CP --> CR
+    CQ --> CS
     B2 -->|"No"| E["Type Item, Description, Qty, Unit, Unit rate; 'Add line' for more; optional Overhead and profit %"]
-    C --> G
+    CS --> G
     E --> G["Tap 'Save schedule'"]
     G --> H{"Every line complete, the total equal to the contract?"}
     H -->|"Total differs"| M["'Save and change the contract to $X' and confirm, or change the lines"]
@@ -217,6 +223,7 @@ flowchart TD
     H -->|"Yes"| K["Saved. An open draft is drafted again from it, same number ('Saving updates PA-x')"]
     M --> K
     L --> K
+    K -.->|"The file shows work already billed"| KB["'Work billed before Duracash': 'Carry the total to date' or 'Carry what was billed before' fills in Earlier pay apps (section 3) to check and save, or 'Not now'"]
     B -->|"No: a draft with the client"| B3["'The schedule is fixed while PA-x is with the client for review. Record their answer or delete the draft to change it.'"]
     B -->|"No: a pay app was sent"| B4["'Fixed since PA-x was sent. Scope changes go through change orders, which add their own lines when approved.'"]
     B -->|"No: an older job with no schedule"| B5["'This job bills in dollars: PA-x was sent without a schedule of values…'"]
@@ -230,7 +237,11 @@ flowchart TD
     DR --> AM["'This billing period' on the card gets a column 'On PA-x': change any line's amount, 'Save amounts'; cleared goes back to the suggestion; 'Back to the suggested amounts' for all. The pay app's 'Change this period's amounts' opens it"]
 ```
 
-Code: asked at New job, section 3. Card `sovCardHtml`, static/js/views/job-sov.js:178 (**Set up schedule of values**, **Edit schedule** or **Enter schedule lines** by `v.auto`; a fold with `sovSummary` static/js/views/job-sov.js:162 as its line, closed on a phone, Round 1 item 13: "1 line · 25% billed", or "1 line · 25% on the draft" while only a draft holds it, from each line's `sent_cents`); editor `sovEditorHtml`, static/js/views/job-sov.js:81 (**Read pasted rows**, **Add line**, **Save schedule**, **Save and change the contract to $X** `updateSovTotals` static/js/views/job-sov.js:57, its confirm in `sovSave` static/js/views/job-sov.js:239, and **Replace the lines**, from `sovLostLines` static/js/sov.js:51); parse `sov.parse_rows`, sov.py:758 (a header found in the first 5 rows, R5-08; one number next to a unit word in `UNIT_WORDS` sov.py:636 is a quantity with no price, sent back with `needs_price` and a blank rate); save `save_sov`, domain/__init__.py:5756, which refuses a blank rate. A schedule that doesn't total the contract is refused; for someone without `manage_jobs` the refusal says changing the contract amount takes someone who can change a job's contract, instead of offering it (`may_change_contract`).
+Code: asked at New job, section 3. Card `sovCardHtml`, static/js/views/job-sov.js:178 (**Set up schedule of values**, **Edit schedule** or **Enter schedule lines** by `v.auto`; a fold with `sovSummary` static/js/views/job-sov.js:162 as its line, closed on a phone, Round 1 item 13: "1 line · 25% billed", or "1 line · 25% on the draft" while only a draft holds it, from each line's `sent_cents`); editor `sovEditorHtml`, static/js/views/job-sov.js:81 (**Read pasted rows**, **Add line**, **Save schedule**, **Save and change the contract to $X** `updateSovTotals` static/js/views/job-sov.js:57, its confirm in `sovSave` static/js/views/job-sov.js:239, and **Replace the lines**, from `sovLostLines` static/js/sov.js:51); parse `sov.parse_rows`, sov.py:764 (rows with headings go to sov_sheet.py; one number next to a unit word in `UNIT_WORDS` sov.py:645 is a quantity with no price, sent back with `needs_price` and a blank rate); save `save_sov`, domain/__init__.py:5756, which refuses a blank rate. A schedule that doesn't total the contract is refused; for someone without `manage_jobs` the refusal says changing the contract amount takes someone who can change a job's contract, instead of offering it (`may_change_contract`).
+
+**A client's G703 or Excel schedule (Dec 24).** **Choose the file** (`sov-choose-file`, static/js/views/job-sov.js, `POST /api/sov/file`) and **Read pasted rows** go through one reader, sov_sheet.py; what it says is drawn by static/js/sovfile.js. It finds the headings (over up to three rows, under title lines, repeated on each page), then reads each line's scheduled value from its own column: a lump sum, or quantity, unit and unit price when they multiply to it. Subtotals, section and grand totals are skipped and used as the check: the page says the lines agree with the sheet's total, or by how much they don't. Change order rows, negative lines and any row it can't read are left out and named, never guessed. Rows with several figures and no headings, or two columns that could each be the scheduled value, are asked about. A formula Excel never saved a value for, hidden rows, and cents rounded are said. A .xls, a PDF, a password or a damaged file gets a sentence on what to do instead. Nothing is saved by a read, and the file isn't kept. One read at a time: a second tap waits.
+
+When the sheet has work billed on it, saving the schedule offers to carry it (`offerFrom`, `carryFrom`), for whoever may enter earlier pay apps. **Carry the total to date** fills in the Earlier pay apps card as Totals to date, line by line, with the retainage when the sheet plainly gives it; the person enters the last pay app's number, its date and what was paid, and **Save totals**. The server refuses it when the lines or the retainage aren't the sheet's to the cent (`_agrees_with_sheet`, domain/payapp_core.py); **Stop checking against the sheet** lets the person enter their own figures. It isn't offered, with the reason, when the sheet's own figures don't add up, a change order has work billed, or the lines were changed after the read. New job has no paste box: save the job first, then choose the file on its card.
 
 The lock rules are `_sov_view`, domain/__init__.py:6565: `editable` until the first pay app is sent (a draft doesn't lock it, Nov 3 Decision 2), not while a draft is with the client for review, not once the work is finished or the job closed. The card says why in `sovFixedNote` static/js/sov.js:85, with **Delete draft** for whoever may delete drafts in `sovDraftLockHtml` static/js/sov.js:73. A job with a sent pay app and no schedule bills in dollars and says so. While nothing is billed on the automatic line, the Edit job form can still change the contract amount (`contract_follows`, `_contract_follows` domain/__init__.py:6475).
 
@@ -242,7 +253,7 @@ The period card is `sovPeriodHtml`, static/js/sov.js:108, from `_sov_period`, do
 
 On a phone each line is a card with the description on top (R6-02).
 
-**Taps from start to done:** none if the schedule is the lump-sum line or was typed at New job. Later, 3 with a paste (Edit schedule, Read pasted rows, Save schedule), one more (the confirm) if the contract changes to match. Billing: 2 (Progress pay app, Draft progress pay app).
+**Taps from start to done:** none if the schedule is the lump-sum line or was typed at New job. Later, 3 with a paste or a file (Edit schedule, Read pasted rows or Choose the file, Save schedule), one more (the confirm) if the contract changes to match. Billing: 2 (Progress pay app, Draft progress pay app).
 
 **Where it could still be simpler:**
 - A lump-sum line's % done takes one decimal; on a job with more than one line, a dollar figure that isn't a tenth of a percent is reached by changing the amount on the draft (a one-line job has Bill by dollars instead).

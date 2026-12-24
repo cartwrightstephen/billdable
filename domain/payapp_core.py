@@ -373,7 +373,9 @@ def import_earlier_payapps(state: dict[str, Any], job_id: str, body: Any, actor:
     {"payapps": [{number, period_to, lines: {line id: {amount | pct | to_date}}, retainage ($ held
     on it; blank holds the lines' percents), paid ($), paid_on}]} or {"summary": {number (the last
     pay app billed), period_to, lines: {line id: {to_date | pct}}, retainage (held to date), paid
-    (total paid), paid_on}}. Refused while a pay app made in Duracash exists."""
+    (total paid), paid_on}}. Refused while a pay app made in Duracash exists. A summary filled in from
+    the client's own sheet carries what the sheet says in all (sheet: {to_date_cents, retainage_cents, or
+    None when it doesn't say}), and is refused when what would be saved isn't that to the cent."""
     D = _d()
     job = D._open_job(state, job_id)
     made_here = [inv for inv in job["invoices"] if inv["status"] != "void" and not inv.get("imported")]
@@ -439,6 +441,8 @@ def import_earlier_payapps(state: dict[str, Any], job_id: str, body: Any, actor:
         for entry in sheet:
             if entry["line_id"] in held["by_line"]:
                 entry["retainage_pct"] = held["by_line"][entry["line_id"]]
+        if summary:
+            _agrees_with_sheet(body["summary"].get("sheet"), a, gross, held["cents"])
         amount = gross - held["cents"]
         paid = _cents(a["paid"], f"paid_{a['n']}", "the amount paid")
         if paid > amount:
@@ -496,6 +500,25 @@ def import_earlier_payapps(state: dict[str, Any], job_id: str, body: Any, actor:
             f"{D.money(sum(inv['gross_cents'] for inv in made))} of work, {D.money(sum(inv['retainage_cents'] for inv in made))} retainage held, "
             f"{D.money(total)} billed and {D.money(sum(p for _i, p, _d in pending_payments))} paid. The next pay app is {D._next_number(job)}.", actor)
     return job
+
+
+def _agrees_with_sheet(sheet: Any, a: dict[str, Any], gross: int, held: int) -> None:
+    """Totals carried from a client's sheet (sov_sheet.py) are the sheet's own, to the cent, and the
+    retainage is never the job's percent standing in for a figure the sheet doesn't give."""
+    if sheet is None:
+        return
+    D = _d()
+    cents = lambda v: v if isinstance(v, int) and not isinstance(v, bool) else None
+    said = sheet if isinstance(sheet, dict) else {}
+    to_date, retainage = cents(said.get("to_date_cents")), cents(said.get("retainage_cents"))
+    if to_date is None:
+        D._refuse("", {f"lines_{a['n']}": "The sheet's total billed to date is missing. Choose the file again."})
+    if gross != to_date:
+        D._refuse("", {f"lines_{a['n']}": f"The sheet says {D.money(to_date)} billed to date, but these lines come to {D.money(gross)}. Nothing was saved."})
+    if not str(a["retainage"] if a["retainage"] is not None else "").strip():
+        D._refuse("", {f"retainage_{a['n']}": "Enter the retainage held to date, or 0 if none was held."})
+    if retainage is not None and held != retainage:
+        D._refuse("", {f"retainage_{a['n']}": f"The sheet says {D.money(retainage)} of retainage is held, not {D.money(held)}."})
 
 
 def remove_earlier_payapps(state: dict[str, Any], job_id: str, actor: str = "owner") -> dict[str, Any]:
