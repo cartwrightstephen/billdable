@@ -1945,21 +1945,28 @@ def match_payment(
                          for p in job["payments"]):
         _refuse("", {"reference": f"Use another reference: {reference} is already recorded on this job."})
     if not reference:
-        used = {p.get("reference") for p in job["payments"]}
+        used = {p.get("reference") for p in job["payments"] + (job.get("payments_taken_off") or [])}
         n = len(job["payments"]) + 1
         while f"manual-{n}" in used:
             n += 1
         reference = f"manual-{n}"
     payment = {
-        "id": f"pay-{len(job['payments']) + 1}",
+        "id": new_payment_id(job),
         "amount_cents": amount_cents,
         "reference": reference,
         "invoice_id": invoice["id"],
         "matched_at": f"{received_on}T12:00:00+00:00" if received_on and re.fullmatch(r"\d{4}-\d{2}-\d{2}", received_on) else utcnow(),
+        # When it was recorded, whatever day it came in: what went out since is after it (takeoff.py).
+        "recorded_at": utcnow(),
+        "recorded_by": actor,
+        "words_before": job.get("external_status"),   # what the job said, for taking this off again
     }
     if qbo_payment_id:
         payment["qbo_payment_id"] = qbo_payment_id
+        if whole:
+            payment["qbo_total_cents"] = whole
     job["payments"].append(payment)
+    payment_recorded_again(state, job, payment)
     collected_for_invoice = sum(p["amount_cents"] for p in job["payments"] if p["invoice_id"] == invoice["id"])
     late = ""
     if invoice["status"] == "paid":
@@ -2016,6 +2023,7 @@ def settle_short_pay(state: dict[str, Any], job_id: str, invoice_id: str, reason
     invoice["short_pay_reason"] = reason
     invoice["short_pay_at"] = utcnow()
     invoice["short_pay_by"] = actor
+    invoice["short_pay_payments"] = [p["id"] for p in job["payments"] if p["invoice_id"] == invoice["id"]]
     if _legacy_waiver_pending(job):
         job["legacy_waiver_pending"] = True
     invoice["status"] = "paid"
@@ -2801,6 +2809,15 @@ def chase_retainage(state: dict[str, Any], job_id: str, actor: str = "duracash",
     return job
 
 
+def _new_release_id(job: dict[str, Any]) -> str:
+    """Never one a release had before it was taken off: its signed waiver's record can still name it."""
+    used = {r["id"] for r in job.get("retainage_waivers") or []} | {p.get("release_id") for p in job.get("retainage_taken_off") or []}
+    n = len(job.get("retainage_waivers") or []) + 1
+    while f"rw-{n}" in used:
+        n += 1
+    return f"rw-{n}"
+
+
 def record_retainage_payment(
     state: dict[str, Any],
     job_id: str,
@@ -2823,12 +2840,12 @@ def record_retainage_payment(
     job["retainage_released_cents"] = job.get("retainage_released_cents", 0) + amount_cents
     now = utcnow()
     legacy = _legacy_waiver_pending(job)
-    job.setdefault("retainage_payments", []).append(
-        {"amount_cents": amount_cents, "reference": reference or "manual", "at": now, "recorded_by": actor}
-    )
     waivers = job.setdefault("retainage_waivers", [])
+    payment = {"id": new_payment_id(job, "ret", "retainage_payments", "retainage_taken_off"), "amount_cents": amount_cents, "reference": reference or "manual",
+               "at": now, "recorded_by": actor, "release_id": _new_release_id(job)}
+    job.setdefault("retainage_payments", []).append(payment)
     release = {
-        "id": f"rw-{len(waivers) + 1}", "amount_cents": amount_cents, "reference": reference or "manual", "at": now,
+        "id": payment["release_id"], "amount_cents": amount_cents, "reference": reference or "manual", "at": now,
         # Final only when the job is finished (suggested_waiver_kind). Releasing all the retainage
         # on a job half done is a progress waiver: it gives up no rights to the work still to bill.
         "kind": "unconditional_final" if suggested_waiver_kind(job).endswith("_final") else "unconditional_progress",
@@ -2910,6 +2927,9 @@ def job_view(state: dict[str, Any], job: dict[str, Any], today: date | None = No
             found = daily_record_for(state, job, rec["id"])
             if found:
                 rec["daily_record_id"] = found["id"]
+    # Take this payment off (takeoff.py) names each by its id, the ones recorded before they had one too.
+    for n, p in enumerate(out.get("retainage_payments") or []):
+        p["id"] = retainage_payment_id(p, n)
     out["payer"] = deepcopy(_payer(state, job["payer_id"]))
     out["retainage_usual"] = default_retainage_pct(out["payer"])   # the pay app warns at 0% (round 1, item 1)
     out["can_delete"] = can_delete_job(job)
@@ -7596,7 +7616,7 @@ def apply_credit_to_retainage(state: dict[str, Any], job_id: str, reason: Any, a
     due = False
     if owes_final:
         waivers = job.setdefault("retainage_waivers", [])
-        release = {"id": f"rw-{len(waivers) + 1}", "amount_cents": amount_cents, "reference": "Signed credit", "at": now, "kind": "unconditional_final", "credit": True}
+        release = {"id": _new_release_id(job), "amount_cents": amount_cents, "reference": "Signed credit", "at": now, "kind": "unconditional_final", "credit": True}
         waivers.append(release)
         due = _waiver_comes_due(state, job, release, "the signed credit that finishes the job")
     _sync_waiver(job)
@@ -8022,3 +8042,4 @@ from .gawaivers import *  # noqa: E402,F401,F403
 from .paydate import *  # noqa: E402,F401,F403
 from .revise import *  # noqa: E402,F401,F403
 from .payapp_core import *  # noqa: E402,F401,F403
+from .takeoff import *  # noqa: E402,F401,F403

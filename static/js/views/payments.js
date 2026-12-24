@@ -11,6 +11,7 @@ import { canRecord, needsPick, splitTooMuch, picksFrom, afterRecord, refreshOwed
 import { qboCsvLink } from "./money.js";
 import { openJobs, payAppStarts } from "../jobs.js";
 import { termText } from "../terms.js";
+import { takeOffButton, takeOffConfirm, takenOffLineHtml } from "./takeoff.js";
 
 export let paymentImport = null;  // {rows, warnings} proposed from a QuickBooks CSV or the QuickBooks connection
 export let qboStatus = null;      // /api/qbo/status: configured, connected, environment (escaped)
@@ -106,7 +107,10 @@ function qboSyncedHtml(r) {
   // Keyed in here by hand and entered in QuickBooks too: said, so the unchanged balance isn't a surprise.
   const here = (r.already || []).length
     ? `<p class="sub">Already recorded here, so not recorded again: ${r.already.map(x => `${x.number} ${money(x.amount_cents)}${x.day ? ` on ${fmtDate(x.day)}` : ""}`).join(", ")}. If one is a second payment of the same amount, record it with Record a payment.</p>` : "";
-  return done + here + r.problems.map(x => `<p class="form-error">${x.number}: ${x.error}</p>`).join("");
+  // Taken off here by a person: the sync leaves it off, and the way to put it back is named.
+  const off = (r.taken_off || []).length
+    ? `<p class="sub">Still in QuickBooks, and left off here because someone took it off: ${r.taken_off.map(x => `${x.number} ${money(x.amount_cents)} (${x.reference})`).join(", ")}. If it was right after all, use Record it again under <a href="/money/payments" data-action="payapps-payments">Payments</a>.</p>` : "";
+  return done + here + off + r.problems.map(x => `<p class="form-error">${x.number}: ${x.error}</p>`).join("");
 }
 
 // The items pay apps go in on, and which QuickBooks customer each client is (qbo_sync.py). Only
@@ -200,24 +204,33 @@ function noPaymentsButton() {
 export function paymentsListHtml() {
     const pays = [];
     // A finished job's payments are in its job file (J9).
-    openJobs(state.jobs).forEach(j => j.payments.forEach(p => pays.push({ ...p, job: j.name, jobId: j.id })));
+    openJobs(state.jobs).forEach(j => {
+      j.payments.forEach(p => pays.push({ ...p, job: j.name, jobId: j.id }));
+      (j.retainage_payments || []).forEach(p => pays.push({ ...p, matched_at: p.at, retainage: true, job: j.name, jobId: j.id }));
+    });
+    // Taken off (takeoff.js), newest first: they stay listed, out of every total.
+    const off = openJobs(state.jobs).flatMap(j => [...(j.payments_taken_off || []).map(p => ({ j, p })), ...(j.retainage_taken_off || []).map(p => ({ j, p, retainage: true }))])
+      .sort((a, b) => String(b.p.taken_off_at).localeCompare(String(a.p.taken_off_at)));
     return `
       ${pays.length ? `<div class="table-wrap">
         <table>
-          <tr><th>Job</th><th>Pay app</th><th>Amount</th><th>Reference</th><th>Received</th></tr>
+          <tr><th>Job</th><th>Pay app</th><th>Amount</th><th>Reference</th><th>Received</th><th></th></tr>
           ${pays.slice().reverse().map(p => {
             const job = state.jobs.find(j => j.id === p.jobId);
             const inv = job && job.invoices.find(i => i.id === p.invoice_id);
             return `<tr>
               <td><a href="${pathFor("job", p.jobId)}" data-action="open-job" data-id="${p.jobId}">${p.job}</a></td>
-              <td>${inv ? `<a href="${pathFor("payapp-detail", p.jobId, inv.id)}" data-action="open-payapp" data-job="${p.jobId}" data-inv="${inv.id}">${inv.number}</a>` : "—"}</td>
+              <td>${inv ? `<a href="${pathFor("payapp-detail", p.jobId, inv.id)}" data-action="open-payapp" data-job="${p.jobId}" data-inv="${inv.id}">${inv.number}</a>` : p.retainage ? "Retainage" : "—"}</td>
               <td class="num">${money(p.amount_cents)}</td>
               <td>${p.reference}</td>
               <td>${fmtDate(p.matched_at)}</td>
-            </tr>`;
+              <td>${takeOffButton(job, p, p.retainage)}</td>
+            </tr>${takeOffConfirm(job, p, p.retainage) ? `<tr class="takeoff-row"><td colspan="6">${takeOffConfirm(job, p, p.retainage)}</td></tr>` : ""}`;
           }).join("")}
         </table>
       </div>` : emptyState("No payments yet", "", noPaymentsButton())}
+      ${off.length ? `<section class="card" aria-labelledby="taken-off-h"><h2 id="taken-off-h">Payments taken off</h2>
+        ${off.map(({ j, p, retainage }) => takenOffLineHtml(j, p, { job: true, retainage })).join("")}</section>` : ""}
       <p class="sub">Payments from QuickBooks or a CSV file come in on <a href="/data/import" data-action="onb-go" data-view="import" data-focus="#qbo-csv">Import</a>.</p>
     `;
 }

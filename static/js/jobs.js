@@ -480,6 +480,7 @@ export function waitingText(j, now = new Date()) {
 export const ACTION_PERM = {
   send: "send_payapps", "waiver-answer": "send_payapps", waiver: "send_waivers", "waiver-not-needed": "send_waivers", retainage: "ask_retainage",
   "match-payment": "record_payments", "retainage-paid": "record_payments", "retainage-credit": "record_payments",
+  "payment-take-off": "record_payments", "payment-record-again": "record_payments",
   "overbilling-settled": "record_payments",
   "accept-short-pay": "void", "void-draft": "void", "void-sent": "void", revise: "void", delete: "void",
   close: "close_jobs", reopen: "close_jobs",

@@ -1941,7 +1941,7 @@ class Handler(BaseHTTPRequestHandler):
         except qbo.QboError as exc:
             self._qbo_error(exc)
             return
-        report = {"recorded": [], "problems": [], "already": [], "checked": 0}
+        report = {"recorded": [], "problems": [], "already": [], "taken_off": [], "checked": 0}
         status, payload = self._mutate(ctx.company_id, lambda st: report.update(qbo_sync.apply_payments(st, payments, ctx.actor)), ctx.user)
         self._json(status, {**payload, "qbo_sync": report} if status == 200 else payload)
 
@@ -4674,6 +4674,17 @@ def _send_payapp(h, st, j, i, c):
                                    today=_senders_day(h, c), client_form_check=their_form, check_only=c.body.get("check_only") is True, **_co_args(c))
 
 
+def _take_payment_off(st: dict, j: str, c: "Ctx") -> None:
+    """Take this payment off (domain/takeoff.py): a pay app payment, or with `retainage` one of the
+    retainage payments. check_only changes nothing and replies with what would change (take_off),
+    refused as the real one is, so the page's confirm says it before anyone agrees to it."""
+    payment, retainage = _text(c.body, "payment_id"), c.body.get("retainage") is True
+    if c.body.get("check_only") is True:
+        c.reply["take_off"] = domain.take_off_preview(st, j, payment, retainage)
+        return
+    (domain.take_off_retainage if retainage else domain.take_off_payment)(st, j, payment, _text(c.body, "reason"), c.actor)
+
+
 def _received_on(body: dict) -> str | None:
     """The date a payment came in (YYYY-MM-DD, R3-02); blank is today. Not a date, or a day
     still to come, is refused under the field."""
@@ -4899,6 +4910,8 @@ JOB_ACTIONS = {
     "follow-up": (False, _sends("the follow-up", lambda h, st, j, i, c: domain.record_follow_up(st, j, c.actor, early=c.body.get("early") is True, **_co_args(c)))),
     "match-payment": (False, lambda h, st, j, i, c: domain.match_payment(st, j, _number(c.body, "amount_cents", "the payment amount"), _text(c.body, "reference"), c.actor,
                                                                          invoice_id=_text(c.body, "invoice_id") or None, received_on=_received_on(c.body))),
+    "payment-take-off": (False, lambda h, st, j, i, c: _take_payment_off(st, j, c)),
+    "payment-record-again": (False, lambda h, st, j, i, c: domain.record_payment_again(st, j, _text(c.body, "payment_id"), c.actor)),
     "waiver": (False, _sends("the waiver", lambda h, st, j, i, c: domain.send_waiver(st, j, c.actor, invoice_id=_text(c.body, "invoice_id") or None, kind=_text(c.body, "kind") or None,
                                                                                     release_id=_text(c.body, "release_id") or None, confirm_final=c.body.get("confirm_final") is True,
                                                                                     looked_at=_text(c.body, "looked_at"), check_only=c.body.get("check_only") is True,

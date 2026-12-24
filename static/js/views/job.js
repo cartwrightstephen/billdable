@@ -16,6 +16,7 @@ import { jobFields, jobFieldErrors, savedJobFields, assigneeField } from "./jobs
 import { coSignControls, newCoCardHtml, coAmountText } from "./job-cos.js";
 import { sovCardHtml, progressDone } from "./job-sov.js";
 import { recordCardHtml } from "./job-record.js";
+import { retainageReceivedHtml } from "./takeoff.js";
 import { moneyCardHtml } from "./job-money.js";
 import { playbookMissingHtml, jobPaperworkHtml } from "./job-paperwork.js";
 import { earlierCardHtml, earlierLinkHtml, lineRetainageHtml, releaseCardHtml } from "./job-payapp-core.js";
@@ -435,6 +436,7 @@ export const views = {
         </div>
       </div>
       ${earlierCardHtml(j)}
+      ${retainageReceivedHtml(j)}
       ${releaseCardHtml(j)}
       ${sovCardHtml(j, foldOpen("job-sov"))}
       ${lineRetainageHtml(j)}

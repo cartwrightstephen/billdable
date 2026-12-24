@@ -1085,6 +1085,34 @@
       ]
     },
     {
+      "id": "take-off-payment",
+      "category": "Payments",
+      "questions": [
+        "How do I take off a payment recorded by mistake?",
+        "I recorded the wrong payment, how do I fix it?",
+        "The check bounced, what do I do?",
+        "Undo a payment",
+        "I recorded a payment on the wrong pay app"
+      ],
+      "keywords": [
+        "bounced",
+        "mistake",
+        "undo payment",
+        "wrong payment",
+        "take off payment",
+        "remove payment",
+        "delete payment"
+      ],
+      "answer": "Open the pay app and find the payment under Payments received, or open Money, Pay apps, Payments. Tap Take this payment off: it says what will change. Enter why, then tap Take this payment off again. The pay app opens again for what is still owed, and its lien waiver stops being due. The payment stays listed as taken off, with who, when and why, and counts in no total. Retainage works the same way, under Retainage received on the job page. It can't come off once the lien waiver for that money has gone out, once a later pay app has gone out, or on a finished job; it says what to do instead. Nothing changes in QuickBooks, and the daily sync won't put the payment back. Record it again does, if it was right after all.",
+      "handler": null,
+      "needs_job": false,
+      "actions": [],
+      "follow_ups": [
+        "How do I record a payment?",
+        "Does it connect to QuickBooks?"
+      ]
+    },
+    {
       "id": "partial",
       "category": "Payments",
       "questions": [
