@@ -4518,7 +4518,7 @@ def _revise(state: dict, job_id: str, invoice_id: str, ctx: "Ctx") -> None:
         meta = importer.save_file(state, ctx.company_id, name, pdf, ctx.actor)
         meta["revision_of"] = invoice["id"]
         return meta["id"]
-    domain.revise_sent_pay_app(state, job_id, invoice_id, _text(ctx.body, "reason"), ctx.actor, save_pdf=save_pdf)
+    domain.revise_sent_pay_app(state, job_id, invoice_id, _text(ctx.body, "reason"), ctx.actor, save_pdf=save_pdf, report=ctx.reply)
 
 
 def _sends(what: str, run):
