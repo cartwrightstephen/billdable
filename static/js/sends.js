@@ -37,6 +37,17 @@ const leftOne = (path, said) => {
   for (let n = left.length; n--;) if (!left[n].lost || (!left[n].going && Date.now() - left[n].at > LOOSE_MS)) left.splice(n, 1);
   return left.findIndex(s => s.path === path && s.said === said && s.whose === whose());
 };
+// Only what adds something is taken for the one before it: the same setting saved again may be put back after another one
+// (reminder days 40, then 45, then 40), and saving it twice changes nothing.
+const ADDS = new RegExp("^/api/(jobs|payers|tasks|compliance/docs|compliance/requirements|team/invite|team/profiles|import/text|import/payments-apply|import/quantities/apply|import/field/apply|qbo/push|payers/[^/]+/client-forms/send|outbox/[^/]+/(retry|resend)"
+  + "|jobs/[^/]+/(match-payment|retainage-paid|retainage-credit|add-co|add-record|add-evidence|daily-record|earlier-payapps|payapp/[^/]+/attachments|follow-up|note-contact|retainage|waiver|import-qbo|learn-rejection))([?].*)?$");
+// What takes something back, and what it takes back: the same added again after it is a new one ($250 recorded, taken off, recorded again).
+const TAKES_BACK = [[/\/payment-take-off$/, /\/(match-payment|retainage-paid|retainage-credit)$/], [/\/earlier-payapps-remove$/, /\/earlier-payapps$/], [/\/withdraw-co\//, /\/add-co$/],
+  [/\/record-delete\//, /\/(add-record|add-evidence|daily-record)$/], [/\/detach\//, /\/attachments$/], [/\/(void-sent|revise)\//, /\/(retainage|waiver|follow-up)$/],
+  [/^\/api\/(tasks|compliance|team|jobs|payers)\/.*\/(delete|revoke)$|^\/api\/tasks\/[^/]+\/done$/, /^\/api\/(jobs|payers|tasks|compliance\/docs|compliance\/requirements|team\/invite|team\/profiles)$/],
+  [/^\/api\/import\/field\/undo$/, /^\/api\/import\/field\/apply$/]];
+const about = (path) => (/^\/api\/(jobs|payers)\/[^/]+/.exec(path) || [""])[0];
+const undoes = (path, other) => TAKES_BACK.some(([back, added]) => back.test(path) && added.test(other)) && (path.startsWith(other) || about(other) === about(path));
 const wordsOf = (body) => (body ? mark(body) : "");
 export const STILL = "The last one is still saving. Save again in a moment.";
 export function stillGoing(path, body) { const n = leftOne(path, wordsOf(body)); return n >= 0 && left[n].going > 0; }
@@ -61,7 +72,7 @@ export function sendOf(path, { form = "", what = "", mark: its = null, body = ""
   let send = kept.get(key);
   if (main && (!send || send.id !== main)) kept.set(key, send = { id: main, form, slot, path, what, at: Date.now(), going: 0, main: true });
   else if (!send || (!send.form && Date.now() - send.at > LOOSE_MS)) kept.set(key, send = { id: newId(), form, slot, path, what, at: Date.now(), going: 0 });
-  const said = wordsOf(body), before = !main && !send.n ? leftOne(path, said) : -1;
+  const said = wordsOf(body), before = !main && !send.n && ADDS.test(path) ? leftOne(path, said) : -1;
   if (before >= 0) send.id = left.splice(before, 1)[0].id;   // entered again after no answer: still that save
   send.said = said; send.whose = whose();
   if (form && !slot) send.at = Date.now();
@@ -82,6 +93,8 @@ export function sendOf(path, { form = "", what = "", mark: its = null, body = ""
       done();
       if (send.main) tell("saved");
       for (const [k, other] of kept) if (!other.form && (other.path === path || (!other.going && other.n < n))) kept.delete(k);
+      for (const [k, other] of kept) if (!other.main && !other.going && undoes(path, other.path)) kept.delete(k);
+      for (let i = left.length; i--;) if (!left[i].going && undoes(path, left[i].path)) left.splice(i, 1);
     },
   };
 }

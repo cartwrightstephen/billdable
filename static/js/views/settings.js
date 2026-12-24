@@ -17,6 +17,7 @@ import { approverBoxes, approverIds, forgetApprovers, approverNames } from "../a
 import { forgetImportSettings } from "./inbox.js";
 import { notificationsCardHtml, saveReminderPrefs } from "./automations.js";
 import { forgetCompanyTyped } from "../typed.js";
+import { whileSaving } from "../saving.js";
 
 let twoStepSetup = null;  // {secret, uri} while setting up two-step sign-in
 let recoveryCodes = null; // shown once, right after two-step sign-in is turned on
@@ -847,10 +848,11 @@ export const actions = {
     if (!notesDraft) return;
     const kinds = ((teamData.reminders || {}).kinds || []).map(k => unesc(k.key));
     const prefs = Object.fromEntries(kinds.map(k => [k, [...document.querySelectorAll(`input[data-team-reminder="${k}"]:checked`)].map(b => b.value)]));
+    const saved = notesDraft, was = JSON.stringify(saved);
     const r = await saveForm("teamnotes", "/api/team/reminders", { user_ids: notesDraft.ids, prefs });
     if (!r.ok) return;
     setTeamData(escDeep(teamOnly(r.data)));
-    if (!r.mine) return;
+    if (!r.mine) { if (notesDraft === saved && JSON.stringify(saved) === was) { notesDraft = null; render(); } return; }   // saved after they left: closed, unless changed since
     notesDraft = null;
     toast(r.data.repeated ? ALREADY : "Notifications saved. If they change them later, theirs apply and this list shows it.");
     render();
@@ -866,10 +868,11 @@ export const actions = {
     const perms = [...document.querySelectorAll("[data-perm]")].filter(b => b.checked).map(b => b.dataset.perm);
     const name = profileDraft.id === "member" ? "" : (formValues("profile").name || "");
     if (profileDraft.id !== "member" && refuseForm("profile", name.trim() ? {} : { name: "Name the profile, like Office manager." })) return;
+    const saved = profileDraft, was = JSON.stringify(saved);
     const r = await saveForm("profile", profileDraft.id ? `/api/team/profiles/${encodeURIComponent(profileDraft.id)}` : "/api/team/profiles", { name, perms });
     if (!r.ok) return;
     setTeamData(escDeep(teamOnly(r.data)));
-    if (!r.mine) return;
+    if (!r.mine) { if (profileDraft === saved && JSON.stringify(saved) === was && !Object.keys(formDraft.profile || {}).length) { profileDraft = null; render(); } return; }
     profileDraft = null;
     toast(r.data.repeated ? ALREADY : "Profile saved.");
     render();
@@ -936,7 +939,7 @@ export const actions = {
     await post("/api/company", body, { formKey: "company", then: () => { switchDraft = {}; } });
   },
   // My account's one Save (S1): the name, when it changed, and the appearance (G9).
-  "save-account": async () => {
+  "save-account": (el) => whileSaving("account", () => whileSaving("appearance", async () => {   // neither is typed in meanwhile
     const v = formValues("account"), here = stillOn("account");
     // The sample company has no name box: only its appearance is saved, in this browser.
     if ("name" in v && refuseForm("account", checkFields(v, { name: "name" }, ["name"]))) return;
@@ -969,7 +972,7 @@ export const actions = {
     toast(smsCodeTo ? "Saved. Enter the code we texted you to turn texts on." : "Saved");
     render();
     if (smsCodeTo) document.getElementById("my-sms-code")?.focus();
-  },
+  }), null, el),
   "billing-checkout": () => openBilling("/api/billing/checkout"),
   "billing-portal": () => openBilling("/api/billing/portal"),
 };

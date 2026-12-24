@@ -14,8 +14,11 @@ const going = new Set();   // {form, mark: typed.js startSave, mine()}
 onSessionEnd(() => { for (const s of going) s.ended = true; going.clear(); });
 export function savesForm(form, { card, button, words }) { forms[form] = { card, button: (el) => el.querySelector(button), words }; }
 // el: the button of a form that says nothing of itself above. After a redraw it is the one in the card with the same data.
+const own = new WeakMap();   // a button tapped -> its own words
 function savesFrom(form, el) {
-  const said = el ? el.textContent : "", same = JSON.stringify(Object.entries((el && el.dataset) || {}).sort());
+  // A second save from the same tap ("It's another payment") may come after a redraw let go of the button while it said "Saving…".
+  if (el && !own.has(el)) own.set(el, el.textContent);
+  const said = el ? own.get(el) : "", same = JSON.stringify(Object.entries((el && el.dataset) || {}).sort());
   return { card: `[data-form-key="${form}"]`, words: () => said, button: (card) => [...card.querySelectorAll("[data-action]")].find(b => JSON.stringify(Object.entries(b.dataset).sort()) === same) || null };
 }
 // The one on the page is being saved: also for the drawn HTML (dom.js savingAttrs), as a redraw makes a new card.

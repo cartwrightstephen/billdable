@@ -15,6 +15,7 @@ import { moreButton } from "../dom.js";
 import { printSheet } from "./communications.js";
 import { stageRecordFiles, rememberDailyJob } from "./daily.js";
 import { nameOf } from "../savenames.js";
+import { whileSaving } from "../saving.js";
 
 // The confirm for "Mark job done" from a message. With an earlier pay app unpaid the final pay app
 // needs a reason (Stephen, 10 Nov, decision 6), asked on the job's Final pay app form.
@@ -499,7 +500,7 @@ export const actions = {
     // Which job? on Import: filed straight onto it; Not sure waits in the Inbox.
     const jobId = el.dataset.job || inboxUploadJob();
     if (!text.trim()) { toast("Paste some text first."); return; }
-    const here = stillOn("paste"), ok = await postImport("/api/import/text" + (jobId ? "?file=1" : ""), { text, source, job_id: jobId });
+    const here = stillOn("paste"), ok = await whileSaving("paste", () => postImport("/api/import/text" + (jobId ? "?file=1" : ""), { text, source, job_id: jobId }), null, el);
     // Added: the box and its kind start over, as for the next paste.
     if (ok && here()) { clearForm("paste"); const box = document.querySelector("#paste-text"); if (box) box.value = ""; render(); }
   },
@@ -548,7 +549,11 @@ export const actions = {
     const answer = await askConfirm(words.text, words.button, false, "Just file the message");
     if (!answer) return;
     if (answer === "alt") { if (it) await post(`/api/inbox/${it.id}/file`, { job_id: it.says_done_job_id, kind: cardKind(it.id) }); return; }
-    await post(`/api/inbox/${el.dataset.item}/mark-done`, { kind: cardKind(el.dataset.item) }, { then: () => {
+    await post(`/api/inbox/${el.dataset.item}/mark-done`, { kind: cardKind(el.dataset.item) }, { gone: (data) => {
+      const item = (data.inbox || []).find(x => x.id === el.dataset.item) || {}, job = (data.jobs || []).find(x => x.id === item.filed_job_id);
+      if (!job) return "Message filed.";
+      return `Message filed to ${job.name}. ${doneFormNeeded(job) ? `The job isn't marked done yet: ${termText("open Final pay app")} on the job.` : `The job is marked done${(data.repeated) ? "" : `, and its ${termText("final pay app")} is there to check`}.`}`;
+    }, then: () => {
       const item = (state.inbox || []).find(x => x.id === el.dataset.item);
       if (!item) return;
       nav("job", item.filed_job_id);

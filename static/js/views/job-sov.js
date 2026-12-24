@@ -322,7 +322,7 @@ async function sovSave(jobId, updateContract) {
     const got = await post(`/api/jobs/${jobId}/sov`, body, { mine: () => save.mine() && currentView === "job" && currentJobId === jobId, ended: () => save.ended, what: `the schedule of values for ${unesc(j.name)}` });
     typedSent(save.mark, got && got.ok ? "saved" : !got || got.data.first_saved || got.data.still_saving ? "lost" : got.status === 409 ? "sure" : got.status < 500 ? "no" : "lost");
     return got;
-  }, () => sovDraft === draft);
+  }, () => sovDraft === draft && currentView === "job" && currentJobId === jobId);   // another job's schedule card is its own
   if (r && r.ok) {
     const saved = state.jobs.find(x => x.id === jobId);
     // Billed work offered from an earlier read stays, until it is entered or put off, unless this save has its own.
