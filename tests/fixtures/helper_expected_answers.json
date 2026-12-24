@@ -549,6 +549,14 @@
   {"q": "is a follow up overdue", "seed": "followups-due", "demo": "followups-due"},
   {"q": "am I late on a follow up", "seed": "followups-due", "demo": "followups-due", "at_198422a": {"seed": "who-owes", "demo": "who-owes"}, "why": "B18: a follow-up or sending being late is the follow-ups answer"},
   {"q": "I'm late sending a pay app", "seed": "followups-due", "demo": "followups-due", "at_198422a": {"seed": "who-owes", "demo": "who-owes"}, "why": "B18: a follow-up or sending being late is the follow-ups answer"},
-  {"q": "is my pay app late to send?", "seed": "followups-due", "demo": "followups-due", "at_198422a": {"seed": "who-owes", "demo": "who-owes"}, "why": "B18: a follow-up or sending being late is the follow-ups answer"}
+  {"q": "is my pay app late to send?", "seed": "followups-due", "demo": "followups-due", "at_198422a": {"seed": "who-owes", "demo": "who-owes"}, "why": "B18: a follow-up or sending being late is the follow-ups answer"},
+  {"q": "My client takes pay apps through a portal", "seed": "another-way", "demo": "another-way"},
+  {"q": "How do I record a pay app I submitted in Textura?", "seed": "another-way", "demo": "another-way"},
+  {"q": "I submitted it another way", "seed": "another-way", "demo": "another-way"},
+  {"q": "My client wants a paper pay app", "seed": "another-way", "demo": "another-way"},
+  {"q": "I already sent the pay app myself", "seed": "another-way", "demo": "another-way"},
+  {"q": "Copy the figures into a portal", "seed": "another-way", "demo": "another-way"},
+  {"q": "GCPay", "seed": "another-way", "demo": "another-way"},
+  {"q": "Textura", "seed": "another-way", "demo": "another-way"}
  ]
 }

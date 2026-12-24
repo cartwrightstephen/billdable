@@ -33,7 +33,6 @@ from test_packet import draft, new_job, new_state
 from waiver_help import signed_waiver
 
 TEXTURA = {"how": "portal", "name": "Textura", "confirmation": "123"}
-ROOT = Path(__file__).resolve().parents[1]
 
 
 def day(back=0):
@@ -94,11 +93,10 @@ class SameAsASend(unittest.TestCase):
 
     def test_a_trial_counts_it_from_when_it_was_recorded(self):
         state, job, inv = ready()
-        begun = domain.utcnow()
+        trial.start(state["company"])
         submit(state, job, {"on": day(5)})
-        source = (ROOT / "trial.py").read_text()
-        self.assertIn('inv.get("submitted")', source)
-        self.assertGreaterEqual(domain.locked_at(inv), begun)
+        self.assertLess(inv["sent_at"], state["company"]["trial"]["started_at"])
+        self.assertEqual(trial.status(state)["pay_apps_sent"], 1)
 
     def test_the_first_days_it_can_have_gone(self):
         state, job, inv = ready()
