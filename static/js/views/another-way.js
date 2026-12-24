@@ -131,7 +131,8 @@ export function sheetHtml(sheet, invId) {
     ${sheet.rows.map((r, n) => `<div class="figure-line"><h3>${esc([r.item, r.description].filter(Boolean).join(" · ") || `Line ${n + 1}`)}</h3><div class="copy-tiles">
       ${tile("Item", r.item, r.item)}${tile("Description", r.description, r.description)}
       ${priced ? figureTiles(r) : tile("Amount", money(r.this_period), plainFigure("this_period", r.this_period))}</div></div>`).join("")}
-    ${priced ? `<div class="figure-line"><h3>Totals</h3><div class="copy-tiles">${figureTiles(sheet.totals)}</div></div>` : ""}`;
+    ${priced ? `<div class="figure-line"><h3>Totals</h3><div class="copy-tiles">${figureTiles(sheet.totals)}</div>
+      ${sheet.totals.retainage === s.retainage ? "" : `<p class="sub">Retainage by line is worked out line by line. The retainage held on this pay app is ${money(s.retainage)}, as the PDF's line 5 says.</p>`}</div>` : ""}`;
 }
 
 export function figuresHtml(j, inv) {

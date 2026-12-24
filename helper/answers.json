@@ -679,13 +679,51 @@
         "send",
         "approve"
       ],
-      "answer": "Open the job and tap Review & send. The pay app page shows what the client will get: who it goes to, Also email (CC), the amount, the subject, the PDF to open, every file the email carries with a link to open it and Leave out or Put back, Add from the job records for an extra photo or receipt, the email's text, and any overrides and warnings. If your company address, phone or licence number is blank, it says so there with a Company details button; you can still send. Anything still missing is listed in Review & send, above the button, with Take a photo and Choose file. Then tap Approve & send to: it always asks first, naming who it goes to, the amount and the period. While something is missing or an unsigned change order is on the pay app, it then says why under the button instead of sending, and the job shows Fix N things before sending (or Add N missing documents, or Get CO N signed). The amounts, lines and approval are under Show the numbers. A General contractor, Public agency or Another subcontractor job at 0% retainage is named there too. If the email didn't go out, the page says so under the Sent pill. It goes to the client's Email for pay apps with the PDF and supporting documents attached, from your company name, and replies come back to you. A signed unconditional waiver attached to a pay app gives up your lien rights before you are paid, whatever it was filed as (a waiver filed as an insurance certificate counts too), so sending is refused until you take it off or an owner types why and taps Send anyway. A file that only says one comes later, or a daily log that mentions one in passing, is shown with the words found: anyone who can send opens it and taps It's right. Who can send is set by each person's profile on Settings, Team. Communications, Outbox shows whether it was delivered.",
+      "answer": "Open the job and tap Review & send. The pay app page shows what the client will get: who it goes to, Also email (CC), the amount, the subject, the PDF to open, every file the email carries with a link to open it and Leave out or Put back, Add from the job records for an extra photo or receipt, the email's text, and any overrides and warnings. If your company address, phone or licence number is blank, it says so there with a Company details button; you can still send. Anything still missing is listed in Review & send, above the button, with Take a photo and Choose file. Then tap Approve & send to: it always asks first, naming who it goes to, the amount and the period. While something is missing or an unsigned change order is on the pay app, it then says why under the button instead of sending, and the job shows Fix N things before sending (or Add N missing documents, or Get CO N signed). The amounts, lines and approval are under Show the numbers. A General contractor, Public agency or Another subcontractor job at 0% retainage is named there too. If the email didn't go out, the page says so under the Sent pill. It goes to the client's Email for pay apps with the PDF and supporting documents attached, from your company name, and replies come back to you. A signed unconditional waiver attached to a pay app gives up your lien rights before you are paid, whatever it was filed as (a waiver filed as an insurance certificate counts too), so sending is refused until you take it off or an owner types why and taps Send anyway. A file that only says one comes later, or a daily log that mentions one in passing, is shown with the words found: anyone who can send opens it and taps It's right. If you submit this client's pay apps through a portal or on paper, use I submitted it another way instead: it records it and emails nobody. Who can send is set by each person's profile on Settings, Team. Communications, Outbox shows whether it was delivered.",
       "handler": "blockers",
       "how_to": true,
       "needs_job": false,
       "actions": [],
       "follow_ups": [
         "What are supporting documents?",
+        "My client takes pay apps through a portal",
+        "Did the client get my pay app?"
+      ]
+    },
+    {
+      "id": "another-way",
+      "category": "Pay apps",
+      "questions": [
+        "My client takes pay apps through a portal",
+        "How do I record a pay app I submitted in Textura?",
+        "I submitted it another way",
+        "My client wants a paper pay app",
+        "I already sent the pay app myself",
+        "Copy the figures into a portal",
+        "GCPay",
+        "Textura"
+      ],
+      "keywords": [
+        "portal",
+        "textura",
+        "gcpay",
+        "paper",
+        "another way",
+        "confirmation number",
+        "by hand"
+      ],
+      "answer": "Submit it the way the client asks, then record it: open the pay app with Review & send and tap I submitted it another way, beside Approve & send. Pick how (through their portal, on paper or by hand, by your own email, another way), the date, and a confirmation number and proof if you have them, then tap Record as submitted. It needs the same documents and signatures as sending, locks the figures, and starts the due date and follow-ups from that date. Duracash emails nobody. Figures to copy, on the same page, has every line and the totals with a Copy button on each, and Copy all for a spreadsheet; they are the PDF's own figures. To see this first each time, open the client in the Client playbook and set How they take pay apps to Through a portal (with its name and web address) or On paper; you can still email one with Email it instead. If you revise or pull back a pay app you submitted this way, withdraw it in the portal yourself: Duracash doesn't tell the client.",
+      "handler": null,
+      "needs_job": false,
+      "actions": [
+        {
+          "type": "nav",
+          "view": "playbook",
+          "label": "Open Client playbook"
+        }
+      ],
+      "follow_ups": [
+        "How do I send a pay app?",
         "Did the client get my pay app?"
       ]
     },
@@ -726,7 +764,7 @@
         "wrong amount",
         "delete draft"
       ],
-      "answer": "Open the job, tap Delete draft and confirm; only an owner can. The draft stays in the pay app list as Cancelled, any change order on it comes off, and you can draft again from the job page. The newest pay app on an open job can be withdrawn instead, if it was sent and nothing is paid on it (delete any newer draft first): an owner taps Pull back this pay app… on the pay app page, and the client is emailed that nothing is due on it.",
+      "answer": "Open the job, tap Delete draft and confirm; only an owner can. The draft stays in the pay app list as Cancelled, any change order on it comes off, and you can draft again from the job page. The newest pay app on an open job can be withdrawn instead, if it was sent and nothing is paid on it (delete any newer draft first): an owner taps Pull back this pay app… on the pay app page, and the client is emailed that nothing is due on it. One you submitted another way emails nobody: withdraw it in the portal, or with the client, yourself.",
       "handler": null,
       "needs_job": false,
       "actions": [],
@@ -1395,7 +1433,7 @@
         "send again",
         "delivered"
       ],
-      "answer": "Communications, Outbox lists every email you approved and what happened to it: sent (with the time), failed (with the reason, such as an address the client's mail server refused), or not sent. A failed or unsent email has a Send again button once the server sends mail, the Dashboard shows a Didn't go out row, and a pay app's page says so under its Sent pill. Pay apps go out with the PDF and supporting documents attached, from \"your company via Duracash\", and the client's reply goes to whoever sent it. Each email lists what it carried (open any file from there) and has Print. The demo account never sends real email.",
+      "answer": "Communications, Outbox lists every email you approved and what happened to it: sent (with the time), failed (with the reason, such as an address the client's mail server refused), or not sent. A failed or unsent email has a Send again button once the server sends mail, the Dashboard shows a Didn't go out row, and a pay app's page says so under its Sent pill. Pay apps go out with the PDF and supporting documents attached, from \"your company via Duracash\", and the client's reply goes to whoever sent it. Each email lists what it carried (open any file from there) and has Print. A pay app you recorded with I submitted it another way isn't there, since Duracash didn't email it: its own page says how and when you submitted it, and Duracash can't tell whether the client has it. The demo account never sends real email.",
       "handler": null,
       "needs_job": false,
       "actions": [
@@ -1918,7 +1956,7 @@
         "procore",
         "contractor foreman"
       ],
-      "answer": "There are no direct connections to other software yet. Duracash sits beside the tools you use: export reports, photos or PDFs from them and drop the files into the Inbox.",
+      "answer": "There are no direct connections to other software yet. Duracash sits beside the tools you use: export reports, photos or PDFs from them and drop the files into the Inbox. If a client takes pay apps through a portal such as Procore, Textura or GCPay, the pay app page has Figures to copy to type into it, and I submitted it another way to record that you did.",
       "handler": null,
       "needs_job": false,
       "actions": [],

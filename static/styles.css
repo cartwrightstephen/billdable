@@ -1100,8 +1100,9 @@ fieldset.co-items legend, fieldset.co-backup legend { color: var(--muted); font-
 .outside-lead .outside-form { border-top: 0; padding-top: 0; }
 .outside-lead h3, .outside-form h3 { margin: 12px 0 6px; }
 .email-instead { margin-top: 16px; border-top: 1px solid var(--line); }
-.email-instead > summary, .figures-copy > summary { min-height: 44px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; cursor: pointer; font-weight: 600; }
-.figures-copy > summary .sub { font-weight: 400; }
+.email-instead > summary, .figures-copy > summary { padding: 12px 0; min-height: 44px; box-sizing: border-box; cursor: pointer; font-weight: 600; }
+.figures-copy > summary .sub { display: inline; margin: 0; font-weight: 400; }
+.copy-tile .sub, .figures-copy .form-inline .sub { margin: 0; }
 .portal-open { display: inline-flex; align-items: center; min-height: 40px; }
 .figure-line { padding: 12px 0; border-top: 1px solid var(--line); }
 .figure-line h3 { margin: 0 0 8px; font-size: 15px; overflow-wrap: anywhere; }
