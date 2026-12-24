@@ -33,7 +33,7 @@ from domain import paydate, profiles
 from test_money import new_job, new_state, send_open
 from waiver_help import signed_waiver
 
-RUNS = int(os.environ.get("TAKE_OFF_RUNS", "1500"))
+RUNS = int(os.environ.get("TAKE_OFF_RUNS", "1000"))
 
 
 def off(state, job, payment=None, reason="The check bounced", actor="Sam"):

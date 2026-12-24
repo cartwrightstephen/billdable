@@ -272,7 +272,8 @@ def _words_follow(state: dict[str, Any], job: dict[str, Any], payment: dict[str,
     if later and not unshorted and later[-1].get("invoice_id") != invoice["id"]:
         return   # about the newer payment, on another pay app
     if not later and not unshorted and "words_before" in payment and (payment["words_before"] not in PAYMENT_WORDS_FROM or job["payments"]):
-        job["external_status"] = payment["words_before"]
+        words = payment["words_before"]
+        job["external_status"] = words if not str(words or "").endswith("waiver not sent") or domain._pending_waivers(job) else None
         return
     payer = domain._payer(state, job["payer_id"])
     owes = bool(invoice.get("waiver_due") and not invoice.get("waiver_sent"))
