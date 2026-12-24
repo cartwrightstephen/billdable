@@ -746,6 +746,11 @@ def _uncertain(table: dict[str, Any], spans: list[range], cols: dict[str, list[i
             return f"column {column(cols['amount'][0])} is read as the value, but it isn't the quantity times column {column(cols['rate'][0])} on any row"
     if {"amount", "rate"} <= set(cols) and "quantity" not in cols and _BARE.fullmatch(_bare_words(names[cols["amount"][0]])):
         return f"columns {_letter_list([cols['amount'][0], cols['rate'][0]], names)} are both prices, and no column is headed as the quantity"
+    if "amount" in cols and "unit" in cols and not {"quantity", "rate"} & set(cols):   # "LF | Bid Price": of the line, or of one foot?
+        c = cols["amount"][0]
+        if (_BARE.fullmatch(_bare_words(names[c])) and re.search(r"\b(?:price|cost)\b", _words(names[c])) and not _summed(table, spans, c)
+                and any(_UNIT_WORD.fullmatch(x) and not _LUMP.fullmatch(x) for _, _, r in table["body"] for x in _held(r, spans[cols["unit"][0]]))):
+            return f"column {column(c)} may be the price of one, and no column is headed as the quantity"
     if not unread:
         return ""
     if "amount" in cols and not weak:

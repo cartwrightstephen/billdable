@@ -386,6 +386,11 @@ class ThirdLookTests(unittest.TestCase):
         self.assertEqual(self.read(["Description", "LF", "Contract Price"], ["Pipe", 400, 10000], ["Wire", 200, 600], ["Total", "", 10600])["total_cents"], 1_060_000)
         self.assertEqual(self.read(["Description", "LF", "Scheduled Value"], ["Pipe", 400, 10000], ["Wire", 200, 600])["total_cents"], 1_060_000)
 
+    def test_a_price_beside_units_and_no_quantity(self):
+        self.assertTrue(self.read(["Description", "Unit", "Bid Price"], ["Clearing", "AC", 1000], ["Pipe", "LF", 35]).get("ask"))
+        self.assertEqual(self.read(["Description", "Unit", "Bid Price"], ["Clearing", "AC", 1000], ["Pipe", "LF", 3500], ["Total", "", 4500])["total_cents"], 450_000)
+        self.assertEqual(self.read(["Description", "Unit", "Bid Price"], ["Clearing", "LS", 1000], ["Pipe", "LS", 3500])["total_cents"], 450_000)
+
     def test_original_and_revised_contract_rows(self):
         for first, last in (("Original Contract", "Revised Contract"), ("Base Contract Sum", "Adjusted Contract Sum"), ("Original Subcontract", "Revised Subcontract Amount")):
             out = self.read(["Description", "Scheduled Value"], ["Rough", 30000], ["Trim", 20000], [first, 50000], ["Change Order 1", 2000], [last, 52000])
