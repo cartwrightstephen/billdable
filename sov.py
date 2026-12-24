@@ -376,8 +376,9 @@ def this_period(job: dict[str, Any], skip: dict[str, Any] | None = None, field: 
         ahead = max(0, before - to_date) if line["scheduled_cents"] >= 0 else 0
         to_date += ahead
         completed = line_completed(line) + ahead
-        # A credit's line comes off all at once: previous only once a pay app has taken it.
-        prev_work = (completed if before else 0) if line["scheduled_cents"] < 0 else min(already["work_by_line"].get(line["id"], 0), completed)
+        # A credit's line comes off all at once, or the rest of one an earlier pay app (from before
+        # Duracash) took part of: previous is what was taken.
+        prev_work = before if line["scheduled_cents"] < 0 else min(already["work_by_line"].get(line["id"], 0), completed)
         entry = {
             "line_id": line["id"],
             "item": line.get("item", ""),
@@ -592,7 +593,8 @@ HEADER_WORDS = {
     "rate": ("rate", "unit rate", "unit price", "price", "unit cost", "cost", "each"),
     "amount": ("amount", "total", "value", "scheduled value", "extended", "ext", "line total", "sum"),
 }
-NUMBER_RE = re.compile(r"^\(?-?\$?(?:\d[\d,]{0,20})?(?:\.\d{1,6})?\)?%?$")
+# A trailing minus ("500.00-") is still a number cell, so it is refused by name, not passed over for another cell.
+NUMBER_RE = re.compile(r"^\(?-?\$?(?:\d[\d,]{0,20})?(?:\.\d{1,6})?-?\)?%?$")
 QTY_UNIT_RE = re.compile(r"^(\d[\d,]*(?:\.\d+)?)\s+([A-Za-z]{1,6}\.?)$")
 # "Tile 1200 SF @ 8.50", "1,200 sf at $8.50/sf" or "300 LF x 4.25" in one cell: a description (optional),
 # a quantity, a unit (optional) and a rate.

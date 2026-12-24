@@ -397,7 +397,7 @@ class Sequence:
         came_in = m["payments_cents"] + m["short_paid_cents"] + m["retainage_released_cents"]
         allowed = m["billing_allowed_cents"]
         assert m["overbilling_settled_cents"] <= came_in, f"settled {m['overbilling_settled_cents']} of {came_in}"
-        assert m["collected_cents"] == m["payments_cents"] - min(m["payments_cents"], m["refunded_cents"]), f"received {m}"
+        assert m["collected_cents"] == m["payments_cents"] + m["retainage_released_cents"] - m["refunded_cents"], f"received {m}"
         # Money in past what the pay apps billed (a refund paid back) counts as billed when the
         # contract later comes down under it.
         paid_back = max(0, m["payments_cents"] + m["short_paid_cents"] - m["billed_cents"])

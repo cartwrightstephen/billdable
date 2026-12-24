@@ -15,7 +15,7 @@ export const FIELD_HELP = {
   "unsigned change orders": "Change orders not signed yet. They are not billable until signed.",
   "contract total": "Contract plus signed change orders: the most you can bill on this job.",
   "billed": "Pay apps sent to the client, after retainage is held back.",
-  "collected": "Payments received on this job's pay apps.",
+  "collected": "What the client has paid on this job, retainage included, less anything refunded.",
   "outstanding": "Billed but not yet paid.",
   "done, not billed": "Work you finished that is not on any pay app yet. This is money you can bill now.",
   "unbilled": "Work you finished that is not on any pay app yet.",

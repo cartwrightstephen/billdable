@@ -43,6 +43,7 @@ from urllib import error, parse, request
 import billing
 import domain
 import qbo
+import qbo_csv
 import storage
 
 TRIES = 4             # one call and three retries
@@ -446,8 +447,15 @@ def pushed(state: dict[str, Any]) -> dict[str, tuple[dict, dict]]:
             if (inv.get("qbo") or {}).get("invoice_id") and not inv.get("imported")}
 
 
+def _revising(inv: dict) -> bool:
+    return inv.get("status") in domain.DRAFT_STATUSES and bool(inv.get("revisions"))
+
+
 def open_pushed(state: dict[str, Any]) -> list[dict]:
-    return [inv for job, inv in pushed(state).values() if inv.get("status") in domain.OPEN_FOR_PAYMENT and not job.get("closed")]
+    """Pay apps in QuickBooks a payment could be for: the open ones, and one back to a draft for
+    revision, whose QuickBooks invoice the client can still pay."""
+    return [inv for job, inv in pushed(state).values()
+            if (inv.get("status") in domain.OPEN_FOR_PAYMENT or _revising(inv)) and not job.get("closed")]
 
 
 def fetch_payments(company_id: str, state: dict[str, Any]) -> list[dict[str, Any]]:
@@ -463,11 +471,27 @@ def fetch_payments(company_id: str, state: dict[str, Any]) -> list[dict[str, Any
     return select(company_id, "Payment", f"TxnDate >= '{since}'")
 
 
+def _by_hand(job: dict, inv: dict, cents: int, day: str, number: str) -> dict | None:
+    """The payment already recorded on this pay app by hand that a QuickBooks payment is: the same
+    amount, dated within qbo_csv.NEAR_DAYS, with no QuickBooks id yet (the interactive read's
+    rule, qbo_csv._already). Two different check numbers are two payments."""
+    digits = re.sub(r"\D", "", number)
+    found = []
+    for x in job.get("payments", []):
+        if x.get("invoice_id") != inv["id"] or x.get("qbo_payment_id") or x["amount_cents"] != cents or x.get("undated"):
+            continue
+        gap = qbo_csv._apart(qbo_csv._day(x), day)
+        theirs = "" if qbo_csv._made_up(x) else re.sub(r"\D", "", x["reference"])
+        if gap is not None and gap <= qbo_csv.NEAR_DAYS and not (digits and theirs and digits != theirs):
+            found.append((not (digits and digits == theirs), gap, len(found), x))
+    return min(found)[3] if found else None   # its own number first, then the nearest day
+
+
 def apply_payments(state: dict[str, Any], payments: list[dict[str, Any]], actor: str = "QuickBooks") -> dict[str, Any]:
     """Record each payment line linked to a pay app sent from here, once per payment and pay app,
     through domain.match_payment (its checks and audit). Returns what was recorded and what wasn't."""
     ours = pushed(state)
-    recorded, problems = [], []
+    recorded, problems, already = [], [], []
     for p in payments:
         pid = str(p.get("Id") or "")
         links = [(_cents(line.get("Amount")), str(t.get("TxnId")))
@@ -482,7 +506,23 @@ def apply_payments(state: dict[str, Any], payments: list[dict[str, Any]], actor:
                 continue   # already here
             if inv.get("imported"):
                 continue   # billed and paid before Duracash: what was paid on it is entered with it (imported payments)
+            if cents > 0 and _revising(inv) and not job.get("closed"):
+                # Back to a draft after it went to QuickBooks (Revise): the money is real, so it is said, not dropped.
+                problems.append({"job_id": job["id"], "number": inv["number"], "amount_cents": cents,
+                                 "error": f"{domain.money(cents)} was paid on it in QuickBooks, but it is back to a draft for revision. Send it again, then sync again."})
+                continue
             if cents <= 0 or inv.get("status") not in domain.OPEN_FOR_PAYMENT or job.get("closed"):
+                continue
+            by_hand = _by_hand(job, inv, cents, str(p.get("TxnDate") or "")[:10], str(p.get("PaymentRefNum") or ""))
+            if by_hand:
+                # Keyed in here and entered in QuickBooks too: one payment. It takes the QuickBooks
+                # id, so the next read knows it, and nothing is recorded a second time.
+                by_hand["qbo_payment_id"] = pid
+                day = qbo_csv._day(by_hand)
+                already.append({"job_id": job["id"], "number": inv["number"], "amount_cents": cents, "reference": by_hand["reference"], "day": day})
+                # Two payments of one amount days apart can really be two, so it is said on the job too, the daily sync included.
+                domain.audit(state, job["id"], "qbo_synced", f"QuickBooks shows {domain.money(cents)} paid on {inv['number']} on {str(p.get('TxnDate') or '')[:10]}. It was taken as the "
+                             f"payment already recorded here on {day} ({by_hand['reference']}), so it wasn't recorded again. If they are two payments, record the other one.", actor)
                 continue
             ref = str(p.get("PaymentRefNum") or f"QBO {pid}")
             if len(links) > 1:
@@ -493,11 +533,12 @@ def apply_payments(state: dict[str, Any], payments: list[dict[str, Any]], actor:
                 recorded.append({"job_id": job["id"], "number": inv["number"], "amount_cents": cents, "reference": ref[:60]})
             except domain.GateError as exc:
                 problems.append({"job_id": job["id"], "number": inv["number"], "amount_cents": cents, "error": str(exc)})
-    if recorded or problems:
+    if recorded or problems or already:
         said = "; ".join(f"{r['number']} {domain.money(r['amount_cents'])}" for r in recorded) or "nothing"
         left = (" Not recorded: " + "; ".join(f"{x['number']} ({x['error']})" for x in problems)) if problems else ""
-        domain.audit(state, "", "qbo_synced", f"QuickBooks sync by {actor} recorded {said}.{left}"[:1000], actor)
-    return {"recorded": recorded, "problems": problems, "checked": len(payments)}
+        here = (" Already recorded here: " + "; ".join(f"{x['number']} {domain.money(x['amount_cents'])} ({x['reference']})" for x in already) + ".") if already else ""
+        domain.audit(state, "", "qbo_synced", f"QuickBooks sync by {actor} recorded {said}.{here}{left}"[:1000], actor)
+    return {"recorded": recorded, "problems": problems, "already": already, "checked": len(payments)}
 
 
 # ----- once a day, from the hourly loop -----

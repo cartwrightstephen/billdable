@@ -73,7 +73,7 @@ def jobs_rows(state: dict[str, Any]) -> list[list[str]]:
 
 def _received_by_pay_app(job: dict[str, Any]) -> dict[str, int]:
     """What each pay app received, with money refunded taken off the newest first, so the column
-    adds up to the job's Received."""
+    adds up to the job's Received, less retainage recorded on its own."""
     net: dict[str, int] = {}
     for p in job.get("payments", []):
         net[p.get("invoice_id")] = net.get(p.get("invoice_id"), 0) + int(p.get("amount_cents") or 0)

@@ -103,7 +103,10 @@ function qboSyncedHtml(r) {
   const done = r.recorded.length
     ? `<p class="sub">Recorded from QuickBooks: ${r.recorded.map(x => `${x.number} ${money(x.amount_cents)}`).join(", ")}.</p>`
     : `<p class="sub">Nothing new from QuickBooks for the pay apps sent there.</p>`;
-  return done + r.problems.map(x => `<p class="form-error">${x.number}: ${x.error}</p>`).join("");
+  // Keyed in here by hand and entered in QuickBooks too: said, so the unchanged balance isn't a surprise.
+  const here = (r.already || []).length
+    ? `<p class="sub">Already recorded here, so not recorded again: ${r.already.map(x => `${x.number} ${money(x.amount_cents)}${x.day ? ` on ${fmtDate(x.day)}` : ""}`).join(", ")}. If one is a second payment of the same amount, record it with Record a payment.</p>` : "";
+  return done + here + r.problems.map(x => `<p class="form-error">${x.number}: ${x.error}</p>`).join("");
 }
 
 // The items pay apps go in on, and which QuickBooks customer each client is (qbo_sync.py). Only

@@ -217,7 +217,9 @@ def job_money(job: dict[str, Any]) -> dict[str, int]:
         "draft_gross_cents": draft + retainage_on_drafts,
         "unsigned_co_billed_cents": _unsigned_co_billed(job),
         "payments_cents": payments,
-        "collected_cents": max(0, payments - returned),
+        # Received is everything that came in and stayed, retainage recorded on its own included, as
+        # the payments CSV and Financials add it up.
+        "collected_cents": max(0, came_in - returned),
         "refunded_cents": returned,
         "short_paid_cents": short_paid,
         "outstanding_cents": max(0, billed - payments - short_paid + paid_back) + refund_owed,
@@ -230,6 +232,7 @@ def job_money(job: dict[str, Any]) -> dict[str, int]:
         "overbilling_settleable_cents": max(0, min(over - credited, above) - settled),
         "retainage_held_cents": retainage_held,
         "retainage_released_cents": retainage_released,
+        "retainage_received_cents": retainage_received_cents(job),
         "retainage_credited_cents": credited,
         "retainage_open_cents": max(0, retainage_held - retainage_released - credited),
     }
@@ -433,7 +436,9 @@ def blocker_items(job: dict[str, Any]) -> list[dict[str, Any]]:
     items = [{"kind": "paperwork", "text": _blocker_text(job, item), "co_id": "", "number": 0, "item_id": item.get("id", ""),
               "waiting": not sov.name_only(job, item) and any(a.get("unconfirmed") for a in item.get("attachments", []))}
              for item in missing_packet(job)]
-    for co in unsigned_cos_in_billing(job):
+    # A retainage release bills no work: a change order put on the bill waits for the next progress pay app.
+    release = any(inv["status"] in DRAFT_STATUSES and inv.get("retainage_release") for inv in job["invoices"])
+    for co in [] if release else unsigned_cos_in_billing(job):
         items.append({
             "kind": "co",
             "text": f"Change Order {co['number']} is included in the billing amount but has not been signed.",
@@ -995,6 +1000,17 @@ def _redraft(state: dict[str, Any], job: dict[str, Any], open_draft: dict[str, A
     open_draft["replaced"] = True
     audit(state, job["id"], "draft_replaced", f"{open_draft['number']} ({money(open_draft['amount_cents'])}) replaced {why}.", "duracash")
     return draft_invoice(state, job["id"], actor="duracash", replaces=open_draft, period_end=period_end or open_draft.get("period_to") or "", notes=notes)
+
+
+def _typed_amounts_undone(job: dict[str, Any], draft: dict[str, Any]) -> bool:
+    """Whether drafting this draft again would drop the amounts typed on it: with them there is
+    nothing to bill, and without them there is (draft_invoice goes back to the suggested ones)."""
+    chosen = draft.get("sov_overrides") or {}
+    if not chosen or not sov.has_sov(job):
+        return False
+    pending = sum(co["amount_cents"] for co in unsigned_cos_in_billing(job))
+    return (sov.with_amounts(job, sov.this_period(job, skip=draft), chosen, skip=draft)["total_cents"] + pending <= 0
+            < sov.this_period(job, skip=draft)["total_cents"] + pending)
 
 
 def _with_client(draft: dict[str, Any] | None) -> bool:
@@ -1591,6 +1607,11 @@ def approve_and_send(
         raise GateError("Pay app blocked.", blockers)
     if not invoice:
         raise GateError("No draft pay app to send.")
+    if invoice.get("retainage_release"):
+        # A release never goes out for more than is held now (a credit or a payment since it was drafted).
+        held = job_money(job)["retainage_open_cents"]
+        if invoice["amount_cents"] > held:
+            raise GateError(f"{invoice['number']} bills {money(invoice['amount_cents'])} of retainage, but {money(held)} is held now. Delete it, then bill the retainage again.")
     # Soft gates (Nov 26): answered here or before on the page; with a page, none goes unanswered.
     answered = False
     for item in soft_checks_waiting(job, invoice) if isinstance(soft_checks, dict) else []:
@@ -2181,7 +2202,8 @@ def still_open(job: dict[str, Any], invoice: dict[str, Any] | None = None, count
     own_owed = own_draft = own_held = 0
     drafting = False
     if invoice is not None and invoice.get("status") in DRAFT_STATUSES:
-        own_draft, own_held, drafting = invoice["amount_cents"], int(invoice.get("retainage_cents") or 0), True
+        own_draft, own_held = invoice["amount_cents"], int(invoice.get("retainage_cents") or 0)
+        drafting = not invoice.get("retainage_release")   # a release carries no change order
     elif invoice is not None and invoice.get("status") in OPEN_FOR_PAYMENT:
         own_owed = _owed_on(job, invoice)
     out = []
@@ -4631,8 +4653,27 @@ def approve_change_order(state: dict[str, Any], job_id: str, co_id: str, actor: 
     # A final draft not sent yet bills what is left, so it follows the change. One with the client
     # stays as they have it; if it goes out over the new total, close_blocker_items says so.
     draft = next((inv for inv in job["invoices"] if inv["status"] in DRAFT_STATUSES), None)
-    if job.get("work_status") == "complete" and draft and not _with_client(draft) and not any(l.get("co_id") == co_id for l in draft.get("lines", [])):
-        _redraft(state, job, draft, f"to follow CO {co['number']}")
+    on_draft = bool(draft) and any(l.get("co_id") == co_id for l in draft.get("lines", []))   # billed on it unsigned: sov.co_rows gives it its row
+    if draft and not on_draft:
+        line_id = f"sov-co-{co['number']}"
+        done = job.get("work_status") == "complete"
+        # A credit comes off the open draft, and a final draft bills what is left: both are drafted
+        # again, keeping the number, paperwork and amounts typed on it. Any other draft bills the
+        # same as before, so it stays, and its sheet gets the new line with nothing this period:
+        # page 1 reads the contract with this change order from now on. So does one that bills no
+        # work (a release), one the client has, and one whose typed amounts the credit would undo.
+        follows = not draft.get("retainage_release") and not _with_client(draft) and (done or (co["amount_cents"] < 0 and sov.has_sov(job)))
+        if follows and _typed_amounts_undone(job, draft):
+            follows = False
+            audit(state, job_id, "draft_kept", f"CO {co['number']}'s credit is more than the amounts typed on {draft['number']} bill, so {draft['number']} stays as it is and the credit comes off the next pay app.", "duracash")
+        if not follows:
+            sheet_takes_line(job, draft, line_id)
+        else:
+            _redraft(state, job, draft, f"to follow CO {co['number']}")
+            if not done and not any(inv["status"] in DRAFT_STATUSES for inv in job["invoices"]):
+                job["sov_replaced_draft"] = draft["id"]
+                audit(state, job_id, "draft_replaced", f"CO {co['number']}'s credit leaves nothing to bill on {draft['number']}, so it comes back when there is more "
+                                                       "to bill, with its number and supporting documents.", "duracash")
     _refresh_draft_gate(job, state)
     return job
 
@@ -4908,7 +4949,7 @@ def withdraw_change_order(state: dict[str, Any], job_id: str, co_id: str, actor:
     if co["status"] != "pending":
         raise GateError(f"CO {co['number']} is {co['status']}; only a pending CO can be withdrawn.")
     open_draft = next((inv for inv in job["invoices"] if inv["status"] in DRAFT_STATUSES), None)
-    if co.get("included_in_billing") and open_draft:
+    if co.get("included_in_billing") and open_draft and not open_draft.get("retainage_release"):
         raise GateError(f"CO {co['number']} is on {open_draft['number']}. Delete that draft first, then withdraw the CO.")
     co["status"] = "withdrawn"
     co["included_in_billing"] = False
@@ -5112,6 +5153,9 @@ def include_change_order(state: dict[str, Any], job_id: str, co_id: str, actor: 
     co["included_in_billing"] = True
     co["included_at"] = co_event(co, "included", actor)
     co["included_by"] = actor
+    if open_draft and open_draft.get("retainage_release"):
+        audit(state, job_id, "include_co", f"{actor} put unsigned CO {co['number']} on the next progress pay app. {open_draft['number']} is a retainage release, which bills no work, so it isn't on it.", actor)
+        return job
     if open_draft:
         # The draft is only here: it is drafted again with the CO on it (B6 of the Oct 30 review).
         audit(state, job_id, "include_co", f"{actor} put unsigned CO {co['number']} on {open_draft['number']}.", actor)
@@ -6855,7 +6899,11 @@ def edit_job(state: dict[str, Any], job_id: str, updates: dict[str, Any], actor:
         else:
             changes.append(f"retainage from {job.get('retainage_pct', 0)}% to {pct}%" + (" from the next pay app" if has_pay_apps else ""))
             job["retainage_pct"] = pct
-            redraft = open_draft
+            if open_draft and open_draft.get("retainage_release"):
+                # A release bills retainage already held, not new work, so the percent doesn't change it (_redraft).
+                changes.append(f"{open_draft['number']}, a retainage release, left as it was")
+            else:
+                redraft = open_draft
 
     _refuse("The job was not changed.", problems)
     if redraft:
@@ -6936,7 +6984,7 @@ def save_sov(
     with the client for review has to be answered or deleted first. may_change_contract: whether
     this person may make the schedule's total the contract (manage_jobs); the refusal says who can."""
     job = _open_job(state, job_id)
-    sent = [inv for inv in sov.live_invoices(job) if inv["status"] not in DRAFT_STATUSES]
+    sent = [inv for inv in job["invoices"] if _has_gone(inv)]
     if sent:
         raise GateError(
             f"The schedule of values is fixed once a pay app has been sent ({sent[0]['number']}). "
@@ -7499,10 +7547,16 @@ def apply_credit_to_retainage(state: dict[str, Any], job_id: str, reason: Any, a
     owed for that part. amount_cents blank is all that can go."""
     job = _open_job(state, job_id)
     m = job_money(job)
-    room = retainage_credit_room(job, m)
+    # Retainage on a release still in draft is spoken for, as it is for a retainage payment
+    # (record_retainage_payment): a credit taken from under it left the release billing more than is held.
+    drafted = release_drafted_cents(job)
+    room = min(retainage_credit_room(job, m), max(0, m["retainage_open_cents"] - drafted))
     if not room:
         if not m["retainage_open_cents"]:
             raise GateError("No retainage is held to take a credit off.")
+        if drafted and retainage_credit_room(job, m):
+            on = next(inv for inv in job["invoices"] if inv.get("retainage_release") and inv["status"] in DRAFT_STATUSES)
+            raise GateError(f"The retainage held is on {on['number']}, a release pay app that is still a draft. Delete it, take the credit off, then bill the retainage again.")
         if not m["overbilled_cents"]:
             raise GateError("Nothing is overbilled, so there is no credit to take off the retainage.")
         raise GateError("No signed credit is left to take off the retainage.")
@@ -7769,16 +7823,22 @@ def _sov_draft_lock(job: dict[str, Any]) -> dict[str, Any] | None:
     if job.get("closed") or job.get("work_status") == "complete":
         return None
     live = sov.live_invoices(job)
-    if any(inv.get("status") not in DRAFT_STATUSES for inv in live):
+    if any(_has_gone(inv) for inv in live):
         return None
     return next((inv for inv in live if _with_client(inv)), None)
+
+
+def _has_gone(invoice: dict[str, Any]) -> bool:
+    """A live pay app the client holds: sent, or back to a draft for revision after it was (the
+    version that went is still theirs)."""
+    return invoice.get("status") in sov.LIVE_STATUSES and (invoice.get("status") not in DRAFT_STATUSES or bool(invoice.get("revisions")))
 
 
 def _contract_follows(job: dict[str, Any]) -> bool:
     """The contract amount can still change and take the automatic lump-sum line with it."""
     draft = next((inv for inv in job["invoices"] if inv["status"] in DRAFT_STATUSES), None)
     return (sov.is_auto(job) and not job.get("closed") and not _with_client(draft)
-            and not any(inv.get("status") not in DRAFT_STATUSES for inv in sov.live_invoices(job)))
+            and not any(_has_gone(inv) for inv in job["invoices"]))
 
 
 def _quantities_from_records(state: dict[str, Any], job: dict[str, Any], since: str) -> dict[str, dict[str, int]]:
@@ -7875,7 +7935,7 @@ def _sov_view(job: dict[str, Any], state: dict[str, Any] | None = None) -> dict[
     open_draft is a draft that saving the schedule would draft again; sent names the first pay app
     that went out; contract_follows says the Edit job form can still change the contract amount."""
     live = sov.live_invoices(job)
-    first_sent = next((inv for inv in live if inv.get("status") not in DRAFT_STATUSES), None)
+    first_sent = next((inv for inv in live if _has_gone(inv)), None)
     draft = _sov_draft_lock(job)
     open_draft = next((inv for inv in job["invoices"] if inv["status"] in DRAFT_STATUSES), None)
     editable = not job.get("closed") and job.get("work_status") != "complete" and not first_sent and not _with_client(open_draft)

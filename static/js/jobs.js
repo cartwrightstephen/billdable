@@ -267,6 +267,12 @@ export function defaultJobId(openJobs, lastId = "") {
 const DRAFTS = ["draft", "awaiting_approval"];
 const OPEN_FOR_PAYMENT = ["sent", "approved", "partial"];   // domain.OPEN_FOR_PAYMENT
 
+// Whether an unsigned change order put on the bill is on a pay app yet. With no draft, or only a
+// retainage release (which bills no work), it waits for the next progress pay app.
+export function coOnPayApp(j, co) {
+  return (j.invoices || []).some(i => i.status !== "void" && (i.lines || []).some(l => l.co_id === co.id));
+}
+
 // The pay apps sent and not paid in full (domain.unpaid_pay_apps): while there are any, Final pay
 // app takes a reason, kept as an override (Stephen, 10 Nov, decision 6).
 export function unpaidPayApps(j) { return (j.invoices || []).filter(i => OPEN_FOR_PAYMENT.includes(i.status)); }
