@@ -322,7 +322,7 @@ def _find_headings(rows: list[tuple[int, str, list[str]]], anywhere: bool, work:
             if i + span > len(rows):
                 break
             last = rows[i + span - 1][2]
-            if any(_numeric(c) for c in last) and not _marker_row(last):
+            if any(_numeric(c) or _DOT_THOUSANDS.fullmatch(c) and not re.search(r"[A-Za-z]", c) for c in last) and not _marker_row(last):   # 86.417.776 is a figure too
                 break
             names = _joined([r for _, _, r in rows[i:i + span]])
             for h in names:
@@ -718,8 +718,10 @@ def _settled(table: dict[str, Any], spans: list[range]) -> dict[str, Any]:
             fields[c] = "unit"
     if "digitizer item" in words and where("unit") and not where("quantity") and not where("amount") and len(where("rate")) == 1 and words[where("rate")[0]] == "unit value":
         fields[where("rate")[0]] = "quantity"      # a takeoff's Unit value is how many
-    if where("override") and not any(where(f) for f in FIGURES):
-        fields[where("override")[0]] = "amount"
+    if where("override") and not any(where(f) for f in FIGURES):   # on every line that has a figure, it is the value; on some of them, the value is somewhere else
+        over, aside = where("override")[0], set(where("item") + where("description"))
+        if all(_nonzero(r, spans[over]) for (_, _, r), marks in zip(table["body"], _marks(table)) if not marks and any(_nonzero(r, spans[c]) for c in range(len(fields)) if c not in aside)):
+            fields[over] = "amount"
     values = where("amount")
     bare = [c for c in values if words[c] in ("schedule", "scheduled", "contract")]
     made = {v for v in values if any(_multiplies(table, spans, q, r, v) for q in where("quantity") for r in where("rate"))} if bare and len(values) > 1 else set()
@@ -1862,6 +1864,9 @@ def _check(events: list[dict[str, Any]], made: dict[str, Any], warnings: list[st
         message = found["why"] or "The sheet has no total to check them against. Compare them with the contract."
     if found["status"] != "match":
         _same_as_others(events, notes)
+        rows = [e for e in events if e["kind"] == "line" and (e["error"] or e["amount"])]
+        if len(rows) > 3 and any(e["error"] for e in rows) and rows[-1].get("line") and not rows[-1]["item"] and rows[-1]["amount"] > sum(e["amount"] or 0 for e in rows[:-1]):
+            warnings.append(f"{rows[-1]['said']} may be the sheet's total: it is more than all the rows above it that could be read. If so, take the line off.")
     return {"status": found["status"], "message": message, "read": read, "sheet_cents": sheet_cents}, grand
 
 

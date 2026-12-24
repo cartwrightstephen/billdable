@@ -670,6 +670,24 @@ class FourthLookTests(unittest.TestCase):
         self.assertEqual(len(out["lines"]), 3, "a column of dollars doesn't mark its row")
 
     # ---- columns
+    def test_an_override_on_some_lines_is_not_the_value(self):
+        # The value stands under a heading with no words; the override is only on one line.
+        out = self.read(["Item", "Description", "", "Previous", "Override"], ["1", "Doors", 5000, 1000, ""], ["2", "Windows", 800, 0, 900])
+        self.assertIn("no column is headed as the scheduled value", out.get("ask") or "")
+        out = self.read(["Item", "Description", "Previous", "Override"], ["1", "Doors", 1000, 5000], ["2", "Windows", 0, 900])
+        self.assertEqual(out.get("total_cents"), 590_000)
+
+    def test_a_last_row_that_may_be_the_total_when_some_rows_could_not_be_read(self):
+        out = self.read(["Description", "Scheduled Value"], ["Rough", 5000], ["Doors", 3000], ["Trim", "TBD"], ["Paint", 1000], ["Labor & Equipment", 13000])
+        self.assertIn("Row 6 (Labor & Equipment) may be the sheet's total", self.said(out))
+        self.assertNotIn("may be the sheet's total", self.said(self.read(["Description", "Scheduled Value"], ["Rough", 5000], ["Doors", 3000], ["Paint", 1000], ["Steel", 13000])))
+
+    def test_a_page_total_with_dots_is_not_a_heading(self):
+        rows = [["Item", "Description", "Count", "Unit", "Bid Price", "Current Contract"], ["1", "Rough", 1200, "EA", "70.790", "84.948.000"], ["", "PAGE TOTAL", "", "", "", "84.948.000"],
+                ["Item", "Description", "Count", "Unit", "Bid Price", "Current Contract"], ["2", "Trim", 1, "EA", 126, 126]]
+        out = self.read(*rows)
+        self.assertEqual([c["heading"] for c in out["columns"]], rows[0])
+
     def test_a_credit_of_minus_one(self):
         out = self.read(["Item", "Description", "Qty", "Unit", "Unit Price", "Amount"], ["1", "Pipe", 100, "LF", 10, 1000], ["2", "Delete valve", -1, "EA", 200, -200], ["3", "Hydrant", 1, "EA", 3000, 3000], ["", "Total", "", "", "", 3800])
         self.assertEqual((len(out.get("lines")), out.get("total_cents"), out["check"]["status"], out["check"]["sheet_cents"]), (2, 400_000, "match", 380_000), out)
@@ -819,7 +837,7 @@ class ShakenLayoutTests(unittest.TestCase):
                     true.remove(cents)
                 else:
                     self.assertNotEqual(out["check"]["status"], "match", where)
-                    self.assertRegex(f"{said} {out['check']['message']} {out['used']}", "A figure in Override|There is no heading row|whole line's price|but the row says|Check the line's figures|headed as a cost|headed as costs|may be a change order|was read as one", where)
+                    self.assertRegex(f"{said} {out['check']['message']} {out['used']}", "A(?: figure in|mount from) Override|There is no heading row|may be the sheet's total|whole line's price|but the row says|Check the line's figures|headed as a cost|headed as costs|may be a change order|was read as one", where)
             if true:
                 self.assertTrue(said or out["notes"], where)
         self.assertGreater(loaded, count * .3)

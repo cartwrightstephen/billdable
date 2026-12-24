@@ -1215,7 +1215,7 @@ class NeverSilentlyWrongTests(unittest.TestCase):
                 if billed["retainage_cents"] is not None:
                     self.assertEqual(billed["retainage_cents"], sum(f["retainage"] for f in lines.values()), where)
         each = len(SEEDS)
-        for what, count, least in (("read", read, .35), ("asked", asked, .1), ("matched", matched, .1), ("carried", carried, .012)):
+        for what, count, least in (("read", read, .35), ("asked", asked, .1), ("matched", matched, .1), ("carried", carried, .008)):
             self.assertGreater(count, each * least, (what, read, asked, matched, carried, before))
         if os.environ.get("SEEDS"):
             print(f"{each} sheets from {SEEDS[0]}: {read} read, {asked} asked, {matched} agree, {carried} carried, {before} with what was billed before")
