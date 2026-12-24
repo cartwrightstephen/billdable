@@ -1269,7 +1269,7 @@ class Handler(BaseHTTPRequestHandler):
             return {**self._team_reply(user, state), **said}
         out = {**domain.light_snapshot(state, perms=profiles.perms_of(user, state), today=self._page_day()), **said}
         if "_compliance_" in route.handler:
-            out["compliance"] = compliance.view(state)
+            out["compliance"] = compliance.view(state, self._viewer_today())
         elif "_client_form_" in route.handler:
             out["client_forms"] = gcforms.client_view(state, m.group(1), admin=is_helper_admin(user))
         return out
