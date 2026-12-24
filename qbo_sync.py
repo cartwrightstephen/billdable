@@ -476,14 +476,15 @@ def _by_hand(job: dict, inv: dict, cents: int, day: str, number: str) -> dict | 
     amount, dated within qbo_csv.NEAR_DAYS, with no QuickBooks id yet (the interactive read's
     rule, qbo_csv._already). Two different check numbers are two payments."""
     digits = re.sub(r"\D", "", number)
+    found = []
     for x in job.get("payments", []):
         if x.get("invoice_id") != inv["id"] or x.get("qbo_payment_id") or x["amount_cents"] != cents or x.get("undated"):
             continue
         gap = qbo_csv._apart(qbo_csv._day(x), day)
         theirs = "" if qbo_csv._made_up(x) else re.sub(r"\D", "", x["reference"])
         if gap is not None and gap <= qbo_csv.NEAR_DAYS and not (digits and theirs and digits != theirs):
-            return x
-    return None
+            found.append((not (digits and digits == theirs), gap, len(found), x))
+    return min(found)[3] if found else None   # its own number first, then the nearest day
 
 
 def apply_payments(state: dict[str, Any], payments: list[dict[str, Any]], actor: str = "QuickBooks") -> dict[str, Any]:
@@ -517,7 +518,11 @@ def apply_payments(state: dict[str, Any], payments: list[dict[str, Any]], actor:
                 # Keyed in here and entered in QuickBooks too: one payment. It takes the QuickBooks
                 # id, so the next read knows it, and nothing is recorded a second time.
                 by_hand["qbo_payment_id"] = pid
-                already.append({"job_id": job["id"], "number": inv["number"], "amount_cents": cents, "reference": by_hand["reference"]})
+                day = qbo_csv._day(by_hand)
+                already.append({"job_id": job["id"], "number": inv["number"], "amount_cents": cents, "reference": by_hand["reference"], "day": day})
+                # Two payments of one amount days apart can really be two, so it is said on the job too, the daily sync included.
+                domain.audit(state, job["id"], "qbo_synced", f"QuickBooks shows {domain.money(cents)} paid on {inv['number']} on {str(p.get('TxnDate') or '')[:10]}. It was taken as the "
+                             f"payment already recorded here on {day} ({by_hand['reference']}), so it wasn't recorded again. If they are two payments, record the other one.", actor)
                 continue
             ref = str(p.get("PaymentRefNum") or f"QBO {pid}")
             if len(links) > 1:
