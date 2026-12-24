@@ -106,8 +106,9 @@ function nextStepWords(j, now, listed = false, perms = null) {
   }
   if (draft) {
     // domain.today_rows has the same sentence for the Dashboard's row.
-    const changes = draft.pencil_status === "corrections";
-    const said = draft.pencil_status === "agreed" ? "The client agreed to it. " : changes ? `The client wants changes${draft.pencil_note ? `: ${draft.pencil_note}` : ""}. Fix it, then ` : "";
+    const wanted = draft.pencil_status === "corrections", changes = wanted && !draft.pencil_fixed;
+    const noted = draft.pencil_note ? `: ${draft.pencil_note}` : "";
+    const said = draft.pencil_status === "agreed" ? "The client agreed to it. " : changes ? `The client wants changes${noted}. Fix it, then ` : wanted ? `The client wanted changes${noted}. The draft has changed since. ` : "";
     const email = unesc((j.payer || {}).ap_email || "").trim() ? "" : `${changes ? "add" : "Add"} the pay app email for ${(j.payer || {}).name || "the client"}, then `;
     const what = `${number}${draft.amount_cents != null ? ` for ${money(draft.amount_cents)}` : ""} to ${client}`;
     if (waitingForSignature(draft)) return `${what} needs ${signatureWords(draft.approval.waiting)}. ${said}${email}Review & send once it is signed.`;

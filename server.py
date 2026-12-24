@@ -1270,7 +1270,7 @@ class Handler(BaseHTTPRequestHandler):
             return said
         if route.handler.startswith(("_p_team_", "_p_profile_")):
             return {**self._team_reply(user, state), **said}
-        out = {**domain.light_snapshot(state, perms=profiles.perms_of(user, state), today=self._page_day()), **said}
+        out = {**domain.light_snapshot(state, perms=profiles.perms_of(user, state), today=self._page_day(), user_id=user["id"]), **said}
         if "_compliance_" in route.handler:
             out["compliance"] = compliance.view(state, self._viewer_today())
         elif "_client_form_" in route.handler:

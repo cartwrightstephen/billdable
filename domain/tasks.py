@@ -5,7 +5,7 @@ Two kinds of item make the To Do list:
 - the rows domain.today_rows works out from the jobs (a pay app to send, a follow-up due...),
   which are not stored. Each has a stable `key` (kind:job_id:item). Who it is assigned to, and a
   due date someone set by hand, are kept in state["task_assignments"][key] =
-  {assignee_id, assignee_name, due_override, row_due, set_by, set_at}. row_due is the row's own
+  {assignee_id, assignee_name, due_override, row_due, row_waits, set_by, set_at}. row_due is the row's own
   due date when the override was set: a row that comes back under the same key (the next
   follow-up, next month's cutoff) has a new one, and the old override no longer applies.
 - tasks a person adds by hand: state["tasks"] = [{id, title, job_id, assignee_id, assignee_name,
@@ -71,14 +71,15 @@ def decorate_rows(state: dict[str, Any], rows: list[dict[str, Any]], today: date
             row["assignee_name"] = str(job.get("assignee_name") or "") if row["assignee_id"] else ""
         own = row.get("due") or ""
         row["own_due"] = own
-        row["due"] = (a.get("due_override") if _override_holds(a, own) else "") or own
+        row["due"] = (a.get("due_override") if _override_holds(a, own, row.get("waits", "")) else "") or own
     return rows
 
 
-def _override_holds(entry: dict[str, Any], own_due: str) -> bool:
+def _override_holds(entry: dict[str, Any], own_due: str, waits: str = "") -> bool:
     """Whether a hand-set due date still belongs to the row: set while the row had the same own
-    due date (review C5). One saved before row_due was kept holds."""
-    return bool(entry.get("due_override")) and entry.get("row_due", own_due) == own_due
+    due date (review C5). One saved before row_due was kept holds. One set while a pay app waited
+    for its signatures goes once it can be sent: it put off the wait, not the sending."""
+    return bool(entry.get("due_override")) and entry.get("row_due", own_due) == own_due and entry.get("row_waits", waits) == waits
 
 
 def _prune(store: dict[str, Any], rows: dict[str, dict[str, Any]]) -> bool:
@@ -91,9 +92,10 @@ def _prune(store: dict[str, Any], rows: dict[str, dict[str, Any]]) -> bool:
         if row is None:
             del store[key]
             changed = True
-        elif entry.get("due_override") and not _override_holds(entry, row.get("own_due", "")):
+        elif entry.get("due_override") and not _override_holds(entry, row.get("own_due", ""), row.get("waits", "")):
             entry.pop("due_override", None)
             entry.pop("row_due", None)
+            entry.pop("row_waits", None)
             if not entry.get("assignee_id"):
                 del store[key]
             changed = True
@@ -280,9 +282,10 @@ def assign_row(state: dict[str, Any], key: Any, body: dict[str, Any], members: d
         due = _due(body.get("due"))
         if due != entry.get("due_override", ""):
             entry["due_override"] = due
-            entry["row_due"] = row.get("own_due", "")
+            entry["row_due"], entry["row_waits"] = row.get("own_due", ""), row.get("waits", "")
             if not due:
                 entry.pop("row_due", None)
+                entry.pop("row_waits", None)
             said.append(f"set it due {_when(due)}" if due else "put its due date back")
     if not said:
         if _only_cleared_due(body):

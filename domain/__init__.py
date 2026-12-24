@@ -1063,6 +1063,13 @@ def send_pencil(state: dict[str, Any], job_id: str, actor: str = "owner") -> dic
     return job
 
 
+def pencil_fixed(state: dict[str, Any], job: dict[str, Any], draft: dict[str, Any]) -> bool:
+    """The client wanted changes and the draft has changed since (its amounts, lines, period or
+    files): it can be signed. One answered before the version was kept waits as it did."""
+    stamp = draft.get("pencil_answer_stamp")
+    return draft.get("pencil_status") == "corrections" and bool(stamp) and stamp != approval_stamp(state, job, draft)
+
+
 def record_pencil_response(state: dict[str, Any], job_id: str, agreed: bool, note: str = "", actor: str = "owner") -> dict[str, Any]:
     """Record what the payer said about the pencil copy. Corrections go in the note."""
     job = _open_job(state, job_id)
@@ -1072,6 +1079,7 @@ def record_pencil_response(state: dict[str, Any], job_id: str, agreed: bool, not
     draft["pencil_status"] = "agreed" if agreed else "corrections"
     draft["pencil_note"] = (note or "").strip()[:2000]
     draft["pencil_answered_at"] = utcnow()
+    draft["pencil_answer_stamp"] = approval_stamp(state, job, draft)   # the version they answered (pencil_fixed)
     job["external_status"] = None
     if not agreed and draft["pencil_note"]:
         suggest_packet_item(state, job["payer_id"], draft["pencil_note"], "pencil-copy changes", job["name"])
@@ -2996,6 +3004,9 @@ def job_view(state: dict[str, Any], job: dict[str, Any], today: date | None = No
     for stored, inv in zip(job.get("invoices", []), out.get("invoices", [])):
         if stored.get("status") in DRAFT_STATUSES:
             inv["approval"] = approval_view(state, job, stored)
+            if stored.get("pencil_status") == "corrections":
+                inv["pencil_fixed"] = pencil_fixed(state, job, stored)
+            inv.pop("pencil_answer_stamp", None)
         elif stored.get("approvals_frozen_at"):
             inv["signatures"] = signed_approvals(state, job, stored)
         inv.pop("approvals", None)
@@ -3549,8 +3560,11 @@ def today_rows(state: dict[str, Any], now: datetime | None = None, today: date |
                 invoice_id=draft["id"] if draft else "", co_id=only_co, due=cutoff_day,
                 packet_item_id=items[0].get("item_id", ""))
         elif draft:
-            changes = draft.get("pencil_status") == "corrections"
-            said = {"agreed": "The client agreed to it. ", "corrections": f"The client wants changes{': ' + draft['pencil_note'] if draft.get('pencil_note') else ''}. Fix it, then "}.get(draft.get("pencil_status"), "")
+            fixed = pencil_fixed(state, job, draft)
+            changes = draft.get("pencil_status") == "corrections" and not fixed
+            noted = f": {draft['pencil_note']}" if draft.get("pencil_note") else ""
+            said = {"agreed": "The client agreed to it. ", "corrections": f"The client wanted changes{noted}. The draft has changed since. " if fixed
+                    else f"The client wants changes{noted}. Fix it, then "}.get(draft.get("pencil_status"), "")
             email = "" if str(payer.get("ap_email") or "").strip() else f"{'add' if changes else 'Add'} the pay app email for {payer.get('name', 'the client')}, then "
             what, to = f"{draft['number']} for {money(draft['amount_cents'])}", payer.get("approver") or payer.get("name", "")
             page = f"/money/pay-app/{job['id']}/{draft['id']}"
@@ -3564,9 +3578,11 @@ def today_rows(state: dict[str, Any], now: datetime | None = None, today: date |
                 add(1, "ready", job, "Ready to send", "green", f"{what} to {to} is ready. {said}{email}Review & send.", "Review & send", page,
                     invoice_id=draft["id"], due=cutoff_day)
             # One the client wants changed isn't asked for yet: the change would clear the signature.
+            # No due date of its own (so today): it is asked for now, as the daily email does, and
+            # the client's cutoff weeks away would keep it off the Dashboard's This week.
             for p in [] if changes else unsigned:
                 add(1, "sign", job, "To sign", "amber", f"{draft['number']} for {job['name']} needs your signature. It is {money(draft['amount_cents'])} to {to}.",
-                    "Review & sign", page, invoice_id=draft["id"], due=cutoff_day, for_user=p["id"], for_name=p["name"], perm=APPROVE_PERM)
+                    "Review & sign", page, invoice_id=draft["id"], for_user=p["id"], for_name=p["name"], perm=APPROVE_PERM)
         elif job.get("waiver_due") and not job.get("waiver_sent"):
             released = any(r.get("waiver_due") and not r.get("waiver_sent") for r in job.get("retainage_waivers", []))
             owing = [inv for inv in job["invoices"] if inv.get("waiver_due") and not inv.get("waiver_sent")]
