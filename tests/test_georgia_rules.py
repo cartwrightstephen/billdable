@@ -406,5 +406,48 @@ class PublicRetainage(unittest.TestCase):
         self.assertEqual(job["retainage_pct"], 10)
 
 
+class PaidAfterTheClientIsPaid(unittest.TestCase):
+    """Item 6: "within N days after the contractor receives payment" isn't N days from the day sent."""
+
+    def read(self, words):
+        import contract_import
+        text = "Contractor: Ironleaf General Contractors, LLC. Subcontract sum $40,000.00 for the tile work at 418 Oak Street, Decatur, GA 30030. " + words
+        return contract_import.read("c.txt", text.encode(), company_name="Hartline Tile")
+
+    def test_the_days_are_offered_not_filled(self):
+        for words, days in (("Subcontractor shall be paid within 7 days after Contractor receives payment from Owner.", 7),
+                            ("Progress payments are due within ten (10) days after receipt of payment from the Owner.", 10),
+                            ("Payment will be made within 14 calendar days of Contractor's receipt of payment by Owner.", 14),
+                            ("Contractor will pay Subcontractor within 5 days of being paid by the Owner.", 5),
+                            ("Net 10 days after Contractor is paid by Owner.", 10),
+                            ("Upon receipt of payment from Owner, Contractor shall pay Subcontractor within 7 days.", 7)):
+            r = self.read(words)
+            self.assertNotIn("payment_terms_days", r["fields"], words)
+            self.assertNotIn("payment_terms_days", r["found"])
+            self.assertEqual(r["after_paid"]["days"], days, words)
+            self.assertNotIn("pay-if-paid", json.dumps(r).lower())
+
+    def test_days_from_the_invoice_or_pay_app_fill_as_before(self):
+        for words in ("Payment within 30 days after receipt of the invoice.", "Contractor shall pay within 30 days of receipt of Subcontractor's payment application.",
+                      "Payment terms: net 30.", "When the work is accepted, Subcontractor is paid within 30 days.", "Paid within 30 days after receipt of payment application."):
+            r = self.read(words)
+            self.assertEqual(r["fields"].get("payment_terms_days"), 30, words)
+            self.assertNotIn("after_paid", r, words)
+
+    def test_both_in_one_contract(self):
+        r = self.read("Invoices are paid within 30 days after receipt. Retainage is paid within 10 days after Contractor receives payment from Owner.")
+        self.assertEqual((r["fields"]["payment_terms_days"], r["after_paid"]["days"]), (30, 10))
+
+    def test_confirmed_on_new_job_it_counts_from_the_day_the_client_is_paid(self):
+        state = company()
+        job = state["jobs"][0]
+        prompt_pay.confirm_after_paid(state, "j1", 7, "Pat")
+        self.assertEqual({k: job["prompt_pay"].get(k) for k in ("pay_terms", "contract_days", "contract_from", "pay_clause")},
+                         {"pay_terms": "days", "contract_days": 7, "contract_from": "paid", "pay_clause": None})
+        for bad in (0, 1000, "soon", True):
+            with self.assertRaises(domain.GateError):
+                prompt_pay.confirm_after_paid(state, "j1", bad, "Pat")
+
+
 if __name__ == "__main__":
     unittest.main()

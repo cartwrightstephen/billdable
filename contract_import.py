@@ -574,9 +574,9 @@ def suggest(text: str, company_name: str = "") -> dict[str, Any]:
     if m and 1 <= int(m.group(1)) <= 31:
         fields["payapp_due_day"] = int(m.group(1))
 
-    m = _first(r"\bnet\s*(\d{1,3})\b", flat) or _first(r"(?:pa(?:y|id)|payment)[^.\n]{0,80}?within\s+(\d{1,3})\s+(?:calendar\s+)?days", flat)
-    if m and 1 <= int(m.group(1)) <= 365:
-        fields["payment_terms_days"] = int(m.group(1))
+    terms, after_paid = _payment_days(flat)
+    if terms:
+        fields["payment_terms_days"] = terms
 
     m = _first(r"(?:invoices?|pay(?:ment)?\s+app(?:lication)?s?|billing|accounts\s+payable|a/?p)[^@\n]{0,80}?(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})", flat)
     if m:
@@ -589,13 +589,42 @@ def suggest(text: str, company_name: str = "") -> dict[str, Any]:
     notes = []
     if fields.get("completion_on"):
         notes.append(f"Completion date in the contract: {_words_date(fields['completion_on'])}.")
+    if after_paid:
+        notes.append(f"The contract says you are paid within {after_paid} day{'s' if after_paid != 1 else ''} after your client is paid. "
+                     "Payment terms count from the day you send a pay app, so they weren't filled from that.")
     if schedule:
         n = len(schedule["lines"])
         notes.append(f"A schedule of values with {n} line{'s' if n != 1 else ''}, {_dollars(schedule['total_cents'])} in all.")
     # A ZIP from another state in the contract is asked about on the new job form (Nov 27 audit).
     from domain.validate import zip_state_question
     question = zip_state_question(fields.get("zip"), fields.get("state"))
-    return {"fields": fields, "found": sorted(fields), "sov": schedule, "notes": notes, **({"warnings": {"zip": question}} if question else {})}
+    return {"fields": fields, "found": sorted(fields), "sov": schedule, "notes": notes, **({"after_paid": {"days": after_paid}} if after_paid else {}), **({"warnings": {"zip": question}} if question else {})}
+
+
+# "within 7 days after the contractor receives payment from the owner": the clock is the client's money
+# coming in, not the day the pay app went (Dec 24). A receipt of an invoice or a payment application
+# is not that.
+_PAID = (r"(?:receipt\s+(?:by\s+(?:the\s+)?\w+\s+)?of\s+(?:such\s+|the\s+|each\s+|progress\s+|corresponding\s+)*payments?(?!\s+(?:app|req))"
+         r"|receiv(?:es?|ed|ing)\s+(?:such\s+|the\s+|each\s+|progress\s+|corresponding\s+)*payments?(?!\s+(?:app|req))"
+         r"|(?:is|are|was|being|been|gets?)\s+paid(?:\s+by)?|payment\s+(?:to\s+(?:the\s+)?contractor\s+)?(?:by|from)\s+(?:the\s+)?(?:owner|client|customer))")
+_PAID_BEFORE = re.compile(r"\b(?:upon|after|following|on|once|when)\b[^.;\n]{0,40}?" + _PAID.replace(r"(?:is|are", r"contractor\s+(?:is|are"), re.I)
+_PAID_AFTER = re.compile(r"\s*(?:after|of|from|following)\b[^.;\n]{0,60}?" + _PAID, re.I)
+_DAYS = re.compile(r"\bnet\s*(?P<net>\d{1,3})\b(?:\s+(?:calendar\s+)?days)?|(?:pa(?:y|id)|payment|due)[^.\n]{0,80}?within\s+(?:[a-z-]+\s*\()?(?P<n>\d{1,3})\)?\s+(?:calendar\s+)?days", re.I)
+
+
+def _payment_days(flat: str) -> tuple[int, int]:
+    """(days to pay from the bill, days to pay from when the client is paid), 0 for one not said."""
+    terms = after = 0
+    for m in _DAYS.finditer(flat):
+        n = int(m.group("net") or m.group("n"))
+        if not 1 <= n <= 365:
+            continue
+        sentence = flat[max(flat.rfind(".", 0, m.start()), flat.rfind("\n", 0, m.start())) + 1:m.end()]
+        if _PAID_AFTER.match(flat, m.end()) or _PAID_BEFORE.search(sentence):
+            after = after or n
+        else:
+            terms = terms or n
+    return terms, after
 
 
 def _words_date(iso: str) -> str:

@@ -3987,6 +3987,8 @@ class Handler(BaseHTTPRequestHandler):
             # Every new job has a schedule of values: one lump-sum line until the person sets one.
             auto_schedule=True, schedule_lines=body.get("sov_lines"), schedule_op=body.get("sov_op_pct"),
         )
+        if body.get("days_after_paid") not in (None, ""):   # confirmed from an imported contract: counted from when the client is paid
+            prompt_pay.confirm_after_paid(state, job["id"], body["days_after_paid"], ctx.actor, self._viewer_today())
         ctx.reply["job_id"] = job["id"]   # kept with the save's one-time id: a repeat is told which job it made
         _zip_warning(ctx)
 

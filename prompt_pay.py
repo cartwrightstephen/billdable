@@ -655,6 +655,15 @@ def set_terms(state: dict[str, Any], job_id: str, body: dict[str, Any], actor: s
     return job
 
 
+def confirm_after_paid(state: dict[str, Any], job_id: str, days: Any, actor: str = "owner", today: date | None = None) -> dict[str, Any]:
+    """New job's confirmed line from an imported contract: paid within `days` days after the client is
+    paid. The other answers stay blank; that wording alone doesn't say what happens if the client never is."""
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= MAX_CONTRACT_DAYS:
+        import domain
+        raise domain.GateError("Not saved.", fields={"after_paid_ok": f"Enter the days, 1 to {MAX_CONTRACT_DAYS}, on the job page."})
+    return set_terms(state, job_id, {"pay_terms": "days", "contract_days": days, "contract_from": "paid"}, actor, today)
+
+
 def set_dates(state: dict[str, Any], job_id: str, invoice_id: str, body: dict[str, Any], actor: str = "owner", today: date | None = None) -> dict[str, Any]:
     """Save what the person knows about one pay app that went: the day the client was paid for it and
     how they know, how much of it was for this work, or the day the owner received it; what is held

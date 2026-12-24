@@ -324,6 +324,7 @@ export function contractImportHtml(form) {
         ? `Filled ${r.found.length} box${r.found.length === 1 ? "" : "es"} from ${esc(r.name)}. Each says From the contract.`
         : `Nothing to fill was found in ${esc(r.name)}.`}</p>` : `<p class="sub contract-status" role="status"></p>`}
       ${r && (r.notes || []).length ? `<ul class="contract-notes">${r.notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
+      ${r && r.afterPaid && form === "newjob" ? `<label class="check-line">${tickBox({ form, name: "after_paid_ok", id: "nj-after-paid", label: `My contract says this: count ${r.afterPaid} day${r.afterPaid === 1 ? "" : "s"} from the day the client is paid` })}</label>` : ""}
       ${sovLine}
     </div>`;
 }
@@ -355,6 +356,7 @@ export function updateSovChoice(r = contractRead) {
 // What a read found, put in the form's boxes (as typed text, so the boxes show it).
 function fillFromContract(form, read) {
   const d = (formDraft[form] ||= {});
+  delete d.after_paid_ok;   // another contract: its days are asked again
   // The contract's completion date is the job's anticipated end date.
   const { completion_on: end, ...fields } = read;
   if (end) fields.anticipated_end_on = end;
@@ -396,7 +398,7 @@ async function readContract(form, body, name, keep) {
   } else {
     formOpen[form] = true;
     const found = fillFromContract(form, r.data.fields || {});
-    contractRead = { form, name: shown, ...keep, found, notes: r.data.notes || [], sov: r.data.sov || null };
+    contractRead = { form, name: shown, ...keep, found, notes: r.data.notes || [], sov: r.data.sov || null, afterPaid: (r.data.after_paid || {}).days || 0 };
   }
   render();
 }
@@ -700,6 +702,7 @@ export const actions = {
       ...(v.assignee_id ? { assignee_id: v.assignee_id } : {}),
       ...(v.period_end_day ? { period_end_day: v.period_end_day } : {}),
       contract_cents: amount.cents, retainage_pct: ret.value, ...days,
+      ...(read && read.afterPaid && v.after_paid_ok ? { days_after_paid: read.afterPaid } : {}),
       new_customer: !known && keptNames.newjob === customer,
       new_job: !!keptJobName && keptJobName === v.name,
     }, { formKey: "newjob", close: "newjob" });
