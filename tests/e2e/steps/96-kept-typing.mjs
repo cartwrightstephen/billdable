@@ -275,7 +275,7 @@ export default async function ({ browser, BASE, step, errors }) {
     await p.unroute(glob);
   };
   const records = async (words) => (await ok("/api/state")).daily_records.filter(r => r.notes.startsWith(words));
-  const clearRecord = async () => { await openRecord(); if (await line().count()) { await line().getByRole("button", { name: "Start over" }).click(); await dialog().getByRole("button", { name: "Start over" }).click(); await line().waitFor({ state: "detached" }); } };
+  const clearRecord = async (id) => { await openRecord(id); if (await line().count()) { await line().getByRole("button", { name: "Start over" }).click(); await dialog().getByRole("button", { name: "Start over" }).click(); await line().waitFor({ state: "detached" }); } };
 
   await step("A lost answer overnight: nothing changed, saved once and its quantity counted once; changed, refused, said at once and after a reload, and asked about", async () => {
     await clearRecord();
@@ -284,14 +284,16 @@ export default async function ({ browser, BASE, step, errors }) {
     await p.fill("#daily-notes", "Overnight decking");
     await p.fill(`#daily-qty-${deck.id}`, "12");
     await losing("**/daily-record", save);
+    await goIdle();   // as it is by morning
     await p.clock.setSystemTime(Date.now() + 15 * 60 * 60 * 1000);
-    await p.reload();
+    await signIn(email);
+    await openRecord(otherId);
     await line().getByText("Save again: it won't be recorded twice.").waitFor();
     await settled();
     await save();
     await p.locator(".saved-result").waitFor();
     assert.equal((await records("Overnight")).length, 1);
-    assert.equal((await ok(`/api/jobs/${otherId}`)).job.sov.lines[0].done_milli, 12000);
+    assert.equal((await ok(`/api/jobs/${otherId}`)).job.sov.lines[0].field_milli, 12000);
     await p.clock.setSystemTime(Date.now());
     await openRecord(otherId);
     await p.fill("#daily-notes", "Changed later");
@@ -310,7 +312,7 @@ export default async function ({ browser, BASE, step, errors }) {
     await dialog().getByText("An earlier save of this is in already. Check the job's records first. Save this as well?").waitFor();
     await dialog().getByRole("button", { name: "Cancel" }).click();
     assert.equal((await records("Changed")).length, 1);
-    await clearRecord();
+    await clearRecord(otherId);
   });
 
   await step("One record in two tabs: saved in one, the other says so without a reload, and its Save makes no second record", async () => {
@@ -394,6 +396,7 @@ export default async function ({ browser, BASE, step, errors }) {
     await choose();
     await p.locator("#sov-read-said").waitFor();
     await p.reload();
+    await line("sov").getByText(/^When G703 no 3\.csv was read: .*DESCRIPTION OF WORK.*Billed to date from/).waitFor();
     await line("sov").getByText("G703 no 3.csv: $27,000.00 already billed. Once the schedule is saved, you can carry it to Earlier pay apps.").waitFor();
     await settled();
     await shot("schedule-from-file");

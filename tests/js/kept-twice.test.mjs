@@ -136,6 +136,18 @@ test("overnight, with nothing changed, the save goes as the same one, and the li
   assert.equal(device().length, 0);
 });
 
+test("a page left open past midnight, then reloaded: the record keeps the day it was typed on", async () => {
+  await visit(A);
+  await type(A, "daily", { notes: "Pulled wire" });
+  later(12 * 60 * 60 * 1000);
+  await inTab(A, () => A.typed.saveTyped());   // as the page does when it is closed
+  assert.match(said(await visit(A)), /The date is Dec 24, 2026\. Change it if the record is for another day\./);
+  later(DAY);
+  await type(A, "daily", { notes: "Pulled wire, two rolls" });
+  await visit(A);
+  assert.equal(A.forms.formDraft.daily.date, "2026-12-24");
+});
+
 test("changed after a lost answer: refused, and from then on, after a reload too, it says the first try is in and asks before another", async () => {
   await visit(A);
   await type(A, "daily", { notes: "Pulled wire" });
@@ -372,7 +384,8 @@ test("two lines alike, one of them in the schedule since: the other is still add
 });
 
 const G703 = { lines: [["Mobilization", "30000.00", 1500000, 900000], ["Rough-in", "60000.00", 1200000, 1200000]].map(([description, rate, to_date_cents, previous_cents], n) => ({ item: String(n + 1), description, quantity: "1", unit: "LS", rate, billed: { to_date_cents, previous_cents } })),
-  billed: { to_date_cents: 2700000, previous_cents: 2100000, stored_cents: 0, retainage_cents: 270000 }, columns: [], notes: [], check: {} };
+  billed: { to_date_cents: 2700000, previous_cents: 2100000, stored_cents: 0, retainage_cents: 270000 }, columns: [], notes: ["One row had no price."], check: { status: "differs", message: "The lines add up to $5.00 less than its total." },
+  used: "Scheduled value from “SCHEDULED VALUE” (column C). Billed to date from “TOTAL COMPLETED” (column G)." };
 const readFile = (t, name, data = G703, more = {}) => edit(t, (d) => t.sovfile.takeRead(d, structuredClone(data), { file: {}, name, ...more }));
 
 test("a schedule read from a file comes back whole: where each line came from, the reads, their count, the billed work, and fields yet to come", async () => {
@@ -385,6 +398,7 @@ test("a schedule read from a file comes back whole: where each line came from, t
   assert.deepEqual([d.reads, d.kept.length, d.some_new_field, d.lines[0].some_line_field], [1, 1, { a: [1, "b"] }, "x"]);
   assert.deepEqual(A.sovfile.readBefore(d, "G703 no 3.csv"), { ids: [1], lines: 2 }, "the same file again is asked about");
   assert.match(html, /The lines read from G703 no 3\.csv are here/);
+  assert.match(html, /When G703 no 3\.csv was read: Scheduled value from “SCHEDULED VALUE” \(column C\)\. Billed to date from “TOTAL COMPLETED” \(column G\)\. The lines add up to \$5\.00 less than its total\. One row had no price\./);
   assert.match(html, /\$27,000\.00 already billed\. Once the schedule is saved, you can carry it/);
   await readFile(A, "Another.csv", { ...G703, billed: null, lines: [{ item: "3", description: "Trim", quantity: "1", unit: "LS", rate: "5" }] });
   assert.equal(d.lines.at(-1).from, 2, "the next read has a number of its own");
@@ -408,13 +422,25 @@ test("the save of a read schedule had no answer: it is in after a reload, and it
   assert.deepEqual(names(), ["Mobilization", "Rough-in"]);
 });
 
+test("why its billed work can't be carried comes back too, before the save and after it", async () => {
+  for (const [billed, why] of [[{ problem: "No column says plainly how much." }, /by hand under Earlier pay apps\. No column says plainly how much\./], [{ ...G703.billed, previous_cents: 0, previous_problem: "Stored last time isn't shown." }, /Only the total to date can be carried\. Stored last time isn't shown\./]]) {
+    start();
+    await sovOpen(A);
+    await readFile(A, "G703 no 3.csv", { ...G703, billed });
+    const html = said(await visit(A, "job", "j1"));
+    if (billed.problem) assert.match(html, why);
+    await sovSave(A);
+    assert.match(said(await visit(A, "job", "j1")), why);
+  }
+});
+
 test("a read that no longer fits its lines says so instead of offering a part", async () => {
   await sovOpen(A);
   await readFile(A, "G703 no 3.csv");
   await edit(A, (d) => { d.lines.splice(0, 1); });
   await visit(A, "job", "j1");
   await sovSave(A);
-  assert.match(said(await visit(A, "job", "j1")), /It wasn't carried to Earlier pay apps: The lines were changed after the sheet was read/);
+  assert.match(said(await visit(A, "job", "j1")), /by hand under Earlier pay apps\. The lines were changed after the sheet was read/);
 });
 
 // ---------- any order ----------

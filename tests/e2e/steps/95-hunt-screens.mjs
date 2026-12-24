@@ -85,6 +85,7 @@ export default async function ({ browser, BASE, step, errors }) {
     const notes = async () => (await ok(p, "/api/state")).daily_records.map(r => r.notes);
     assert.deepEqual(await notes(), ["Hung the doors"]);
     await p.locator('[data-action="daily-save"]').click();
+    await p.locator("dialog.confirm-dialog", { hasText: "An earlier save of this is in already." }).getByRole("button").last().click();
     await p.locator(".saved-result").waitFor();
     assert.deepEqual(await notes(), ["Hung the doors", "Hung the doors and trim"]);
     await p.context().close();

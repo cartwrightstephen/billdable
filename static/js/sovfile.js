@@ -46,7 +46,8 @@ export function takeRead(draft, data, source) {
   draft.warnings = data.warnings || [];
   draft.sheet = sheet;
   // What each read gave stays with its lines, whatever is read after it.
-  draft.kept.push({ id: sheet.id, name: nameOf(sheet), file: !!source.file, billed: data.billed || null });
+  draft.kept.push({ id: sheet.id, name: nameOf(sheet), file: !!source.file, billed: data.billed || null,
+    used: data.used || "", check: data.check || {}, notes: data.notes || [] });
 }
 
 const linesOf = (draft, id) => draft.lines.filter(l => l.from === id && isFilled(l));
