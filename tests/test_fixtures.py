@@ -230,9 +230,12 @@ class FixtureTests(unittest.TestCase):
                          ["2026-10-14", "2026-10-15", "2026-10-16", "2026-10-17", "2026-10-20", "2026-10-21"])
         self.assertEqual(rows["9902"]["split"]["owed_cents"], 3_780_000)
         self.assertTrue(rows["2210"]["candidates"])
-        # 3.18: record the three matched rows.
+        self.assertIn("It is dated before PA-WHIT-01 was sent on", rows["1187"]["reason"])
+        # 3.18: record the two matched rows, and 1187 on the pay app a person picks.
         picks = [{"job_id": r["job_id"], "invoice_id": r["invoice_id"], "amount_cents": r["amount_cents"], "reference": r["ref"],
                   "date": r["date"] or ""} for r in proposal["rows"] if r["status"] == "match"]
+        whit = next(c for c in rows["1187"]["candidates"] if self.code(c["job_id"]) == "WHIT")
+        picks.append({"job_id": whit["job_id"], "invoice_id": whit["invoice_id"], "amount_cents": rows["1187"]["amount_cents"], "reference": "1187", "date": "2026-10-20"})
         status, applied = self.call("POST", "/api/import/payments-apply", {"payments": picks})
         self.assertEqual(status, 200)
         self.assertEqual([r["ok"] for r in applied["import_results"]], [True, True, True])
