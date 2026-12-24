@@ -502,6 +502,8 @@ def _by_hand(inv: dict, seen: dict, among: list, *how: str, alike: bool = False,
         theirs = domain.pay_facts(x, pay_app=inv["number"])
         same = {**seen, "cents": min(seen["cents"], max(theirs["cents"], seen["cents"] - credit))} if credit else seen
         kind, gap = domain.same_payment(same, theirs), domain.days_apart(theirs["day"], seen["day"]) or 0
+        if kind == "late" and theirs["day"] < seen["day"]:
+            continue   # typed late is dated after QuickBooks' day
         if kind in how and (within is None or gap <= within) and not (alike and (theirs["ref"], theirs["day"]) != (seen["ref"], seen["day"])):
             found.append((how.index(kind), gap, bool(theirs["numbers"]) != bool(seen["numbers"]), len(found), kind, x))   # with no number on either side before one on one side
     return min(found)[4:] if found else None
@@ -639,6 +641,15 @@ def apply_payments(state: dict[str, Any], payments: list[dict[str, Any]], actor:
         # Paid here: said only when QuickBooks shows more paid on it than is recorded (one amount
         # typed in here can be two payments there). One voided or changed there since counts as it is there.
         more = shown.get(txn, 0) > sum((x.get("qbo_seen") or {}).get("cents", 0) if x.get("qbo_told") else x["amount_cents"] for x in live)
+        if not (open_now or revising):
+            # Nothing owed here, yet more may be typed of this check than came in: a wrong amount, or what a credit paid of it.
+            of_it = [x for x in live if _by_hand(inv, seen, [x], "number", "amount", credit=credit)]
+            wrong = [x for x in of_it if _by_hand(inv, seen, [x], "amount", credit=credit)]
+            if wrong and sum(x["amount_cents"] for x in of_it) > cents and sum(x["amount_cents"] for x in live) > shown.get(txn, 0):
+                was, typed = _money(p)[2] if not credit else 0, " and ".join(f"{domain.money(x['amount_cents'])} ({x['reference']})" for x in wrong)
+                return problem(inv["qbo"], pid, about, f"QuickBooks shows {named}, and {typed} "
+                               f"{'is' if len(wrong) == 1 else 'are'} recorded here. {f'{domain.money(was)} more was a credit in QuickBooks, not money in. ' if was else ''}"
+                               f"If they are one payment, take {'that one' if len(wrong) == 1 else 'them'} off, then sync again.")
         if not (open_now or revising or gone or more or credit and sure):   # with a credit in it, what is recorded of it here says how much is left
             return True
 
@@ -652,7 +663,7 @@ def apply_payments(state: dict[str, Any], payments: list[dict[str, Any]], actor:
                 found["qbo_by_day"] = True
                 # It keeps the id, so it stands for one QuickBooks payment only.
                 return problem(found, pid, {**about, "amount_cents": need}, f"{named} may be the payment taken off on {domain._day_words(str(found['taken_off_at'])[:10])} "
-                               f"({found['reference']}), so it isn't recorded. If it is another payment, use Record it again under Payments.")
+                               f"({found['reference']}), so it isn't recorded. If this payment did come in, the same one or another, use Record it again under Payments.")
             off.append({**about, "amount_cents": need, "reference": found["reference"], "day": str(found["taken_off_at"])[:10]})
             if first:
                 fresh_off.append(off[-1])
@@ -661,20 +672,23 @@ def apply_payments(state: dict[str, Any], payments: list[dict[str, Any]], actor:
         if sure:
             known = _own_part(state, inv, gone, pid, cents - here, total)
             if known:   # with a credit in it, only what was recorded is known to be money
-                return not known[1] or left_off(known[1], min(known[0], known[1]["amount_cents"]) if credit else known[0])
+                return not known[1] or left_off(known[1], min(known[0], known[1]["amount_cents"]) if credit else known[0], not known[1].get("qbo_by_day"))   # a guess is said as one every time
         if days is not None and _by_hand(inv, seen, live + gone, "maybe", "amount", credit=credit):
             return False   # its number says more than the day of another one: the last turn names it
         by_hand = (_by_hand(inv, seen, live, "number", credit=credit) if sure else _by_hand(inv, seen, live, "day", alike=True, credit=credit) if alike
-                   else _by_hand(inv, seen, live, "day", within=days, credit=credit) if days is not None else _by_hand(inv, seen, live, "maybe", "amount", "day", "other", "far", credit=credit))
+                   else _by_hand(inv, seen, live, "day", within=days, credit=credit) if days is not None else _by_hand(inv, seen, live, "maybe", "amount", "day", "other", "far", "late", credit=credit))
         if by_hand and credit and by_hand[1]["amount_cents"] > total - domain.qbo_recorded(state, pid):
             x = by_hand[1]
             return problem(inv["qbo"], pid, about, f"{domain.money(credit)} of {named} was a credit in QuickBooks, not money in, and {domain.money(x['amount_cents'])} ({x['reference']}) is recorded here, "
                            "more than came in. Take that one off and record what came in.")
-        if by_hand and by_hand[0] in ("maybe", "amount", "other", "far"):
+        if by_hand and by_hand[0] in ("maybe", "amount", "other", "far", "late"):
             x = by_hand[1]
-            of = f" of {domain._day_words(qbo_csv._day(x))}" if by_hand[0] == "far" else ""
+            of = f" of {domain._day_words(qbo_csv._day(x))}" if by_hand[0] in ("far", "late") else ""
+            # Taken off, a payment this one may be is left off by the sync too, so that is no way out: it is recorded
+            # with the number and day QuickBooks has, which the next sync knows it by. With another amount, the sync records it.
+            then = "sync again" if by_hand[0] == "amount" else f"record it {f'as {number}' if number else 'with no number'}{f' on {domain._day_words(day)}' if day else ''} with Record a payment"
             return problem(inv["qbo"], pid, about, f"QuickBooks shows {named}, and {domain.money(x['amount_cents'])} ({x['reference']}){of} is recorded here. "
-                           "If they are one payment, take that one off, then sync again. If they are two, record this one with Record a payment.")
+                           f"If they are one payment, take that one off, then {then}. If they are two, record this one with Record a payment.")
         if by_hand:
             by_hand = by_hand[1]
             # Keyed in here and entered in QuickBooks too: one payment. It takes the QuickBooks
@@ -695,14 +709,17 @@ def apply_payments(state: dict[str, Any], payments: list[dict[str, Any]], actor:
         # its own QuickBooks payment by now, so this is another with the same check number.
         standing = [x for x in gone if not x.get("again_at")]
         typed = _by_hand(inv, seen, standing, "number") or _by_hand(inv, seen, gone, "number") if sure else _by_hand(
-            inv, seen, standing, *(("maybe", "day", "other", "far") if turn == "rest" else ("day",)), alike=alike, within=days)
-        if typed:
+            inv, seen, standing, *(("maybe", "day", "other", "far", "late") if turn == "rest" else ("day",)), alike=alike, within=days)
+        # Typed in on another pay app of the client's: a wrong pay app, or a part of a split check.
+        # Its number says more than a guess at one taken off.
+        like = None if sure or not typed and turn != "rest" else domain.recorded_like(state, job, inv["id"], seen, skip=("id", "maybe", "amount", "day", "other", "far", "late"))
+        if like and turn != "rest":
+            return False
+        if typed and not like:
             typed[1].pop("again_at", None), typed[1].pop("again_id", None)
             return left_off(typed[1], cents, sure)
         if turn != "rest":
             return False
-        # Typed in on another pay app of the client's: a wrong pay app, or a part of a split check.
-        like = domain.recorded_like(state, job, inv["id"], seen, skip=("id", "maybe", "amount", "day", "other", "far"))
         if like:
             x, other = like[3], like[2].get("number")
             return problem(inv["qbo"], pid, about, f"QuickBooks shows {named}, and {x['reference']} for the same amount is recorded on {other} here. "
@@ -712,10 +729,22 @@ def apply_payments(state: dict[str, Any], payments: list[dict[str, Any]], actor:
             return problem(inv["qbo"], pid, about, f"{domain.money(cents)} was paid on it in QuickBooks, but it is back to a draft for revision. Send it again, then sync again.")
         if not open_now:
             # Paid already, by another payment or the one that replaced it: one more is said, not dropped.
-            return problem(inv["qbo"], pid, about, f"QuickBooks shows another {named} paid on it, and nothing is owed on it here.")
+            return problem(inv["qbo"], pid, about, f"QuickBooks shows another {named} paid on it, and nothing is owed on it here. If something recorded on it here is wrong, take it off, then sync again.")
         if credit:
             return problem(inv["qbo"], pid, about, f"QuickBooks shows {named} paid on it, and {domain.money(credit)} of that payment was a credit, not money in. "
                            f"Record what came in on it with Record a payment. {domain.money(total - domain.qbo_recorded(state, pid))} of the payment is not recorded yet.")
+        owed = inv["amount_cents"] - sum(x["amount_cents"] for x in live)
+        if live and cents > owed and not domain.job_money(job)["refund_owed_cents"]:
+            return problem(inv["qbo"], pid, about, f"QuickBooks shows {named} paid on it, and only {domain.money(owed)} is still owed on it here. If something recorded on it here is wrong, take it off, then sync again.")
+        if not several:
+            # Its number on another pay app of the job with another amount: typed wrong, or a part of it.
+            apps = {i["id"]: i.get("number") or "" for i in job["invoices"]}
+            part = next((x for x in job.get("payments", []) if not x.get("qbo_payment_id") and x.get("invoice_id") != inv["id"]
+                         and domain.same_payment(seen, domain.pay_facts(x, pay_app=apps.get(x.get("invoice_id"), ""))) == "amount"), None)
+            if part:
+                other = apps.get(part["invoice_id"])
+                return problem(inv["qbo"], pid, about, f"QuickBooks shows {named}, and {domain.money(part['amount_cents'])} ({part['reference']}) is recorded on {other} here. "
+                               f"If it is one payment, take it off {other}, then sync again. If they are two, record this one with Record a payment.")
         ref = number or f"QBO {pid}"
         if several:
             ref = f"{ref} {inv['number']}"
