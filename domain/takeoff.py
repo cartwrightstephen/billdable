@@ -84,13 +84,11 @@ def payment_recorded_again(state: dict[str, Any], job: dict[str, Any], payment: 
             again(gone)
 
 
-def ask_same_payment(like: tuple[str, dict[str, Any], dict[str, Any], dict[str, Any]]) -> None:
-    """Stop and ask whether the payment recorded (samepay.recorded_like) is this one; the page sends
+def ask_same_payment(money: dict[str, Any]) -> None:
+    """Stop and ask whether the money recorded (samepay.recorded_money) is this payment; the page sends
     it again with separate once a person says they are two."""
     import domain
-    _how, _job, inv, p = like
-    said = f"{domain.money(p['amount_cents'])} ({p['reference']}) of {domain._day_words(str(p.get('matched_at') or '')[:10])} is already recorded on {inv.get('number')}."
-    raise domain.GateError(f"{said} Record this one too only if it is another payment.", extra={"same_payment": True})
+    raise domain.GateError(f"{domain.money_words(money)}. Record this one too only if it is another payment.", extra={"same_payment": True})
 
 
 def qbo_recorded(state: dict[str, Any], pid: str) -> int:
@@ -474,16 +472,17 @@ def record_payment_again(state: dict[str, Any], job_id: str, payment_id: str, ac
     ref = str(seen.get("number") or "") if gone.get("qbo_by_day") or str(gone["reference"]).startswith("manual-") else gone["reference"]
     cents, day = seen.get("cents") or gone["amount_cents"], seen.get("day") or ("" if gone.get("undated") else str(gone.get("matched_at") or "")[:10])
     facts = domain.pay_facts(ref=ref, cents=cents, day=day, qbo_id=gone.get("qbo_payment_id"), pay_app=gone.get("number") or "")
-    like = domain.recorded_like(state, job, gone["invoice_id"], facts, skip=("id",))
+    like = domain.recorded_like(state, job, gone["invoice_id"], facts, "typed", ("ask",))
     if like:
-        how, _job, inv, p = like
+        how, money = like
+        inv, p = money["app"], money["payment"]
         whole = bool(p.get("qbo_payment_id")) and p.get("qbo_total_cents") == p["amount_cents"]
         # The same check: on this pay app, or all of it on another as QuickBooks has it. A check typed
         # on two pay apps can be one split in two equal parts, so that is asked.
         if how == "number" and (p.get("invoice_id") == gone["invoice_id"] or whole):
             raise domain.GateError(f"This check is already recorded on {inv.get('number')} as {p['reference']}. Take that one off first if this is the one to keep.")
         if not separate:
-            ask_same_payment(like)
+            ask_same_payment(money)
     whole = seen.get("total_cents") or gone.get("qbo_total_cents")
     if whole and gone.get("qbo_payment_id"):
         # Another part of it can be recorded since: never more than QuickBooks shows in all.

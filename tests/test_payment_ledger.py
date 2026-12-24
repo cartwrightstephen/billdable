@@ -49,6 +49,7 @@ class Ledger(unittest.TestCase):
             for inv in job["invoices"]:
                 self.apps.append((job, inv))
                 inv["qbo"] = {"invoice_id": str(900 + len(self.apps))}
+                inv["sent_on"] = (date(2026, 7, 21) + timedelta(days=30 * len(self.apps))).isoformat()   # a month apart, before its own check
         self.client = self.state["payers"][0]["name"]
 
     def number(self, n):
@@ -87,7 +88,7 @@ class Ledger(unittest.TestCase):
         to = picked or row
         job = next(j for j in self.jobs if j["id"] == to["job_id"])
         domain.match_payment(self.state, job["id"], row["amount_cents"], row["ref"], "Ana", invoice_id=to["invoice_id"], received_on=row["date"], qbo_payment_id=row.get("qbo_id"),
-                             qbo_total_cents=row.get("qbo_total_cents"), separate=bool(picked and row.get("told")), not_asked=("other", "far", "late"))
+                             qbo_total_cents=row.get("qbo_total_cents"), separate=bool(picked and row.get("told")), path="apply")
         if picked and row.get("qbo_id"):
             job["payments"][-1]["qbo_chosen"] = True
         return job["payments"][-1]
@@ -265,6 +266,157 @@ class FourthReviewTests(Ledger):
         self.assertEqual(self.sync(self.qb("1", "2207", "2026-10-05", (0, FULL)))["problems"], [])
 
 
+class FifthReviewTests(Ledger):
+    """Money held twice by another door: typed on the next pay app, retainage, and earlier pay apps."""
+
+    def asks(self, run):
+        with self.assertRaises(domain.GateError) as said:
+            run(False)
+        self.assertTrue(said.exception.extra.get("same_payment"), said.exception)
+        return str(said.exception)
+
+    # 1. Typed again on the next pay app.
+    def test_one_already_recorded_and_typed_on_the_other_pay_app_is_asked_about(self):
+        for jobs in (1, 2):
+            for first in ("sync", "file", "typed"):
+                for ref in ("", "ACH", "check", "2270", "2207", "2307", "227"):
+                    with self.subTest(jobs=jobs, first=first, ref=ref):
+                        self.start(3 - jobs, jobs)
+                        if first == "sync":
+                            self.sync(self.qb("1", "2207", "2026-10-06", (0, FULL)))
+                        elif first == "typed":
+                            self.type(0, FULL, "2207", "2026-10-06")
+                        else:
+                            self.record(self.rows(("2026-10-06", "2207", FULL, self.number(0)))[0])
+                        self.assertIn(f"$3,600.00 (2207) of Oct 6, 2026 is already recorded on {self.number(0)}", self.asks(lambda sep: self.type(1, FULL, ref, "2026-10-07", sep)))
+                        self.type(1, FULL, ref, "2026-10-07", separate=True)
+                        self.assertEqual(self.held(), [FULL, FULL])
+
+    def test_two_checks_in_one_week_and_next_months_are_not_asked_about(self):
+        for ref, day in (("2208", "2026-10-06"), ("8834", "2026-10-08"), ("ACH", "2026-11-05"), ("", "2026-11-05"), ("2270", "2026-11-05")):
+            with self.subTest(ref=ref, day=day):
+                self.start(2)
+                self.type(0, FULL, "2207", "2026-10-06"), self.type(1, FULL, ref, day)
+                self.assertEqual(self.held(), [FULL, FULL])
+
+    # 2. Typed on the wrong pay app, and QuickBooks has it on the right one.
+    def test_the_sync_says_one_typed_on_the_wrong_pay_app(self):
+        for typed, ref in (("", ""), ("ACH", "ACH"), ("ACH", "2207"), ("", "2207"), ("2270", "2207"), ("2207", "2207")):
+            with self.subTest(typed=typed, ref=ref):
+                self.start(2)
+                self.type(1, FULL, typed, "2026-10-06")
+                check = self.qb("1", ref, "2026-10-06", (0, FULL))
+                (said,) = self.sync(check)["problems"]
+                self.assertIn(f"If it is one payment, take it off {self.number(1)}, then sync again. If they are two, record this one with Record a payment.", said["error"])
+                self.assertEqual(self.held(), [0, FULL])
+                self.off(1)
+                self.assertEqual((self.sync(check)["problems"], self.held()), ([], [FULL, 0]))
+
+    def test_two_real_payments_quickbooks_shows_are_recorded_with_no_word(self):
+        for ref in ("ACH", ""):   # the other pay app is paid, so its payment is never given its QuickBooks id
+            for typed in ("ACH", ""):
+                with self.subTest(ref=ref, typed=typed):
+                    self.start(2)
+                    self.type(1, FULL, typed, "2026-10-06")
+                    report = self.sync(self.qb("1", ref, "2026-10-06", (0, FULL)), self.qb("2", ref, "2026-10-06", (1, FULL)))
+                    self.assertEqual((report["problems"], self.held()), ([], [FULL, FULL]))
+
+    # 3. Retainage recorded with Record retainage paid.
+    def with_retainage(self, ref="2230", cents=FULL):
+        self.start(2)
+        job = new_job(self.state, contract=9_000_000, retainage=10, name="Oak bath")
+        domain.record_progress(self.state, job["id"], 4_000_000)
+        big = send_open(self.state, job)
+        domain.match_payment(self.state, job["id"], big["amount_cents"], "1001", "Ana", invoice_id=big["id"], received_on="2026-04-01")
+        big["sent_at"] = "2026-03-01T15:00:00+00:00"
+        self.clock.at = self.clock.at.fromisoformat("2026-10-08T15:00:00+00:00")
+        domain.record_retainage_payment(self.state, job["id"], cents, ref, "Ana")
+        return job
+
+    def test_retainage_recorded_is_known_to_every_path(self):
+        self.with_retainage()
+        for row in (*self.rows(("2026-10-06", "2230", FULL, "")), *self.read(self.qb("1", "2230", "2026-10-06", total=FULL))):
+            self.assertEqual((row["status"], row["invoice_id"]), ("already recorded", None), row["reason"])
+            self.assertIn("is already recorded as retainage on Oak bath", row["reason"])
+        for ref in ("", "ACH", "2203"):
+            (row,) = self.rows(("2026-10-06", ref, FULL, ""))
+            self.assertEqual((row["status"], row["told"]), ("no match", True), row["reason"])
+            self.assertIn("is already recorded as retainage on Oak bath", row["reason"])
+        for ref in ("2230", "", "ACH"):
+            self.assertIn("$3,600.00 (2230), entered Oct 8, 2026, is already recorded as retainage on Oak bath", self.asks(lambda sep: self.type(1, FULL, ref, "2026-10-06", sep)))
+        (said,) = self.sync(self.qb("1", "2230", "2026-10-06", (1, FULL)))["problems"]
+        self.assertIn("take it off the retainage there, then sync again", said["error"])
+        job = self.jobs[-1] if self.jobs[-1]["name"] == "Oak bath" else next(j for j in self.state["jobs"] if j["name"] == "Oak bath")
+        domain.take_off_retainage(self.state, job["id"], job["retainage_payments"][0]["id"], "Recorded on the wrong job", "Sam")
+        self.assertEqual((self.sync(self.qb("1", "2230", "2026-10-06", (1, FULL)))["problems"], self.held()), ([], [0, FULL]))
+
+    def test_retainage_with_no_number_reads_well_and_two_jobs_each_keep_theirs(self):
+        first = self.with_retainage("")
+        self.assertIn("$3,600.00, entered Oct 8, 2026, is already recorded as retainage on Oak bath", self.asks(lambda sep: self.type(1, FULL, "", "2026-10-06", sep)))
+        other = new_job(self.state, contract=9_000_000, retainage=10, name="Fir deck")
+        domain.record_progress(self.state, other["id"], 4_000_000)
+        big = send_open(self.state, other)
+        domain.match_payment(self.state, other["id"], big["amount_cents"], "1002", "Ana", invoice_id=big["id"], received_on="2026-04-01")
+        self.assertIn("as retainage on Oak bath", self.asks(lambda sep: domain.record_retainage_payment(self.state, other["id"], FULL, "", "Ana", separate=sep)))
+        domain.record_retainage_payment(self.state, other["id"], FULL, "", "Ana", separate=True)
+        self.assertEqual(first["retainage_payments"][0]["id"], other["retainage_payments"][0]["id"], "ids are each job's own")
+        rows = self.rows(("2026-10-06", "", FULL, ""), ("2026-10-07", "", FULL, ""))
+        self.assertEqual({r["reason"].split(" as retainage on ")[1].split(".")[0] for r in rows}, {"Oak bath", "Fir deck"})
+
+    # 4. Earlier pay apps with no date paid, or as totals to date.
+    def moved_in(self, summary, paid_on, sent="2026-09-01"):
+        self.start(1)
+        self.state["jobs"].clear(), self.apps.clear()
+        job = new_job(self.state, contract=4_000_000, retainage=10)
+        self.jobs, self.job, self.id = [job], job, job["id"]
+        n = 2 if summary else 1
+        body = {"number": str(n), "period_to": "2026-07-31", "paid": str(FULL * n // 100), "paid_on": paid_on, "lines": {"contract": {"to_date": str(4000 * n)}}}
+        domain.import_earlier_payapps(self.state, job["id"], {"summary": body} if summary else {"payapps": [body]}, "Ana")
+        domain.record_sov_progress(self.state, job["id"], {job["sov"]["lines"][0]["id"]: f"0.{n + 1}"})
+        send_open(self.state, job)
+        inv = job["invoices"][-1]
+        inv["sent_on"], inv["qbo"] = sent, {"invoice_id": "901"}
+        self.apps.append((job, inv))
+        return inv
+
+    def test_an_old_check_is_never_ticked_on_the_next_pay_app(self):
+        for summary in (False, True):
+            for paid_on in ("", "2026-08-10"):
+                for days in (["2026-08-05"], ["2026-08-31"], ["2026-09-05"], ["2026-07-05", "2026-08-05"]):
+                    if days == ["2026-08-31"] and paid_on and not summary or days == ["2026-09-05"] and paid_on:
+                        continue   # weeks after the day it was paid
+                    with self.subTest(summary=summary, paid_on=paid_on, days=days):
+                        inv = self.moved_in(summary, paid_on)
+                        self.assertEqual(inv["amount_cents"], FULL)
+                        for row in self.rows(*[(day, str(2101 + k), FULL, "") for k, day in enumerate(days)]):
+                            self.assertIsNone(row["invoice_id"], row["reason"])
+                            self.assertIn(inv["id"], [c["invoice_id"] for c in row["candidates"]])
+
+    def test_later_draws_after_earlier_pay_apps_stay_ticked(self):
+        for summary in (False, True):
+            inv = self.moved_in(summary, "")
+            for day in ("2026-09-28", "2026-11-04"):
+                (row,) = self.rows((day, "2301", FULL, ""))
+                self.assertEqual((row["status"], row["number"]), ("match", inv["number"]), row["reason"])
+
+    def test_a_row_dated_before_its_pay_app_went_out_says_so(self):
+        self.start(1)
+        (row,) = self.rows(("2026-08-01", "2101", FULL, ""))
+        self.assertEqual((row["status"], row["invoice_id"]), ("no match", None))
+        self.assertIn(f"It is dated before {self.number(0)} was sent on Aug 20, 2026", row["reason"])
+        (row,) = self.rows(("2026-08-01", "2101", FULL, self.number(0)))
+        self.assertEqual(row["status"], "match", "it names it")
+
+    def test_a_row_that_names_its_pay_app_says_where_the_other_one_is(self):
+        self.start(2)
+        self.type(0, FULL, "ACH", "2026-10-05")
+        (row,) = self.rows(("2026-10-06", "2207", FULL, self.number(1)))
+        self.assertEqual((row["status"], row["number"]), ("match", self.number(1)))
+        self.assertIn(f"$3,600.00 (ACH) of Oct 5, 2026 is already recorded on {self.number(0)}. Untick this one if it is the same money.", row["reason"])
+        rows = self.rows(("2026-10-05", "ACH", FULL, self.number(0)), ("2026-10-06", "2207", FULL, self.number(1)))   # the file shows both
+        self.assertNotIn("Untick", rows[1]["reason"])
+
+
 class LedgerHistoryTests(Ledger):
     """Random months, against what really came in."""
 
@@ -272,12 +424,13 @@ class LedgerHistoryTests(Ledger):
         r = random.Random(seed)
         self.start(*r.choice(((3, 1), (2, 1), (2, 2))))
         checks, whose, log = [], {}, []   # whose: (job, payment id) -> the check it is
+        old = self.before(r)   # one the client paid that is no pay app's here to pay: {check}, always recorded
         for n in range(len(self.apps)):   # a draw a month, whole, short by $100 or a credit, or in two parts
             first = date(2026, 9, 6) + timedelta(days=30 * n + r.randint(-3, 3))
             for cents, credit, day in r.choice((((FULL, 0, 0),), ((FULL, 0, 0),), ((350_000, 0, 0),), ((350_000, 10_000, 0),), ((100_000, 0, 0), (100_000, 0, 16)), ((100_000, 0, 0), (260_000, 0, 10)))):
                 k = len(checks)
                 checks.append({"pid": str(70 + k), "ref": r.choice((str(2207 + 11 * k),) * 4 + ("ACH", "", "4471")), "day": (first + timedelta(days=day)).isoformat(), "n": n, "cents": cents, "credit": credit})
-        books = lambda c, linked=True: self.qb(c["pid"], c["ref"], c["day"], total=0) if not c["cents"] else self.qb(c["pid"], c["ref"], c["day"], *([(c["n"], c["cents"] + c["credit"])] if linked else []), **({"credit": c["credit"]} if linked else {"total": c["cents"]}))
+        books = lambda c, linked=True: self.qb(c["pid"], c["ref"], c["day"], total=c["cents"]) if not c["cents"] or c is old else self.qb(c["pid"], c["ref"], c["day"], *([(c["n"], c["cents"] + c["credit"])] if linked else []), **({"credit": c["credit"]} if linked else {"total": c["cents"]}))
         self.books = books
 
         def key(job, p):
@@ -287,6 +440,8 @@ class LedgerHistoryTests(Ledger):
             return next((c for c in checks if c["pid"] == p.get("qbo_payment_id")), None) if p.get("qbo_payment_id") and not p.get("qbo_by_day") else whose.get(key(job, p))
 
         def recorded(c):
+            if c is old:
+                return [(None, None)]
             return [(n, p) for n, (job, _i) in enumerate(self.apps) for p in self.on(n) if check_of(job, p) is c]
 
         def person(what, run, c, n):
@@ -311,7 +466,7 @@ class LedgerHistoryTests(Ledger):
                 ref = r.choice(WORDS + ((f"CHK {ref}", ref) if true else ()))
             elif how < .7 and true:
                 ref = r.choice((ref[:2] + ref[3] + ref[2], f"{ref}/88123"))
-            elif how < .8 and true and len(self.apps) > 1:   # its number, on the wrong pay app
+            if r.random() < .15 and len(self.apps) > 1:   # on the wrong pay app, its number, a word or nothing
                 n = r.choice([k for k in range(len(self.apps)) if k != n])
             if n == c["n"] and r.random() < .25:   # the form's own date, weeks later, or the check's
                 late = (date.fromisoformat(day) + timedelta(days=r.randint(8, 20))).isoformat()
@@ -326,20 +481,26 @@ class LedgerHistoryTests(Ledger):
 
         def imported(some):
             by_id, named = r.random() < .4, r.random() < .5
+            some = some + [old] * (old is not None and r.random() < .7)
             if by_id:
                 rows = [(x, c) for c in some for x in self.read(books(c, linked=named))]
                 again = self.read(*[books(c, linked=named) for c in some])
             else:
-                again = self.rows(*[(c["day"], c["ref"], c["cents"], self.number(c["n"]) if named else "") for c in some])
+                again = self.rows(*[(c["day"], c["ref"], c["cents"], self.number(c["n"]) if named and c is not old else "") for c in some])
             by_line = {id(x): (some[k] if not by_id else next(c for c in some if c["pid"] == x["qbo_id"])) for k, x in enumerate(again)}
             log.append(f"read {[c['pid'] for c in some]} by_id={by_id} named={named}")
             for x in again:
                 c = by_line[id(x)]
+                if c is old:
+                    self.assertIsNone(x["invoice_id"], f"seed {seed}: an old check is ticked: {x['reason']}\n{log}\n{c}")
+                    continue
                 open_now = self.apps[c["n"]][1]["status"] in domain.OPEN_FOR_PAYMENT
                 if x["invoice_id"]:
                     there = recorded(c)
-                    # A row naming an open pay app is taken at its word against a payment on another.
-                    self.assertFalse(there and not (named and open_now and all(n != c["n"] for n, _p in there)), f"seed {seed}: ticked, and it is recorded: {x['reason']}\n{log}\n{c}\n{there}")
+                    # A row naming an open pay app stays ticked, and says where the other one is: a person unticks it.
+                    if there and named and open_now and "Untick this one if it is the same money" in x["reason"]:
+                        continue
+                    self.assertFalse(there, f"seed {seed}: ticked, and it is recorded: {x['reason']}\n{log}\n{c}\n{there}")
                     if named or by_id and not there:
                         person(f"import {c['pid']}", lambda sep: self.record(x), c, next(n for n, (_j, i) in enumerate(self.apps) if i["id"] == x["invoice_id"]))
                     elif not there and x["invoice_id"] == self.apps[c["n"]][1]["id"]:   # its reader unticks one put on another pay app
@@ -357,7 +518,7 @@ class LedgerHistoryTests(Ledger):
             if r.random() < .25:
                 shown = [x for x in checks[:checks.index(c) + 1] if r.random() < .8]
                 log.append(f"sync {[x['pid'] for x in shown]}")
-                self.sync(*[books(x) for x in shown])
+                self.sync(*[books(x) for x in shown + [old] * (old is not None)])
             if r.random() < .15:   # changed in QuickBooks after it was linked here
                 known = [x for x in checks[:checks.index(c) + 1] if x["cents"] > 100_000 and not x["credit"] and any(p.get("qbo_payment_id") == x["pid"] for _n, p in recorded(x))]
                 x = r.choice(known) if known else None
@@ -373,7 +534,7 @@ class LedgerHistoryTests(Ledger):
         self.unfinished = []
         for _turn in range(5 * len(checks) + 5):
             shown = r.sample(checks, len(checks))
-            report = self.sync(*[books(c) for c in shown])
+            report = self.sync(*[books(c) for c in shown + [old] * (old is not None)])
             log.append(f"sync all: {[(x['number'], x['error']) for x in report['problems']]}")
             if not any(self.follow(x, checks, recorded, person, log, r) for x in r.sample(report["problems"], len(report["problems"]))):
                 left = [x for x in self.unfinished if not x[1].get("again_at") and not recorded(x[2])]
@@ -381,6 +542,28 @@ class LedgerHistoryTests(Ledger):
                     break
         self.assertEqual(self.held(), truth, f"seed {seed}:\n" + "\n".join(log) + f"\n{checks}\n{[(p['reference'], p['amount_cents'], p['matched_at'][:10], p.get('qbo_payment_id')) for n in range(len(self.apps)) for p in self.on(n)]}")
         return log
+
+    def before(self, r):
+        """Money of the client's already here that is no open pay app's: an earlier pay app, totals to date or
+        retainage, of the same amount as each draw. Its check, as the books have it, or None most of the time."""
+        what = r.choice(("",) * 4 + ("dated", "undated", "totals", "totals undated", "retainage"))
+        if not what:
+            return None
+        job = new_job(self.state, contract=9_000_000, retainage=10, name="Oak bath")
+        self.jobs.append(job)
+        check = {"pid": "60", "ref": r.choice(("2101", "ACH", "")), "day": "2026-08-05", "n": None, "cents": FULL, "credit": 0}
+        if what == "retainage":
+            domain.record_progress(self.state, job["id"], 4_000_000)
+            big = send_open(self.state, job)
+            domain.match_payment(self.state, job["id"], big["amount_cents"], "1001", "Ana", invoice_id=big["id"], received_on="2026-04-01")
+            check["day"] = (date(2026, 9, 1) + timedelta(days=r.randint(0, 60))).isoformat()
+            domain.record_retainage_payment(self.state, job["id"], FULL, r.choice((check["ref"], "ACH", "")), "Ana")
+            job["retainage_payments"][-1]["at"] = (date.fromisoformat(check["day"]) + timedelta(days=r.randint(0, 10))).isoformat() + "T15:00:00+00:00"
+        else:
+            n = 2 if what.startswith("totals") else 1
+            body = {"number": str(n), "period_to": "2026-07-31", "paid": str(FULL * n // 100), "paid_on": "" if what.endswith("undated") else "2026-08-07", "lines": {"contract": {"to_date": str(4000 * n)}}}
+            domain.import_earlier_payapps(self.state, job["id"], {"summary": body} if n == 2 else {"payapps": [body]}, "Ana")
+        return check
 
     def follow(self, said, checks, recorded, person, log, r):
         """Does what one line of the sync says, word for word. True when it was something to do."""
@@ -403,6 +586,13 @@ class LedgerHistoryTests(Ledger):
         names = re.search(r"\((.*?), (\w{3} \d+, \d{4})\)", text)
         c = shown_check(names)[0] if names and shown_check(names) else None
         x = re.search(r"and (?:\$[\d,.]+) \((.*?)\)(?: of \w{3} \d+, \d{4})? is recorded here", text)
+        if "If one of them is this payment, take that one off" in text:
+            mine = [(k, p) for k, p in (recorded(c) if c else []) if f"({p['reference']}) of {domain._day_words(p['matched_at'][:10])}" in text and (k == n or f"on {self.number(k)}" in text)]
+            log.append(f"follow: {'one' if mine else 'none'} {text}")
+            if not mine:
+                return not recorded(c) and person("record this one", lambda sep: self.type(n, c["cents"], c["ref"], c["day"], sep), c, n)
+            self.off(*mine[0])
+            return "then sync again" in text or person("record it", lambda sep: self.type(n, c["cents"], c["ref"], c["day"], sep), c, n)
         if "If they are one payment, take that one off" in text:
             p = there(x[1])
             one = any(q is p for _n, q in recorded(c))
@@ -417,17 +607,21 @@ class LedgerHistoryTests(Ledger):
         if "use Record it again under Payments" in text:
             if recorded(c):
                 return False
-            gone = next(p for p in job["payments_taken_off"] if p.get("qbo_payment_id") == c["pid"] and not p.get("again_at"))
+            gone = next(p for p in job["payments_taken_off"] if p.get("qbo_payment_id") == c["pid"] and not p.get("again_at") and f"({p['reference']})" in text and p["invoice_id"] == inv["id"])
             log.append(f"follow: {text}")
             return person("again", lambda sep: domain.record_payment_again(self.state, job["id"], gone["id"], "Sam", separate=sep), c, n)
-        if "for the same amount is recorded on" in text:
-            ref, other = re.search(r"and (.*?) for the same amount is recorded on (\S+) here", text).groups()
+        at = re.search(r"and (?:(.*?) for the same amount|\$[\d,.]+ \((.*?)\)(?: of \w{3} \d+, \d{4})?) is recorded on (\S+) here\. If it is one payment, take it off", text)
+        if at:
+            ref, other = at[1] or at[2], at[3]
             at = next(k for k, (j, i) in enumerate(self.apps) if i["number"] == other and any(p["reference"] == ref for p in self.on(k)))
             p = there(ref, at)
             log.append(f"follow: {text}")
             if any(q is p for _n, q in recorded(c)):
                 self.off(at, p)
                 return True
+            return not recorded(c) and person("record this one", lambda sep: self.type(n, c["cents"], c["ref"], c["day"], sep), c, n)
+        if "If it is one payment, leave it as it is." in text or "take it off the retainage there" in text:
+            log.append(f"follow: {text}")
             return not recorded(c) and person("record this one", lambda sep: self.type(n, c["cents"], c["ref"], c["day"], sep), c, n)
         if "If something recorded on it here is wrong, take it off" in text:
             wrong = [p for p in self.on(n) if not any(any(q is p for _n, q in recorded(k)) and k["n"] == n for k in checks)]
