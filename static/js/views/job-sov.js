@@ -3,13 +3,14 @@ import { esc, unesc, money, fmtDate, commaProblem } from "../format.js";
 import { mayTake } from "../jobs.js";
 import { sovMilli, lumpDone, sovCents, sovBp, sovExtend, sovMarkup, fmtQty, blankSovLine, sovLineProblem, sovFixedNote, sovPeriodHtml, sovLostLines, progressEstimate, progressEstimateHtml } from "../sov.js";
 import { postJson, sendFile } from "../net.js";
-import { askConfirm, focusAfterDraw } from "../dom.js";
+import { askConfirm, focusAfterDraw, savingAttrs } from "../dom.js";
+import { whileSaving, savesForm, isGoing } from "../saving.js";
 import { field, formValues, formErrorLine, refuseForm, refuseCommas, clearForm } from "../forms.js";
 import { termText } from "../terms.js";
 import { state, formOpen, onSessionEnd, currentView, currentJobId } from "../state.js";
 import { perms, post, toast, render, nav } from "../app-core.js";
 import { qtyImportForJob } from "./data.js";
-import { takeRead, sheetHtml, columnsParam, offerFrom, offerHtml, carryFrom, carryBlocked, readBefore, billedOn, MAX_SHEET_FILE } from "../sovfile.js";
+import { takeRead, sheetHtml, columnsParam, offerFrom, offerStill, offerHtml, carryFrom, carryBlocked, readBefore, billedOn, MAX_SHEET_FILE } from "../sovfile.js";
 import { carryEarlier } from "./job-payapp-core.js";
 import { keepsForm, plain, startTyped, saveTyped, dropTyped, isLive, isArriving, typedFor, pickedUp, putBackSafely, texts, rowsOf, mapOf, textOf, lostState, typedSent, keepAside, dropAside } from "../typed.js";
 import { typedLineHtml, typedWaitingHtml, typedGoneHtml, looseHtml } from "../typedline.js";
@@ -137,7 +138,7 @@ function sovEditorHtml(j) {
       <div class="money-row"><span class="label">Contract</span><span>${money(j.contract_cents)}</span></div>
     </div>
     <div class="form-inline">
-      <button class="btn" data-action="sov-save" data-id="${j.id}">Save schedule</button>
+      <button class="btn" data-action="sov-save" data-id="${j.id}">${isGoing("sov") ? "Saving…" : "Save schedule"}</button>
       ${mayTake("edit", perms()) ? `<button class="btn secondary" data-action="sov-save-contract" data-id="${j.id}" hidden>Save and change the contract</button>` : ""}
       <button class="btn secondary" data-action="sov-cancel">Cancel</button>
     </div>`;
@@ -202,7 +203,7 @@ export function sovCardHtml(j, open = true) { const typed = typedSovHtml(j); pic
 function sovCard(j, open) {
   const v = j.sov_view || {};
   if (sovDraft && sovDraft.jobId === j.id) {
-    return `<div class="card" id="sov-card"><h2>Schedule of values</h2>${sovEditorHtml(j)}</div>`;
+    return `<div class="card" id="sov-card"${savingAttrs(isGoing("sov"))}><h2>Schedule of values</h2>${sovEditorHtml(j)}</div>`;
   }
   const fold = (body) => `<details class="card sov-file" id="sov-card" data-more="job-sov"${open || (sovCorrecting && sovCorrecting.jobId === j.id) || (sovOffer && sovOffer.jobId === j.id) ? " open" : ""}>
     <summary><h2>Schedule of values</h2><span class="sub">${sovSummary(v)}</span></summary>${body}</details>`;
@@ -301,7 +302,9 @@ async function sovRead(source, { sheet = "", columns = "" } = {}) {
   focusAfterDraw(() => document.getElementById("sov-read-said"));
 }
 
+savesForm("sov", { card: "#sov-card", button: '[data-action="sov-save"]', words: () => "Save schedule" });
 async function sovSave(jobId, updateContract) {
+  if (isGoing("sov")) return;
   if (refuseCommas('[data-sov-field="quantity"], [data-sov-field="rate"], [data-sov-field="op_pct"]')) return;
   const t = sovDraftTotals();
   if (t.noPrice && t.noPrice === t.bad) { toast(t.noPrice === 1 ? "One line needs a price. Enter its unit rate, then save." : `${t.noPrice} lines need a price. Enter their unit rates, then save.`); return; }
@@ -314,15 +317,20 @@ async function sovSave(jobId, updateContract) {
   if (lost.length && !(await askConfirm(`These lines are being replaced, and what is recorded on them is discarded: ${lost.map(l => `${unesc(l.description)} ${unesc(lineQty(l, l.done_milli))} (${money(l.to_date_cents)})`).join("; ")}.`, "Replace the lines", true))) return;
   const draftBefore = (j.sov_view || {}).open_draft;
   const draft = sovDraft;   // Cancel, or another job's schedule, may come before the answer
-  typedSent("sov", "sent");
-  const r = await post(`/api/jobs/${jobId}/sov`, { lines, op_pct: draft.op_pct, update_contract: !!updateContract });
-  if (sovDraft === draft) typedSent("sov", r && r.ok ? "saved" : !r || r.data.first_saved || r.data.still_saving ? "lost" : r.status === 409 ? "sure" : r.status < 500 ? "no" : "lost");
+  const body = { lines, op_pct: draft.op_pct, update_contract: !!updateContract };
+  const r = await whileSaving("sov", async (save) => {
+    typedSent(save.mark, "sent");
+    const got = await post(`/api/jobs/${jobId}/sov`, body, { mine: () => save.mine() && currentView === "job" && currentJobId === jobId, ended: () => save.ended, what: `the schedule of values for ${unesc(j.name)}` });
+    typedSent(save.mark, got && got.ok ? "saved" : !got || got.data.first_saved || got.data.still_saving ? "lost" : got.status === 409 ? "sure" : got.status < 500 ? "no" : "lost");
+    return got;
+  }, () => sovDraft === draft);
   if (r && r.ok) {
     const saved = state.jobs.find(x => x.id === jobId);
-    setOffer(jobId, saved ? offerFrom(draft, sent, saved) : null);
+    // Billed work offered from an earlier read stays, until it is entered or put off, unless this save has its own.
+    if (saved) setOffer(jobId, offerFrom(draft, sent, saved) || offerStill(offerWaiting(jobId), saved));
     if (sovDraft === draft) sovDraft = null;
     render();
-    if (sovOffer) focusAfterDraw(() => document.getElementById("sov-offer"));
+    if (sovOffer && sovOffer.jobId === jobId && billedOn(draft)) focusAfterDraw(() => document.getElementById("sov-offer"));
     if (draftBefore && saved && !(saved.sov_view || {}).open_draft) toast(`${draftBefore.number} comes back when you enter quantities on the new lines.`);
   }
 }
@@ -530,8 +538,13 @@ function keptIsSaved(entry, j) {
 }
 
 // The offer to carry billed work is kept too (typed.js keepAside): it is made once, right after the save.
+function offerWaiting(jobId) {
+  if (sovOffer && sovOffer.jobId === jobId) return sovOffer;
+  const entry = typedFor("sovoffer", unesc(jobId));
+  return entry && Array.isArray(entry.data.lines) && entry.data.lines.every(l => l && typeof l === "object") ? { ...entry.data, jobId } : null;
+}
 function setOffer(jobId, offer) {
-  sovOffer = offer;
+  if (offer || (sovOffer && sovOffer.jobId === jobId)) sovOffer = offer;   // another job's stays
   const j = state.jobs.find(x => x.id === jobId);
   if (offer) keepAside("sovoffer", unesc(jobId), `billed work on ${j ? unesc(j.name) : "a job"} not entered yet`, offer);
   else dropAside("sovoffer", unesc(jobId));
@@ -540,12 +553,11 @@ function pickUpOffer(j) {
   const slot = unesc(j.id), entry = typedFor("sovoffer", slot);
   if (!entry) return;
   if ((j.earlier_payapps || {}).count) { dropAside("sovoffer", slot); if (sovCarried === j.id) sovCarried = ""; return; }   // entered since
-  if (sovOffer || sovCarried === j.id) return;
+  if ((sovOffer && sovOffer.jobId === j.id) || sovCarried === j.id) return;
   putBackSafely("sovoffer", entry, () => {
-    const offer = { ...entry.data, jobId: j.id };
-    textOf(offer.name);
-    const ids = new Set(((j.sov_view || {}).lines || []).map(l => unesc(l.id)));
-    if (!textOf(offer.problem) && !rowsOf(offer.lines).every(l => ids.has(l.id))) offer.problem = "The schedule was changed since, so its billed figures no longer fit the lines.";
+    textOf(entry.data.name);
+    if (!textOf(entry.data.problem)) rowsOf(entry.data.lines);
+    const offer = offerStill({ ...entry.data, jobId: j.id }, j);
     offerHtml(offer, true);
     if (!offer.problem) carryFrom(offer, "to_date");
     sovOffer = offer;

@@ -153,6 +153,17 @@ export function offerFrom(draft, sent, job) {
   return offer;
 }
 
+// An offer made before, after the schedule was saved again: it stays while every line it was read for is still there with
+// room for what was billed on it, whatever the lines are called now. {problem} once it no longer fits.
+export function offerStill(offer, job) {
+  if (!offer || offer.problem) return offer || null;
+  const view = job.sov_view || {}, now = Object.fromEntries((view.lines || []).map(l => [unesc(l.id), l.scheduled_cents]));
+  const refuse = (problem) => ({ jobId: job.id, name: offer.name, problem });
+  if (view.op_bp) return refuse("Overhead and profit was added on top of the lines, and the sheet doesn't say what was billed on it.");
+  if (!offer.lines.every(l => l.id in now && Math.max(l.to_date_cents || 0, l.previous_cents || 0) <= now[l.id])) return refuse("The schedule was changed since, so its billed figures no longer fit the lines.");
+  return { ...offer, jobId: job.id };
+}
+
 // What the Earlier pay apps card is filled in with: which is "to_date" or "previous".
 export function carryFrom(offer, which) {
   const previous = which === "previous";

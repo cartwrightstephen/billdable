@@ -76,9 +76,9 @@ export async function inBatches(items, limit, fn, onDone = () => {}) {
 
 // A file (or text, sent as a .txt) as the raw body, its name in X-Filename, as the job record's
 // uploads and the contract reader take it. {ok, status, data}, like postJson; unsure: no answer came,
-// so it may be there. opts.form as postJson; opts.signal stops it.
-export async function sendFile(path, body, name, type = "", { form = "", signal } = {}) {
-  const send = typeof body === "string" ? null : sendOf(path, { form, what: fileKey(body) });
+// so it may be there. opts.form as postJson; opts.mark as sendOf; opts.signal stops it.
+export async function sendFile(path, body, name, type = "", { form = "", mark = null, signal } = {}) {
+  const send = typeof body === "string" ? null : sendOf(path, { form, mark, what: fileKey(body) });
   const number = askNumber();
   try {
     const res = await fetch(path, {

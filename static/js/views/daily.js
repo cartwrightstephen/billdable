@@ -13,15 +13,17 @@ import { recordFiles, saidHtml, sayDraftChange } from "./job-record.js";
 import { teamUsers } from "./jobs.js";
 import { checkFields } from "../validate.js";
 import { sendFile, ALREADY } from "../net.js";
+import { whileSaving, savesForm, isGoing } from "../saving.js";
+import { changeKept, typedFor, saveTyped } from "../typed.js";
 import { draftValue, clearForm, markClass, markHtml, formMarks, field, moneyField, formValues, formErrors, formDraft, refuseForm } from "../forms.js";
 import { termText } from "../terms.js";
 import { blankWords, dayWordsHtml, fillIn, pickLine, saidToSave, wordsFilling, wordsPicksHtml, answerJob } from "../daywords.js";
-import { askPageAgain, dropPages, fillPage, forgetPages, mayDropPages, pagesAgain, pagesToSave, pageSending, removePage, resumePages } from "../daypage.js";
+import { askPageAgain, dropPages, fillPage, forgetPages, mayDropPages, pagesAgain, pagesToSave, pagesGoWith, pagesBack, pageSending, removePage, resumePages } from "../daypage.js";
 import { state, onSessionEnd, currentView, teamData } from "../state.js";
-import { post, toast, render, emptyState, nav, setState, HIDDEN_TEXT_WORDS } from "../app-core.js";
-import { pickUpDay, typedDayHtml } from "../typedday.js";
+import { post, notSaved, toast, render, emptyState, nav, setState, HIDDEN_TEXT_WORDS } from "../app-core.js";
+import { pickUpDay, recordDay, typedDayHtml } from "../typedday.js";
 import { mayRecordAgain } from "../typedline.js";
-import { focusAfterDraw, askConfirm } from "../dom.js";
+import { focusAfterDraw, askConfirm, savingAttrs } from "../dom.js";
 
 // The New job record form starts on the job last used on this device (R2-07).
 const DAILY_JOB_KEY = "duracash-daily-job";
@@ -218,7 +220,7 @@ function sectionOpen(s) {
 // Progress photos and anything else to Other documents, each section opened (Yusuf, 10 Nov: the
 // drop area is on New job record only).
 export function stageRecordFiles(files) {
-  if (sending) { toast("The record is still saving. Add these files once it has saved."); return; }
+  if (isGoing("daily")) { toast("The record is still saving. Add these files once it has saved."); return; }
   const list = [...(files || [])];
   const images = list.filter(f => /^image\//.test(f.type || ""));
   const rest = list.filter(f => !/^image\//.test(f.type || ""));
@@ -331,7 +333,8 @@ export const views = {
     const ed = daily.editing && openJobs.some(x => x.id === daily.editing.jobId) ? daily.editing : null;
     // With something on the form, a job finished meanwhile leaves the job to be picked: what was
     // typed for it never moves to the only other open job by itself.
-    const last = esc(lastDailyJob());
+    // And the record on the page stays on its job when the job last used changes under it: in another tab, or by a late save.
+    const last = !ed && formDraft.daily && daily.on ? daily.on : esc(lastDailyJob());
     const gone = !ed && !!formDraft.daily && !!last && daily.on === last && !openJobs.some(x => x.id === last);
     const pick = ed ? ed.jobId : gone ? "" : defaultJobId(openJobs, last);
     if (!gone) daily.on = pick;
@@ -346,13 +349,13 @@ export const views = {
       <h1>${ed ? "Edit job record" : "New job record"}</h1>
       ${daily.saved ? `<p class="saved-result" role="status">Saved to <a href="${pathFor("job", daily.saved.jobId)}" data-action="open-job" data-id="${daily.saved.jobId}">${daily.saved.jobName}</a>: ${esc(daily.saved.words)}.${esc(daily.saved.added || "")}</p>` : ""}
       ${ed ? `<p class="sub">Changing the job record of ${fmtDate(ed.day)} on ${j ? j.name : "this job"}. Remove takes a row off; what has a file stays on the job records.</p>` : ""}
-      <div class="card" data-form-key="daily"${savingAttrs()}>
+      <div class="card" data-form-key="daily"${savingAttrs(isGoing("daily"))}>
         ${ed ? "" : typedDayHtml()}
         ${openJobs.length && !ed ? dayWordsHtml() : ""}
         ${ed && dailySaid(ed) ? saidHtml(dailySaid(ed)) : ""}
         ${openJobs.length ? `<div class="form-grid">
           <div><label for="daily-job">Job</label><select id="daily-job"${ed ? " disabled" : ""}><option value="">Pick a job…</option>${openJobs.map(o => `<option value="${o.id}"${o.id === pick ? " selected" : ""}>${o.name}</option>`).join("")}</select></div>
-          ${field({ form: "daily", name: "date", id: "daily-date", label: "Date", type: "date", value: ed ? ed.day : localDay(new Date()), attrs: `max="${localDay(new Date())}"` })}
+          ${field({ form: "daily", name: "date", id: "daily-date", label: "Date", type: "date", value: ed ? ed.day : recordDay(), attrs: `max="${localDay(new Date())}"` })}
           <div class="span-2${markClass("daily", "notes")}"><label for="daily-notes">Diary</label><textarea id="daily-notes" data-field="notes" rows="3" placeholder="Framing done on the east wall, inspector booked for Thursday">${esc(draftValue("daily", "notes"))}</textarea>${markHtml("daily", "notes", "daily-notes")}<span class="field-error" id="daily-notes-err">${errorOf("notes")}</span></div>
           ${field({ form: "daily", name: "weather", id: "daily-weather", label: "Weather", options: [["", "Not noted"], ...WEATHER.map(w => [w, w])] })}
           ${field({ form: "daily", name: "weather_note", id: "daily-weather-note", label: "Weather note (optional)", placeholder: "Rain until 10" })}
@@ -391,7 +394,7 @@ function recordEditView(ed, j) {
   return `
       <h1>Edit record</h1>
       <p class="sub">Changing ${esc(ed.label)} on ${j ? j.name : "this job"}.</p>
-      <div class="card" data-form-key="daily"${savingAttrs()}>
+      <div class="card" data-form-key="daily"${savingAttrs(isGoing("daily"))}>
         <div class="form-grid">${field({ form: "daily", name: "date", id: "daily-date", label: "Date", type: "date", value: ed.day || localDay(new Date()), attrs: `max="${localDay(new Date())}"` })}</div>
         ${RECORD_SECTIONS.filter(s => daily.open.has(s.key) || (s.key === "time_sheets" && ed.recordIds.time_sheets_0)).map(s => recordSectionHtml(s, j)).join("")}
         <div class="form-inline"><button class="btn" data-action="daily-save">${saveWords(ed)}</button>
@@ -474,24 +477,30 @@ function uploadKind(key, v) {
 }
 
 // Upload the picked files to the job one at a time (the importer's ?job=&file=1&for_job_record=1&kind=), keeping
-// each new record's id. Returns false if one didn't go up: it and the rest stay picked, what is
-// typed stays, and those already up aren't sent again.
-async function uploadDailyFiles(jobId, v) {
-  for (const key of Object.keys(daily.files)) {
-    while (daily.files[key].length) {
-      const f = daily.files[key][0];
-      if (f.size > MAX_UPLOAD_MB * 1024 * 1024) { toast(`Not saved: ${f.name} is larger than ${MAX_UPLOAD_MB} MB. What you typed is still here. Remove it or pick a smaller one, then save again.`); return false; }
+// each new record's id. Returns why if one didn't go up, else "": it and the rest stay picked, what is
+// typed stays, and those already up aren't sent again. s: the save (readyToSave), which may not be the form on the page
+// any more: its own lists follow it (typedday.js keeps them for a form left), and what the device keeps of it is told.
+async function uploadDailyFiles(s, save) {
+  const { files, v } = s;
+  for (const key of Object.keys(files)) {
+    for (const f of [...files[key]]) {
+      if (save.ended) return "";
+      if (f.size > MAX_UPLOAD_MB * 1024 * 1024) return `${f.name} is larger than ${MAX_UPLOAD_MB} MB. Remove it or pick a smaller one, then save again.`;
       // Sent again after no answer, a file that did go up is not added twice (sends.js).
-      const { ok, data, unsure } = await sendFile(`/api/import/file?job=${encodeURIComponent(unesc(jobId))}&file=1&for_job_record=1&kind=${encodeURIComponent(uploadKind(key, v))}`, f, f.name || "upload", "", { form: "daily" });
-      if (unsure) { toast(`Not saved: can't reach Duracash. What you typed and your files are still here. Save again when you're back online.`); return false; }
-      if (!ok) { toast(`Not saved: ${data.error || `${f.name} didn't upload.`} What you typed and your files are still here. Save again to retry.`); return false; }
+      const { ok, data, unsure } = await sendFile(`/api/import/file?job=${encodeURIComponent(unesc(s.job))}&file=1&for_job_record=1&kind=${encodeURIComponent(uploadKind(key, v))}`, f, f.name || "upload", "", { form: "daily", mark: save.mark });
+      if (unsure) return "can't reach Duracash. Save again when you're back online.";
+      if (!ok) return `${data.error || `${f.name} didn't upload.`} Save again to retry.`;
       // The answer names the record this upload made: someone else's upload is never taken for it.
-      (data.uploaded_record_ids || []).forEach(id => daily.uploaded.push({ key, name: f.name, record_id: id, kind: uploadKind(key, v) }));
-      daily.files[key].shift();
+      const up = (data.uploaded_record_ids || []).map(id => ({ key, name: f.name, record_id: id, kind: uploadKind(key, v) }));
+      if (!up.length) s.unnamed.push(f.name);
+      s.uploaded.push(...up);
+      if (files[key].includes(f)) files[key].splice(files[key].indexOf(f), 1);
+      if (save.mine()) { daily.uploaded.push(...up); saveTyped(); }
+      else changeKept(save.mark, d => ({ ...d, uploaded: [...(d.uploaded || []), ...up], files: (d.files || []).filter(n => n !== f.name) }));
       if (Array.isArray(data.jobs)) setState(data);
     }
   }
-  return true;
+  return "";
 }
 
 // The ticked boxes and the file pickers redraw the form; what is typed stays (forms.js).
@@ -514,7 +523,7 @@ if (typeof document !== "undefined" && document.addEventListener) document.addEv
   } else if (el.id === "daily-job" && currentView === "daily") {
     // Files already up are on the job they went to; they can't come along to another.
     if (daily.uploaded.length) { daily.uploaded = []; toast("The files already uploaded stay on the job they went to."); }
-    rememberDailyJob(el.value);
+    rememberDailyJob(el.value); daily.on = esc(el.value);
     if (daily.words.said.length) toast("Press Fill in the record again to read your words for this job.");
     daily.words.picks = []; daily.words.ask = null;
     render();
@@ -699,25 +708,9 @@ function freeRow(kind, base) {
   return n;
 }
 
-// A second tap while a save is going makes nothing more.
-let saving = false;
-// While it is on its way (photos can take minutes) the form can't be typed in: what was typed then
-// wasn't in the save, and went with the form once it was saved.
-let sending = false;
-const savingAttrs = () => (sending ? ' inert aria-busy="true"' : "");
-const saveWords = (ed) => (sending ? "Saving…" : ed ? "Save changes" : "Save job record");
-function setSending(on) {
-  if (sending === on) return;
-  sending = on;
-  const card = typeof document === "undefined" ? null : document.querySelector('[data-form-key="daily"]');
-  if (!card) return;
-  card.inert = on;
-  if (on) card.setAttribute("aria-busy", "true"); else card.removeAttribute("aria-busy");
-  const button = card.querySelector('[data-action="daily-save"]');
-  if (button) button.textContent = saveWords(daily.editing);
-  // Refused: the box with the error takes the cursor now that it can.
-  if (!on && button && (!document.activeElement || document.activeElement === document.body)) (card.querySelector('[aria-invalid="true"]') || button).focus({ preventScroll: true });
-}
+let asking = false;   // a second tap while Save is still asking something makes nothing more
+const saveWords = (ed) => (isGoing("daily") ? "Saving…" : ed ? "Save changes" : "Save job record");
+savesForm("daily", { card: '[data-form-key="daily"]', button: '[data-action="daily-save"]', words: () => saveWords(daily.editing) });
 
 // What this module's buttons do: ACTIONS[name](el, el.dataset.id, event), merged in views/index.js.
 export const actions = {
@@ -802,9 +795,15 @@ export const actions = {
   "daily-more": (el) => { daily.rows[el.dataset.kind] = Math.min(el.dataset.kind === "crew" ? 50 : 10, (daily.rows[el.dataset.kind] || 1) + 1); render(); },
   "daily-file-remove": (el) => { daily.files[el.dataset.kind].splice(+el.dataset.n, 1); render(); },
   "daily-save": async () => {
-    if (saving) return;
-    saving = true;
-    try { await saveRecord(); } finally { saving = false; setSending(false); }
+    if (asking || isGoing("daily")) return;
+    asking = true;
+    let s = null;
+    try { s = await readyToSave(); } finally { asking = false; }
+    const ed = s && s.ed;
+    if (s) await whileSaving("daily", async (save) => {
+      pagesGoWith(save, s.pages.map(p => p.file_id));
+      try { await saveRecord(s, save); } finally { pagesBack(save); }
+    }, ed ? () => currentView === "daily" && daily.editing === ed : null);
   },
 };
 
@@ -815,34 +814,60 @@ export function overScheduleText(data) {
   return `${lines.join(" ")} Only what is left is added to the schedule of values; the rest is kept on this record. Record it anyway?`;
 }
 
-async function saveRecord() {
+// The files that weren't put on the record, and the server's reason for each (domain/daily.py _NOT_ADDED).
+export function stayedWords(list) {
+  const gone = list.filter(x => x.reason === "gone").length, there = list.filter(x => x.reason !== "gone");
+  const files = (n) => (n === 1 ? "One file" : `${n} files`);
+  return (there.length ? ` ${files(there.length)} stayed on the job's records and ${there.length === 1 ? "isn't" : "aren't"} on this one: ${[...new Set(there.map(x => x.why || "filed already"))].join(", ")}.` : "")
+    + (gone ? ` ${files(gone)} ${gone === 1 ? "isn't" : "aren't"} on the job any more.` : "");
+}
+
+// Save was tapped: all of what is saved, or null when it can't be yet. Nothing after this reads the form: photos can take
+// minutes to go up, and another job's record may be on the page by then.
+async function readyToSave() {
+    if (!daily.editing) recordDay();
     const notes = document.querySelector("#daily-notes")?.value || "";
     const ed = daily.editing;
     const job = ed ? ed.jobId : document.querySelector("#daily-job")?.value;
-    if (!job) { toast("Pick a job."); document.querySelector("#daily-job")?.focus(); return; }
+    if (!job) { toast("Pick a job."); document.querySelector("#daily-job")?.focus(); return null; }
     const v = { ...formValues("daily"), notes };
     const users = teamUsers();
-    if (refuseForm("daily", checkFields(v, Object.fromEntries(Object.keys(v).filter(k => k.startsWith("ts_hours_")).map(k => [k, "hours"]))))) return;
-    if (!ed && wordsFilling()) { toast("Your words are still being read. Save again in a moment."); return; }
-    if (!ed && await saidToSave(v, "stop")) return;
-    if (!ed && pageSending()) { toast("The photo of the page is still being sent. Save again in a moment, or cancel it."); return; }
+    if (refuseForm("daily", checkFields(v, Object.fromEntries(Object.keys(v).filter(k => k.startsWith("ts_hours_")).map(k => [k, "hours"]))))) return null;
+    if (!ed && wordsFilling()) { toast("Your words are still being read. Save again in a moment."); return null; }
+    if (!ed && await saidToSave(v, "stop")) return null;
+    if (!ed && pageSending()) { toast("The photo of the page is still being sent. Save again in a moment, or cancel it."); return null; }
     const pages = ed ? [] : pagesToSave();
     const picked = pages.length || daily.uploaded.length || Object.values(daily.files).some(list => list.length);
-    if (ed && !ed.recordId && !notes.trim()) { refuseForm("daily", { notes: "Enter the diary entry." }); return; }
-    if (!notes.trim() && !picked && !recordEntries(v, [], ed, users).length) { toast("Write the diary entry, or add a document."); refuseForm("daily", { notes: "Write the diary entry, or add a document." }); return; }
-    if (!ed && !(await mayRecordAgain("daily"))) return;
+    if (ed && !ed.recordId && !notes.trim()) { refuseForm("daily", { notes: "Enter the diary entry." }); return null; }
+    if (!notes.trim() && !picked && !recordEntries(v, [], ed, users).length) { toast("Write the diary entry, or add a document."); refuseForm("daily", { notes: "Write the diary entry, or add a document." }); return null; }
+    if (!ed && !(await mayRecordAgain("daily"))) return null;
     // Remembered before saving: the save redraws the page, which picks the job last used.
     rememberDailyJob(job);
     // The day it says is part of what is saved: set now, so the same record sent again tomorrow, or after a reload, is the same one.
     if (!ed && v.date) (formDraft.daily ||= {}).date ||= v.date;
-    setSending(true);
-    if (!(await uploadDailyFiles(job, v))) { render(); return; }
     const j = state.jobs.find(x => x.id === job);
-    const body = dailyBody(v, j, daily.checked);
+    return { ed, job, j, name: j ? j.name : "", v, notes, users, pages, said: ed ? "" : await saidToSave(v),
+      checked: new Set(daily.checked), files: daily.files, uploaded: daily.uploaded.slice(), marks: { ...(formMarks.daily || {}) }, unnamed: [] };
+}
+
+// Its files, then the record itself. save: saving.js, whether the form is still the one on the page.
+async function saveRecord(s, save) {
+    const { ed, job, j, v, notes, users, pages, said } = s;
+    const what = `your job record for ${unesc(s.name)}`;
+    const aside = () => (s.unnamed.length ? ` ${s.unnamed.join(", ")} ${s.unnamed.length === 1 ? "is" : "are"} on the job's records, but ${s.unnamed.length === 1 ? "isn't" : "aren't"} attached to this one.` : "");
+    const why = await uploadDailyFiles(s, save);
+    if (save.ended) return;
+    if (why) {
+      const kept = !!save.mark && !!typedFor("daily", save.mark.slot);
+      toast((save.mine() ? `Not saved: ${why} What you typed and your files are still here.`
+        : notSaved(what, [`${why[0].toUpperCase()}${why.slice(1)}`, kept ? "What you typed is still on this device: open New job record on that job." : ""])) + aside());
+      render();
+      return;
+    }
+    const body = dailyBody(v, j, s.checked);
     // "Took photos of…" with no photo added isn't a progress photo; the Diary has the words.
-    const entries = recordEntries(v, daily.uploaded, ed, users).filter(e => !(e.section === "photos" && !(e.attachments || []).length && !e.record_id
-      && ((formMarks.daily || {})[`photos_note_${e.row}`] || {}).value === e.note));
-    const said = ed ? "" : await saidToSave(v);
+    const entries = recordEntries(v, s.uploaded, ed, users).filter(e => !(e.section === "photos" && !(e.attachments || []).length && !e.record_id
+      && (s.marks[`photos_note_${e.row}`] || {}).value === e.note));
     if (said) body.said = said;
     if (entries.length || ed) body.entries = entries;
     if (pages.length) body.pages = pages;
@@ -850,13 +875,24 @@ async function saveRecord() {
     body.today = localDay(new Date());   // the record's day is the person's own date, not the server's UTC one
     const path = ed && ed.recordId ? `/api/jobs/${job}/record-update/${encodeURIComponent(ed.recordId)}`
       : ed ? `/api/jobs/${job}/daily-record-edit/${encodeURIComponent(ed.dailyId)}` : `/api/jobs/${job}/daily-record`;
-    let r = await post(path, body, { formKey: "daily", quiet: true });
-    if (r && !r.ok && r.data && r.data.over_schedule) {
+    const opts = { formKey: "daily", quiet: true, mark: save.mark, mine: save.mine, ended: () => save.ended, what };
+    let r = await post(path, body, opts);
+    if (r && !r.ok && r.mine && r.data && r.data.over_schedule) {
       if (!(await askConfirm(overScheduleText(r.data), "Record anyway"))) return;
-      r = await post(path, { ...body, over_ok: true }, { formKey: "daily", quiet: true });
+      r = await post(path, { ...body, over_ok: true }, opts);
     }
     // A file that can't be filed comes off the form, so the next save doesn't meet it again.
-    if (r && r.data && r.data.stale_record_ids) { daily.uploaded = daily.uploaded.filter(u => !r.data.stale_record_ids.includes(u.record_id)); render(); }
+    if (r && r.data && r.data.stale_record_ids) {
+      const fine = (u) => !r.data.stale_record_ids.includes(u.record_id);
+      if (r.mine) { daily.uploaded = daily.uploaded.filter(fine); render(); }
+      else changeKept(save.mark, d => ({ ...d, uploaded: (d.uploaded || []).filter(fine) }));
+    }
+    if (r && !r.ok && s.unnamed.length) toast(`Not saved yet.${aside()}`);
+    if (r && r.ok && ed && !r.mine) {
+      if (daily.editing === ed) resetDaily();
+      toast(`${ed.recordId ? "Record" : "Job record"} changed.`);
+      return;
+    }
     if (r && r.ok && ed) {
       resetDaily(); clearForm("daily");
       nav("job", job);
@@ -865,21 +901,23 @@ async function saveRecord() {
     }
     if (r && r.ok) {
       const gone = Number(r.data.pages_gone) || 0;
-      resetDaily(pages.map(p => p.file_id)); clearForm("daily");   // saved: the form is empty for the next one, on the same job
+      const sentPages = pages.map(p => p.file_id);
+      if (r.mine) { resetDaily(sentPages); clearForm("daily"); }   // saved: the form is empty for the next one, on the same job
+      else forgetPages(sentPages);                                 // the form on the page is another record's
       const words = [savedWords(notes.trim(), entries), pages.length > gone ? `the photo of the page` : ""].filter(Boolean).join(", ");
       const name = j ? j.name : "";
       const last = (state.daily_records || []).filter(x => x.job_id === job).slice(-1)[0];
       const blocked = notes.trim() && last && last.quantities_not_applied;
       const sent = (body.sections || {}).quantities || [];
       const added = sent.length && !blocked ? (sent.every(q => q.to_date) ? " The job's % done to date is updated." : " Quantities added to the job's totals for the period.") : "";
-      daily.saved = { jobId: job, jobName: name, words, added };
+      if (r.mine) daily.saved = { jobId: job, jobName: name, words, added };
       render();
       // The record is kept even when its quantities couldn't be added (B5): say so plainly.
-      const stayed = (r.data.not_added || []).length;
-      if (r.data.repeated) toast(ALREADY);
-      else if (blocked) toast(`Saved. The quantities were not added to the schedule of values: ${unesc(last.quantities_not_applied)}`);
-      else if (gone) toast(`Job record saved to ${unesc(name)}, without the photo of the page: it had waited longer than a day. Add it again with Edit.`);
-      else if (stayed) toast(`Job record saved to ${unesc(name)}. ${stayed === 1 ? "One file" : `${stayed} files`} stayed on the job records as they were: someone else's, or filed already.`);
-      else toast(`Job record saved to ${unesc(name)}.${added}`);
+      const stayed = stayedWords(r.data.not_added || []);
+      if (r.data.repeated) toast(ALREADY + aside());
+      else if (blocked) toast(`Saved. The quantities were not added to the schedule of values: ${unesc(last.quantities_not_applied)}${aside()}`);
+      else if (gone) toast(`Job record saved to ${unesc(name)}, without the photo of the page: it had waited longer than a day. Add it again with Edit.${aside()}`);
+      else if (stayed) toast(`Job record saved to ${unesc(name)}.${stayed}${aside()}`);
+      else toast(`Job record saved to ${unesc(name)}.${added}${aside()}`);
     }
 }

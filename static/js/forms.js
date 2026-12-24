@@ -43,8 +43,8 @@ export function clearForm(key) {
   delete formFiles[key];
   delete formErrors[key];
   delete formMarks[key];
-  dropTyped(key);     // and what the device kept of it (typed.js)
   forgetSends(key);   // the next filling is another save (sends.js)
+  dropTyped(key);     // and what the device kept of it (typed.js)
 }
 
 // One labelled field. label, help, placeholder, value and option texts are raw text and

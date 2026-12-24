@@ -13,7 +13,7 @@ import { blankWords } from "./daywords.js";
 import { pagesFilled } from "./daypage.js";
 import { teamUsers } from "./views/jobs.js";
 import { daily, resetDaily, rememberDailyJob, lumpSum, OTHER_PERSON, SECTIONS, RECORD_SECTIONS } from "./views/daily.js";
-import { keepsForm, mayKeep, startTyped, isLive, isOpening, liveSlot, newSlot, typedList, pickedUp, putBackSafely, texts, rowsOf, mapOf, textOf } from "./typed.js";
+import { keepsForm, mayKeep, startTyped, isLive, isOpening, liveSlot, isSavingSlot, newSlot, typedList, pickedUp, putBackSafely, texts, rowsOf, mapOf, textOf } from "./typed.js";
 import { typedLineHtml, typedWaitingHtml, looseHtml } from "./typedline.js";
 
 // Other documents: the kinds whose words may stay on the device. Certified payroll, lien waivers and
@@ -31,6 +31,16 @@ const linesOf = (j) => Object.fromEntries((((j && j.sov_view) || {}).lines || []
 const files = new Map();   // slot -> the files picked on a form left since, for as long as the page is open
 onSessionEnd(() => files.clear());
 let typedOn = { slot: "", day: "" };   // the day the record on the page was begun: a page left open past midnight doesn't move it
+const dayNote = (day) => `The date is ${fmtDate(day)}. Change it if the record is for another day.`;
+// Date starts on that day, and on today while nothing is filled in. Something may just have been, on a page drawn before
+// midnight: its box is put right with it.
+export function recordDay() {
+  try { pack(); } catch (_) { /* as typed.js packed(): never the typing's problem */ }
+  const day = typedOn.day || localDay(new Date());
+  const box = document.getElementById("daily-date");
+  if (box && box.value && box.value !== day && !daily.editing && !(formDraft.daily || {}).date) { box.max = localDay(new Date()); box.value = day; }
+  return day;
+}
 
 function pack() {
   const draft = formDraft.daily || {};
@@ -40,7 +50,11 @@ function pack() {
   const hidden = (u) => (u.kind && !OTHER_KEPT.has(u.kind)) || (u.key.startsWith("other_") && isPrivate(u.key.slice(6)));
   const keepsKind = (name) => name.startsWith("other_kind_") && daily.uploaded.some(u => u.key === `other_${row(name)}`);
   const fields = Object.fromEntries(Object.entries(mayKeep("daily", draft)).filter(([name]) => row(name) === undefined || !isPrivate(row(name)) || keepsKind(name)));
-  if (!Object.entries(fields).some(([k, v]) => !NOT_WORK.test(k) && typed(v)) && !daily.uploaded.length) { typedOn = { slot: "", day: "" }; return null; }
+  if (!Object.entries(fields).some(([k, v]) => !NOT_WORK.test(k) && typed(v)) && !daily.uploaded.length) {
+    if (!Object.values(daily.files).some(list => list.length)) typedOn = { slot: "", day: "" };   // a picked photo begins it too
+    else if (!typedOn.day) typedOn = { slot: liveSlot("daily"), day: localDay(new Date()) };
+    return null;
+  }
   if (!typedOn.day || typedOn.slot !== liveSlot("daily")) typedOn = { slot: liveSlot("daily"), day: localDay(new Date()) };
   const before = pickedUp("daily") || {};
   const j = jobOf(unesc(daily.on));
@@ -115,7 +129,7 @@ export function dayAgainst(d, j, { today = localDay(new Date()), users = [] } = 
   }
   // The day it was typed on, not the day it is picked up again.
   if (!fields.date && d.today) fields.date = d.today;
-  if (fields.date && d.today && d.today !== today) notes.push(`The date is ${fmtDate(fields.date)}. Change it if the record is for another day.`);
+  if (fields.date && d.today && d.today !== today) notes.push(dayNote(fields.date));
   const known = new Set(Object.keys(lines));
   const picks = rowsOf(mapOf(d.words).picks).map(p => ({ ...p, candidates: rowsOf(p.candidates).filter(c => known.has(c.line_id)) })).filter(p => p.candidates.length);
   return { fields, marks, notes, loose, picks, open };
@@ -161,7 +175,7 @@ function fill(entry) {
   rememberDailyJob(d.job);
   daily.on = esc(d.job);
   typedOn = { slot: entry.slot, day: d.today || localDay(new Date()) };
-  if (now.open) putBackSends("daily", entry.sends);
+  if (now.open) putBackSends("daily", entry.slot, entry.sends);
   // The rows of a file already up keep the kind it went up as.
   for (const u of daily.uploaded) if (u.kind && /^other_\d+$/.test(u.key)) formDraft.daily[`other_kind_${u.key.slice(6)}`] ||= u.kind;
   const up = daily.uploaded.length, maybe = entry.sends.some(s => s.lost);
@@ -191,7 +205,7 @@ export function pickUpDay(last, openJobs) {
   // What an earlier form had ticked, open and picked is that form's: it waits with its words.
   const before = daily.slot;
   const hit = isOpening() && !formDraft.daily && (kept.find(e => e.data.job === last) || kept.find(e => e.data.job === unesc(defaultJobId(openJobs, esc(last)))));
-  if (before && (!hit || hit.slot !== before) && kept.some(e => e.slot === before)) {
+  if (before && (!hit || hit.slot !== before) && (kept.some(e => e.slot === before) || isSavingSlot("daily", before))) {
     files.set(before, daily.files);
     Object.assign(daily, { checked: new Set(), open: new Set(), photosDone: new Set(), rows: { co: 1, crew: 1 }, files: {}, uploaded: [] });
   } else if (hit && hit.slot === before) files.set(before, daily.files);
@@ -209,6 +223,11 @@ export function typedDayHtml() {
 keepsForm("daily", {
   pack,
   moved: (slot) => { daily.slot = typedOn.slot = slot; },
+  // Left open past midnight: said when the page is still on the day it was begun.
+  says: () => {
+    const now = localDay(new Date()), day = (formDraft.daily || {}).date || typedOn.day;
+    return !daily.editing && typedOn.day && typedOn.slot === liveSlot("daily") && typedOn.day !== now && day !== now ? dayNote(day) : "";
+  },
   saves: (path) => /^\/api\/jobs\/[^/]+\/daily-record$/.test(path),   // the job may be changed after a lost answer: still that save
   // The one on the page, if anything is typed in it, is kept as it is and waits its turn.
   open: (entry) => {
