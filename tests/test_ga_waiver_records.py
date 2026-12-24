@@ -169,7 +169,8 @@ class OneAfterAnother(unittest.TestCase):
         self.assertEqual(len(clock(state, job)), 1)
         said(state, job, "retainage", domain.local_today(), settled="replaced", kind="final", dated_on="2026-09-10")
         self.assertEqual(clock(state, job), [("2026-09-10", "2026-12-09")])
-        new = domain.job_view(state, job)["retainage_waivers"][-1]["id"]
+        new = domain.job_view(state, job)["retainage_waiver_list"][-1]["id"]
+        self.assertEqual(domain.job_view(state, job)["retainage_waivers"], job.get("retainage_waivers") or [], "the releases closeout lists, untouched")
         said(state, job, "retainage", domain.local_today(), id=new, settled="returned")
         self.assertEqual(clock(state, job), [])
         domain.record_retainage_payment(state, job["id"], 100_000, "all")

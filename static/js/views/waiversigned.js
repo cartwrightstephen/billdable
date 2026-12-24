@@ -11,7 +11,7 @@ const KINDS = [["interim", "Interim waiver (progress payment)"], ["final", "Fina
 const mayUse = () => may("waiver-signed") || can("send_waivers");   // profiles.JOB_ACTION_ALSO
 // What was said of the version about to go ("I have this" on its waiver), for the form that sends it.
 // One already with the client is another waiver: the next version starts blank.
-export const lastSaid = (target) => (((target && (target.waiver_list || target.retainage_waivers)) || []).filter(w => !w.went && w.answer && !w.ended).pop()) || {};
+export const lastSaid = (target) => (((target && (target.waiver_list || target.retainage_waiver_list)) || []).filter(w => !w.went && w.answer && !w.ended).pop()) || {};
 const kindOf = (kind) => (unesc(kind || "").includes("final") ? "final" : "interim");
 
 const f = (key, o) => field({ form: key, id: `${key}-${o.name}`, ...o });
@@ -40,7 +40,7 @@ function replacedFields(key, others) {
 // On a pay app that went (inv), or on the closeout documents for the retainage (inv null): each waiver by
 // itself, with what became of it, and a question for each version nobody has answered for.
 export function waiverSignedCardHtml(j, inv) {
-  const out = inv ? inv.waiver_out : j.retainage_waiver_out, list = (inv ? inv.waiver_list : j.retainage_waivers) || [], asks = (inv && inv.waiver_asks) || [];
+  const out = inv ? inv.waiver_out : j.retainage_waiver_out, list = (inv ? inv.waiver_list : j.retainage_waiver_list) || [], asks = (inv && inv.waiver_asks) || [];
   if (!j.waiver_georgia || !mayUse() || j.closed) return "";
   if (inv ? inv.waiver_out === undefined : !(j.money && j.money.retainage_open_cents > 0)) return "";
   const which = inv ? inv.id : "retainage";

@@ -505,7 +505,7 @@ def waiver_signed_view(state: dict[str, Any], job: dict[str, Any], out: dict[str
         elif book:   # a draft with an answer already, before it goes
             inv["waiver_list"] = listed(book)
     book, _ = _book(state, job, None)
-    out.update(waiver_georgia=True, retainage_waivers=listed(book), retainage_waiver_out=any(w["live"] for w in book))
+    out.update(waiver_georgia=True, retainage_waiver_list=listed(book), retainage_waiver_out=any(w["live"] for w in book))
 
 
 def ga_waiver_clocks(state: dict[str, Any], job: dict[str, Any]) -> list[dict[str, Any]]:
