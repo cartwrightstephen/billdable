@@ -206,11 +206,12 @@ def summary(job: dict[str, Any], invoice: dict[str, Any]) -> dict[str, int]:
 
 
 def render(company: dict[str, Any] | str, job: dict[str, Any], payer: dict[str, Any], invoice: dict[str, Any],
-           approvals: list[dict[str, Any]] | None = None, anchors: bool = False) -> bytes:
+           approvals: list[dict[str, Any]] | None = None, anchors: bool = False, notice: str = "") -> bytes:
     """`company` is the company record (name, address, phone, license) or, for older callers, its name.
     `approvals`: the signatures for the Approved by block (domain.signed_approvals); for_invoice
     passes them. `anchors`: the copy signed in DocuSign, with white anchor words on the contractor's
-    signature and date lines (docusign.py puts its tabs there)."""
+    signature and date lines (docusign.py puts its tabs there). `notice`: the interest notice this
+    pay app carries (prompt_pay.notice_text), above the signature."""
     company = {"name": company} if isinstance(company, str) else (company or {})
     company_name = company.get("name", "")
     figures = summary(job, invoice)
@@ -302,6 +303,11 @@ def render(company: dict[str, Any] | str, job: dict[str, Any], payer: dict[str, 
     if figures["released"]:
         y -= 14
         p.text(MARGIN + 20, y, f"Retainage released to date, recorded separately: {_money(figures['released'])}.", "F1", 9)
+    if notice:
+        y -= 8
+        for line in textwrap.wrap(notice, 112):
+            y -= 11
+            p.text(MARGIN + 20, y, line, "F1", 8.5)
     y -= 30
     p.text(MARGIN + 20, y, "Contractor signature: ____________________________________     Date: ______________", "F1", 10)
     if anchors:
@@ -494,4 +500,6 @@ def for_invoice(state: dict[str, Any], job_id: str, invoice_id: str, anchors: bo
     payer = next((p for p in state.get("payers", []) if p["id"] == job["payer_id"]), {})
     name = re.sub(r"[^A-Za-z0-9._-]", "-", invoice["number"]) + ".pdf"
     import domain   # here: domain imports this module
-    return render(state.get("company", {}), job, payer, invoice, domain.signed_approvals(state, job, invoice), anchors=anchors), name
+    import prompt_pay
+    return render(state.get("company", {}), job, payer, invoice, domain.signed_approvals(state, job, invoice), anchors=anchors,
+                  notice=prompt_pay.notice_text(state, job, invoice)), name

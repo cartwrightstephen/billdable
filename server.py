@@ -66,6 +66,7 @@ import offsite
 import once
 import outbox
 import payapp_pdf
+import prompt_pay
 import qbo
 import qbo_csv
 import qbo_sync
@@ -1677,7 +1678,7 @@ class Handler(BaseHTTPRequestHandler):
             if not job:
                 self._json(404, {"error": "Job not found."})
                 return
-            view = domain.job_view(state, job)
+            view = domain.job_view(state, job, self._viewer_today())
             if not has_perm(user, "sensitive_docs", state):
                 view = profiles.hide_sensitive_text(view, state)   # payroll's text too (H2)
         self._json(200, {"job": view})
@@ -5071,6 +5072,9 @@ JOB_ACTIONS = {
         st, j, None if c.body.get("amount_cents") in (None, "") else _number(c.body, "amount_cents", "the retainage to bill"),
         _text(c.body, "stage", "final"), c.actor, period_end=_text(c.body, "period_to"), notes=_text(c.body, "notes"))),
     # Dismiss a Dashboard reminder (Nov 26): no job record that day, a change order with no work.
+    # Georgia prompt pay (prompt_pay.py): the answers about the job, and one pay app's dates.
+    "prompt-pay": (False, lambda h, st, j, i, c: prompt_pay.set_terms(st, j, c.body, c.actor)),
+    "prompt-pay-dates": (True, lambda h, st, j, i, c: prompt_pay.set_dates(st, j, i, c.body, c.actor, h._viewer_today())),
     "dismiss-row": (False, lambda h, st, j, i, c: domain.dismiss_row(st, j, _text(c.body, "key"), c.actor)),
     "paperwork": (False, lambda h, st, j, i, c: domain.set_job_paperwork(st, j, c.body, c.actor,
                                                                          may_override=profiles.has_perm(c.user, "send_payapps", st))),

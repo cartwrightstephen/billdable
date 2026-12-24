@@ -118,6 +118,8 @@ JOB_ACTION_PERMS: dict[str, str | None] = {
     "attach": None, "detach": None, "add-evidence": None, "add-record": None, "attach-record": None, "packet-confirm": None, "packet-recheck": None,
     "edit-record": None, "record-update": None, "daily-record": None, "daily-record-edit": None, "dismiss-row": None, "pencil": None, "pencil-response": None,
     "learn-rejection": None, "import-qbo": None,
+    # Georgia prompt pay (prompt_pay.py): the job's and contract's answers as Edit job; the day the client was paid as a payment.
+    "prompt-pay": "manage_jobs", "prompt-pay-dates": "record_payments",
     # Added on dev by the other streams of the Oct 29 review (anyone, as they shipped).
     "waiver-type": None, "record-work": None, "co-logged": None, "co-work-started": None,
 }
@@ -125,7 +127,7 @@ JOB_ACTION_PERMS: dict[str, str | None] = {
 
 # A second permission that takes the action too: whoever asks for retainage answers the questions on
 # its request; the domain refuses it for anything that is not one (domain.Answerer).
-JOB_ACTION_ALSO: dict[str, str] = {"waiver-answer": "ask_retainage"}
+JOB_ACTION_ALSO: dict[str, str] = {"waiver-answer": "ask_retainage", "prompt-pay-dates": "manage_jobs"}
 
 
 # The job record kinds whose files take "sensitive_docs" to open (H2): wages and workers' names,
