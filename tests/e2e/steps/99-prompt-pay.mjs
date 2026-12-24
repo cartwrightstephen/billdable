@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 
 async function api(p, path, body) {
   return p.evaluate(async ([path, body]) => {
-    const res = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const day = { "X-Duracash-Today": new Date().toLocaleDateString("en-CA") };   // the person's day, as the page sends it
+    const res = await fetch(path, body === undefined ? { headers: day } : { method: "POST", headers: { "Content-Type": "application/json", ...day }, body: JSON.stringify(body) });
     let data = null;
     try { data = await res.json(); } catch { data = null; }
     return { status: res.status, data };
