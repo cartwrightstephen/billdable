@@ -16,7 +16,7 @@ const page = await import("../../static/js/state.js");
 const core = await import("../../static/js/app-core.js");
 const { checkFields } = await import("../../static/js/validate.js");
 const { focusSignature, cancelConfirm } = await import("../../static/js/dom.js");
-const { views } = await import("../../static/js/views/index.js");
+const { views, actions } = await import("../../static/js/views/index.js");
 forms.watchForms();
 
 const ME = { id: "u1", name: "Pat", company_id: "co-p", role: "owner" };
@@ -119,6 +119,15 @@ test("a change saved while a list loads leaves the list to be asked for again", 
   core.listPage("audit");
   assert.equal(dom.requests.length, asked + 1);
   await wait();
+});
+
+test("Client wants changes stays open with its words when the save fails", async () => {
+  dom.answers.push((path) => (path.includes("pencil-response") ? "offline" : undefined));
+  dom.byId["pencil-note"] = stubEl({ value: "Fix the quantities" });
+  page.formOpen.pencilchanges = true;
+  await actions["pencil-changes"](stubEl(), "j1");
+  assert.equal(page.formOpen.pencilchanges, true);
+  page.formOpen.pencilchanges = false;
 });
 
 test("a tick of tickBox and a file of keptFileInput are remembered; an agreement and a password never", () => {
