@@ -217,7 +217,9 @@ def job_money(job: dict[str, Any]) -> dict[str, int]:
         "draft_gross_cents": draft + retainage_on_drafts,
         "unsigned_co_billed_cents": _unsigned_co_billed(job),
         "payments_cents": payments,
-        "collected_cents": max(0, payments - returned),
+        # Received is everything that came in and stayed, retainage recorded on its own included, as
+        # the payments CSV and Financials add it up.
+        "collected_cents": max(0, came_in - returned),
         "refunded_cents": returned,
         "short_paid_cents": short_paid,
         "outstanding_cents": max(0, billed - payments - short_paid + paid_back) + refund_owed,
@@ -230,6 +232,7 @@ def job_money(job: dict[str, Any]) -> dict[str, int]:
         "overbilling_settleable_cents": max(0, min(over - credited, above) - settled),
         "retainage_held_cents": retainage_held,
         "retainage_released_cents": retainage_released,
+        "retainage_received_cents": retainage_received_cents(job),
         "retainage_credited_cents": credited,
         "retainage_open_cents": max(0, retainage_held - retainage_released - credited),
     }

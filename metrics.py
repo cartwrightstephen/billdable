@@ -72,7 +72,7 @@ def compute(state: dict[str, Any], today: date | None = None, since: date | None
     rejections = sum(1 for a in state.get("audit", []) if a.get("action") == "learn_rejection" and (a.get("at") or "") >= since_iso)
     rejections += sum(1 for j in state.get("jobs", []) for i in j.get("invoices", []) if i.get("pencil_status") == "corrections")
     cos_billed = sum(c["amount_cents"] for j in state.get("jobs", []) for c in j.get("change_orders", []) if c.get("status") == "approved")
-    retainage = sum(int(j.get("retainage_released_cents") or 0) for j in state.get("jobs", []))
+    retainage = sum(domain.retainage_received_cents(j) for j in state.get("jobs", []))
     return {
         "since": since_iso or None,
         "pay_apps_sent": sent_count,

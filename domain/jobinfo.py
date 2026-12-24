@@ -137,7 +137,7 @@ JOB_STAGES = (
 def job_stage(job: dict[str, Any], money: dict[str, int] | None = None) -> dict[str, Any]:
     """{key, label, pct_billed, steps: [{key, label, state: done|current|next}]}: where the job is,
     from its work status, its pay apps' statuses and the retainage still open."""
-    from domain import job_money
+    from domain import job_money, retainage_ever_held_cents
     m = money or job_money(job)
     live = [i for i in job.get("invoices", []) if i.get("status") != "void"]
     statuses = {i.get("status") for i in live}
@@ -145,7 +145,7 @@ def job_stage(job: dict[str, Any], money: dict[str, int] | None = None) -> dict[
         key = "finished"
     elif job.get("work_status") == "complete":
         settled = m["outstanding_cents"] == 0 and m["unbilled_completed_cents"] == 0 and not statuses & {"draft", "awaiting_approval"}
-        key = "retainage_released" if settled and m["retainage_held_cents"] > 0 and m["retainage_open_cents"] == 0 else "work_done"
+        key = "retainage_released" if settled and retainage_ever_held_cents(job) > 0 and m["retainage_open_cents"] == 0 else "work_done"
     elif statuses & {"sent", "partial"}:
         key = "payapp_out"
     elif "approved" in statuses:

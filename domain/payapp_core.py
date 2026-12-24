@@ -55,7 +55,7 @@ import sov
 __all__ = [
     "MAX_LINE_RETAINAGE", "RELEASE_STAGES", "line_retainage_pct", "retainage_for", "set_line_retainage", "set_payapp_retainage",
     "import_earlier_payapps", "remove_earlier_payapps", "attach_history_file", "imported_invoices", "qbo_pushable",
-    "draft_retainage_release", "sheet_takes_line", "release_drafted_cents", "release_is_final", "final_for", "release_view",
+    "draft_retainage_release", "sheet_takes_line", "release_drafted_cents", "retainage_received_cents", "retainage_ever_held_cents", "release_is_final", "final_for", "release_view",
     "stored_new_lines", "add_stored_item", "stored_backup_follows", "stored_backup_rows", "payapp_core_view",
     "not_on_release_draft", "not_imported",
 ]
@@ -549,6 +549,24 @@ def release_drafted_cents(job: dict[str, Any]) -> int:
     """Retainage on a release that is still a draft: not released yet, and not free to ask for again."""
     D = _d()
     return sum(inv["amount_cents"] for inv in job.get("invoices", []) if inv.get("retainage_release") and inv["status"] in D.DRAFT_STATUSES)
+
+
+def retainage_received_cents(job: dict[str, Any]) -> int:
+    """Retainage the client has paid: recorded on its own (domain.record_retainage_payment), and
+    what came in on release pay apps, up to what each billed."""
+    paid: dict[str, int] = {}
+    for p in job.get("payments") or []:
+        paid[p.get("invoice_id")] = paid.get(p.get("invoice_id"), 0) + int(p.get("amount_cents") or 0)
+    return int(job.get("retainage_released_cents") or 0) + sum(
+        min(paid.get(inv.get("id"), 0), inv["amount_cents"]) for inv in job.get("invoices") or []
+        if inv.get("retainage_release") and inv.get("status") != "void")
+
+
+def retainage_ever_held_cents(job: dict[str, Any]) -> int:
+    """All the retainage pay apps that went held, before any release took it off."""
+    D = _d()
+    return int(job.get("retainage_held_cents") or 0) + sum(
+        max(0, int(inv.get("retainage_cents") or 0)) for inv in job.get("invoices") or [] if inv.get("status") in D.BILLED_STATUSES)
 
 
 def release_is_final(job: dict[str, Any], invoice: dict[str, Any]) -> bool:

@@ -54,7 +54,7 @@ def summary_text(state: dict[str, Any], job: dict[str, Any]) -> str:
         f"Billed: {money(m['billed_cents'])}",
         f"Received: {money(m['collected_cents'])}",
         f"Retainage held: {money(m['retainage_held_cents'])}",
-        f"Retainage released: {money(m['retainage_released_cents'])}",
+        f"Retainage released: {money(m['retainage_received_cents'])}",
         "",
         "Pay apps:",
     ]
