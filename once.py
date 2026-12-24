@@ -81,8 +81,10 @@ def keep(state: dict, user_id: str, rid: str, summed: str, reply: dict | None = 
     stay = {id(e) for kind, most in ((False, KEEP), (True, KEEP_TYPED)) for e in [e for e in mine if bool(e.get("typed")) is kind][-most:]}
     mine = [e for e in mine if id(e) in stay]
     for old in mine[:-REPLIES]:
-        if old.pop("reply", None):
+        if said := old.pop("reply", None):
             old["reply_left_out"] = True
+            if old.get("typed") and said.get("job_id"):   # the job it made: the page goes on with that one, days later too
+                old["reply"] = {"job_id": said["job_id"]}
     everyone[user_id] = mine
     state[KEY] = everyone
 

@@ -2,7 +2,9 @@
 new job is known for as long as the device keeps what was typed, whatever else is saved meanwhile, and the
 same record sent again after midnight is a repeat."""
 
+import json
 import sys
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -51,6 +53,21 @@ class KeptTyping(SentAgain):
         state = self.state()
         self.assertTrue(once.find(state, self.user, RID))
         self.assertIsNone(once.find(state, self.user, "request-task-01"))
+
+    def test_many_kept_ids_are_small_and_a_save_is_no_slower_for_them(self):
+        body = {"name": "Elm addition", "customer": "Lee Homes", "contract_cents": 100_000, "address": "1 Elm St"}
+        made = self.save("/api/jobs", body, RID)[1]["job_id"]
+        state = self.state()
+        for n in range(once.KEEP_TYPED - 1):
+            once.keep(state, self.user, f"{n:032}", "s" * 32, {"note": "x" * 7000}, typed=True)
+        mine = state[once.KEY][self.user]
+        self.assertEqual((len(mine), sum("note" in (e.get("reply") or {}) for e in mine)), (once.KEEP_TYPED, once.REPLIES))
+        self.assertEqual(once.find(state, self.user, RID)["reply"], {"job_id": made}, "which job it made is all that stays")
+        self.assertLess(max(len(json.dumps(e)) for e in mine[:-once.REPLIES]), 220)
+        began = time.perf_counter()
+        for n in range(20):
+            once.keep(state, self.user, f"after-{n:06}", "s" * 32)
+        self.assertLess((time.perf_counter() - began) / 20, 0.02, "a save looks through them in a few thousandths of a second")
 
     def test_still_working_on_the_first_try_says_it_is_not_a_refusal(self):
         wait, once.WAIT_SECONDS = once.WAIT_SECONDS, 0.05
