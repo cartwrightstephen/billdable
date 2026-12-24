@@ -311,7 +311,7 @@ class PermissionTests(Base):
 
 class QuickBooksTests(Base):
     def setUp(self):
-        super().setUp()
+        Base.setUp(self)
         self.inv["qbo"] = {"invoice_id": "901", "doc_number": self.inv["number"]}
 
     def paid(self, cents=360_000, pid="77", ref="2207", day="2026-11-02"):
@@ -447,7 +447,7 @@ class QuickBooksTests(Base):
         self.pay(100_000, "CHK 2207", received_on="2026-11-02")
         with self.assertRaises(domain.GateError) as refused:
             self.again(self.job["payments_taken_off"][0])
-        self.assertIn("already recorded on this pay app as CHK 2207", str(refused.exception))
+        self.assertIn("already recorded on PA-PINE-01 as CHK 2207", str(refused.exception))
 
     def test_the_import_sets_the_bounced_one_aside_first(self):
         self.sync(self.paid(100_000))
@@ -492,14 +492,198 @@ class QuickBooksTests(Base):
         self.assertEqual([p["reference"] for p in self.job["payments"]], ["QBO-sample-2"])
 
 
+class SameCheckTests(Base):
+    """The second review of Dec 24: one answer to "is this the same check?" (domain/samepay.py)."""
+    paid, sync, split, again = QuickBooksTests.paid, QuickBooksTests.sync, QuickBooksTests.split, QuickBooksTests.again
+
+    def setUp(self):
+        QuickBooksTests.setUp(self)
+        self.second = self.bill(700_000)
+        self.second["qbo"] = {"invoice_id": "902"}
+        self.client = self.state["payers"][0]["name"]
+
+    def on(self, inv=None):
+        return [(p["reference"], p["amount_cents"]) for p in self.job["payments"] if p["invoice_id"] == (inv or self.inv)["id"]]
+
+    def row(self, ref, cents, memo="", day="2026-11-02", **more):
+        return qbo.propose(self.state, [{"line": 2, "date": day, "ref": ref, "customer": self.client, "amount_cents": cents, "memo": memo, **more}])[0]
+
+    def asks(self, run, *words):
+        with self.assertRaises(domain.GateError) as said:
+            run(False)
+        self.assertTrue(said.exception.extra.get("same_payment"), said.exception)
+        for w in words:
+            self.assertIn(w, str(said.exception))
+        run(True)
+
+    def test_how_two_payments_are_one(self):
+        def how(a, b, cents=100, day="2026-11-04", **k):
+            return domain.same_payment(domain.pay_facts(ref=a, cents=100, day="2026-11-02", **k), domain.pay_facts(ref=b, cents=cents, day=day, pay_app="PA-PINE-01"))
+        for b in ("CHK 2207", "002207", "chk#2207", "2207 PA-PINE-01", "CHK 2207 11/02", "2207 (rest)"):
+            self.assertEqual(how("2207", b), "number", b)
+        self.assertEqual([how("417", "2417"), how("2207", "2208"), how("2207", "2207 / 2208"), how("2207", ""), how("ACH", "wire"), how("ACH", "ACH", day="2026-11-20")],
+                         ["", "", "maybe", "day", "day", ""])
+        self.assertEqual([how("2207", "CHK 2207", cents=90), how("2207", "CHK 2207", day="2026-12-02"), how("2207", "2207", day="2026-12-02")], ["amount", "maybe", "number"])
+
+    def test_one_taken_off_stays_off_when_the_revised_pay_app_has_a_new_amount(self):
+        for typed in (False, True):
+            with self.subTest(typed=typed):
+                Base.setUp(self)
+                self.inv["qbo"] = {"invoice_id": "901"}
+                self.pay(100_000, "CHK 2207", received_on="2026-11-02") if typed else self.sync(self.paid(100_000))
+                off(self.state, self.job)
+                domain.revise_sent_pay_app(self.state, self.id, self.inv["id"], "Fix", "Sam")
+                domain.record_progress(self.state, self.id, 450_000)
+                self.assertEqual([(r["problems"], len(r["taken_off"])) for r in [self.sync(self.paid(100_000))]], [([], 1)])
+                send_open(self.state, self.job)
+                self.assertNotEqual(self.job["invoices"][-1]["id"], self.inv["id"])
+                self.assertEqual((self.sync(self.paid(100_000))["recorded"], self.job["payments"]), ([], []))
+                self.again(self.job["payments_taken_off"][0])
+                self.assertEqual(self.job["payments"][0]["invoice_id"], self.job["invoices"][-1]["id"])
+
+    def test_a_part_of_a_split_check_typed_in_again_is_that_check(self):
+        for ref in ("CHK 2207", "02207"):
+            with self.subTest(ref=ref):
+                self.setUp()
+                self.sync(self.split())
+                off(self.state, self.job, self.job["payments"][0])
+                self.pay(100_000, ref, received_on="2026-11-02")
+                self.refused("already recorded on PA-PINE-01", ref, run=lambda: self.again(self.job["payments_taken_off"][0]))
+
+    def test_one_with_no_number_typed_in_again_is_asked_about(self):
+        self.sync(self.paid(100_000, ref=""))
+        off(self.state, self.job)
+        self.pay(100_000, "", received_on="2026-11-02")
+        gone = self.job["payments_taken_off"][0]
+        self.asks(lambda sep: domain.record_payment_again(self.state, self.id, gone["id"], "Sam", separate=sep), "$1,000.00 (manual-1) of Nov 2, 2026", "only if it is another payment")
+        self.assertEqual(len(self.job["payments"]), 2, "two equal payments can both be real")
+
+    def test_leading_zeros_and_a_date_do_not_make_another_check(self):
+        for typed, shown in (("002207", "2207"), ("2207", "0002207"), ("CHK 2207 11/02", "2207")):
+            with self.subTest(typed=typed):
+                self.setUp()
+                self.pay(100_000, typed, received_on="2026-11-02")
+                self.assertEqual(len(self.sync(self.paid(100_000, ref=shown))["already"]), 1)
+                self.assertEqual(len(self.job["payments"]), 1)
+                self.setUp()
+                self.pay(100_000, typed, received_on="2026-11-02")
+                off(self.state, self.job)
+                self.assertIn("Sam took this payment off", self.row(shown, 100_000, "PA-PINE-01")["reason"])
+                self.assertEqual((len(self.sync(self.paid(100_000, ref=shown))["taken_off"]), self.job["payments"]), (1, []))
+
+    def test_the_import_knows_a_check_typed_another_way(self):
+        self.pay(180_000, "CHK 2207", received_on="2026-11-02")
+        for row in (self.row("2207", 180_000), self.row("2207", 180_000, "PA-PINE-01"), self.row("2207", 180_000, qbo_id="77")):
+            self.assertEqual(row["status"], "already recorded", row["reason"])
+        # Far from its day, or for another amount, it is named and not ticked.
+        for row in (self.row("2207", 180_000, "PA-PINE-01", day="2026-12-20"), self.row("2207", 90_000, "PA-PINE-01")):
+            self.assertEqual((row["status"], row["told"]), ("no match", True))
+            self.assertIn("$1,800.00 dated 2026-11-02 is already recorded", row["reason"])
+        self.pay(50_000, "5501", inv=self.second, received_on="2026-11-02")
+        self.assertEqual(self.row("5501", 50_000, day="2026-12-20")["status"], "already recorded", "written the same way, whatever the day")
+
+    def test_another_payment_like_the_one_taken_off_is_said(self):
+        self.pay(100_000, "", received_on="2026-11-02"), self.pay(100_000, "", received_on="2026-11-02", separate=True)
+        off(self.state, self.job, reason="Typed twice")
+        first, second = self.paid(100_000), self.paid(100_000, pid="78", ref="2300", day="2026-11-05")
+        self.sync(first)
+        before = len(self.state["audit"])
+        (said,) = self.sync(first, second)["problems"]
+        self.assertIn("$1,000.00 (2300, Nov 5, 2026) may be the payment taken off on Nov 2, 2026", said["error"])
+        self.sync(first, second)
+        self.assertEqual(len(self.state["audit"]), before + 1, "in the activity log once")
+        self.assertEqual(len(self.sync(first, second, self.paid(100_000, pid="79", ref="2400", day="2026-11-06"))["recorded"]), 1, "it stands for one payment only")
+        self.asks(lambda sep: domain.record_payment_again(self.state, self.id, self.job["payments_taken_off"][0]["id"], "Sam", separate=sep))
+        self.assertIn(("2300", 100_000), self.on())
+
+    def test_one_moved_in_quickbooks_is_said_once_and_can_be_put_right(self):
+        self.sync(self.paid(100_000))
+        moved = self.paid(100_000)
+        moved["Line"][0]["LinkedTxn"][0]["TxnId"] = "902"
+        before = len(self.state["audit"])
+        (said,) = self.sync(moved)["problems"]
+        self.assertIn("is on PA-PINE-02 in QuickBooks now, and on PA-PINE-01 here", said["error"])
+        self.sync(moved)
+        self.assertEqual(len(self.state["audit"]), before + 1)
+        off(self.state, self.job)
+        self.sync(moved)
+        self.assertEqual((self.on(), self.on(self.second)), ([], [("2207", 100_000)]))
+
+    def test_one_edited_or_voided_in_quickbooks_is_said_once_and_can_be_put_right(self):
+        for cents in (150_000, 60_000):
+            with self.subTest(cents=cents):
+                self.setUp()
+                self.sync(self.paid(100_000))
+                before = len(self.state["audit"])
+                (said,), _again = self.sync(self.paid(cents))["problems"], self.sync(self.paid(cents))
+                self.assertIn(f"QuickBooks shows {domain.money(cents)} for 2207 now, and $1,000.00 is recorded here", said["error"])
+                self.assertEqual(len(self.state["audit"]), before + 1)
+                off(self.state, self.job)
+                self.again(self.job["payments_taken_off"][0])
+                self.assertEqual((self.on(), self.sync(self.paid(cents))["problems"]), ([("2207", cents)], []))
+        (said,) = self.sync({**self.paid(0), "Line": []})["problems"]
+        self.assertIn("was voided in QuickBooks and is still recorded here", said["error"])
+        off(self.state, self.job)
+        self.assertEqual([self.sync({**self.paid(0), "Line": []})[k] for k in ("problems", "taken_off")], [[], []])
+
+    def test_a_pay_app_a_person_picked_in_the_import_is_not_a_move(self):
+        domain.match_payment(self.state, self.id, 100_000, "2207", "Ana", invoice_id=self.second["id"], qbo_payment_id="77", qbo_total_cents=100_000)
+        self.assertEqual(len(self.sync(self.paid(100_000))["problems"]), 1)
+        self.job["payments"][0]["qbo_chosen"] = True
+        self.assertEqual(self.sync(self.paid(100_000))["problems"], [])
+
+    def test_the_import_knows_a_part_taken_off_a_split_check(self):
+        for both in (False, True):
+            with self.subTest(both=both):
+                self.setUp()
+                self.pay(100_000, "2207", received_on="2026-11-02")
+                self.pay(50_000, "2207 (rest)", inv=self.second, received_on="2026-11-02")
+                self.assertEqual(self.row("2207", 150_000, "PA-PINE-01")["status"], "already recorded")
+                off(self.state, self.job, self.job["payments"][0])
+                if both:
+                    off(self.state, self.job)
+                row = self.row("2207", 150_000, "PA-PINE-01")
+                self.assertEqual((row["status"], row["invoice_id"]), ("no match", None))
+                self.assertIn("Sam took this payment off", row["reason"])
+
+    def test_one_typed_on_the_wrong_pay_app_is_not_put_back_there(self):
+        self.pay(100_000, "CHK 2207", inv=self.second, received_on="2026-11-02")
+        (said,) = self.sync(self.paid(100_000))["problems"]   # before it comes off, the sync names it
+        self.assertIn("CHK 2207 for the same amount is recorded on PA-PINE-02 here", said["error"])
+        off(self.state, self.job)
+        self.sync(self.paid(100_000))
+        self.assertEqual(self.on(), [("2207", 100_000)])
+        self.refused("already recorded on PA-PINE-01 as 2207", run=lambda: self.again(self.job["payments_taken_off"][0]))
+
+    def test_a_check_split_in_two_equal_parts_can_be_typed_in(self):
+        for first, then in (("2207", "2207"), ("CHK 2207", "2207")):
+            with self.subTest(first=first):
+                self.setUp()
+                self.pay(100_000, first, received_on="2026-11-02")
+                self.asks(lambda sep: self.pay(100_000, then, inv=self.second, received_on="2026-11-02", separate=sep), f"({first})", "PA-PINE-01")
+                self.assertEqual(self.sync(self.split(100_000, 100_000))["recorded"], [])
+                self.assertEqual({p["qbo_payment_id"] for p in self.job["payments"]}, {"77"})
+
+    def test_a_check_typed_for_another_amount_is_asked_about(self):
+        self.pay(90_000, "CHK 2207", received_on="2026-11-02")
+        (said,) = self.sync(self.paid(100_000))["problems"]
+        self.assertIn("$900.00 (CHK 2207) is recorded here", said["error"])
+        self.asks(lambda sep: self.pay(100_000, "2207", received_on="2026-11-02", separate=sep), "$900.00 (CHK 2207)")
+        self.assertEqual((len(self.sync(self.paid(100_000))["already"]), len(self.on())), (1, 2))
+
+
 class QuickBooksHistoryTests(Base):
-    """Random QuickBooks days: checks (some over two pay apps) that show there and are typed in
-    here, before or after, with a number or without; taken off, recorded again, a pay app revised
-    and sent again. Amounts repeat on purpose. After a full read, on every pay app:
-    - what is recorded and what stands taken off is each check once: together no more than the
-      checks there are (nothing counted twice), and no less, but for what the report says it
-      couldn't record (nothing gone unsaid);
+    """Random QuickBooks days: checks (some over two pay apps, some two real payments alike) that
+    show there and are typed in here, before or after, with their number written any way or none, or
+    come in through the import; taken off, recorded again, edited, moved and voided in QuickBooks; a
+    pay app revised, with a new amount or not, and sent again. After a full read, on every pay app:
+    - what is recorded and what QuickBooks shows of what stands taken off is each check once:
+      together no more than the checks there are (nothing counted twice), and no less, but for what
+      the report says it couldn't record (nothing gone unsaid);
+    - a check taken off is not put back by the sync;
+    - one changed in QuickBooks since it was recorded is said, and nothing more of it recorded;
     - a QuickBooks payment is never recorded for more than its own amount there."""
+    CHANGED = ("was voided in QuickBooks", "in QuickBooks now", "now, and")
 
     def one(self, seed):
         r = random.Random(seed)
@@ -507,96 +691,164 @@ class QuickBooksHistoryTests(Base):
         apps = [self.inv, self.bill(700_000)]
         for n, inv in enumerate(apps):
             inv["qbo"] = {"invoice_id": f"90{n + 1}"}
-        checks, typed, log = [], {}, []
+        checks, whose, log = [], {}, []   # whose: a payment's id -> the check a person typed it for
 
-        def on(inv):
-            return [p for p in self.job["payments"] if p["invoice_id"] == inv["id"]]
+        def live():
+            return self.job["payments"]
 
-        def standing(inv):
-            return [p for p in self.job.get("payments_taken_off") or [] if p["invoice_id"] == inv["id"] and not p.get("again_at")]
+        def gone():
+            return [p for p in self.job.get("payments_taken_off") or [] if not p.get("again_at")]
+
+        def check_of(p):
+            return next((k for k, c in enumerate(checks) if c["pid"] == p.get("qbo_payment_id")), None) if p.get("qbo_payment_id") else whose.get(p["id"])
 
         def attempt(what, run):
             before = copy.deepcopy(self.state)
             try:
                 run()
                 log.append(what)
-                return True
+                return "ok"
             except domain.GateError as exc:
                 self.assertEqual(before, self.state, "a refusal changed something")
                 log.append(f"{what} refused: {exc}")
-                return False
+                return "asked" if exc.extra.get("same_payment") else ""
+
+        def asked(what, run, k, inv_id):
+            """A person who knows the check: another payment when nothing recorded there is it."""
+            done = attempt(what, lambda: run(False))
+            if done == "asked" and not any(check_of(p) == k and p["invoice_id"] == inv_id for p in live()):
+                done = attempt(f"{what} (another payment)", lambda: run(True))
+            if done == "ok":
+                whose[live()[-1]["id"]] = k
+            return done == "ok"
+
+        def typed(k):
+            c = checks[k]
+            ((n, cents),) = c["parts"].items()
+            ref = r.choice(("", c["ref"], *((f"CHK {c['ref']}", f"00{c['ref']}", f"chk#{c['ref']} 11/02") if c["ref"].isdigit() else ())))
+            asked(f"type {c['pid']} as {ref!r}", lambda sep: self.pay(cents, ref, inv=apps[n], received_on=c["day"], separate=sep), k, apps[n]["id"])
+
+        def shows(c):
+            return {"Id": c["pid"], "TxnDate": c["day"], "TotalAmt": sum(c["parts"].values()) / 100, "PaymentRefNum": c["ref"],
+                    "CustomerRef": {"name": self.state["payers"][0]["name"]},
+                    "Line": [{"Amount": cents / 100, "LinkedTxn": [{"TxnId": f"90{n + 1}", "TxnType": "Invoice"}]} for n, cents in c["parts"].items()]}
 
         def read(shown):
             log.append(f"sync {[c['pid'] for c in shown]}")
-            return self.sync(*[{"Id": c["pid"], "TxnDate": c["day"], "TotalAmt": sum(c["parts"].values()) / 100, "PaymentRefNum": c["ref"],
-                                "Line": [{"Amount": cents / 100, "LinkedTxn": [{"TxnId": f"90{n + 1}", "TxnType": "Invoice"}]} for n, cents in c["parts"].items()]}
-                               for c in shown])
+            return self.sync(*[shows(c) for c in shown])
+
+        def imported(shown):
+            """The import, by QuickBooks id or from a file, recording what it ticks."""
+            by_id = r.random() < .5
+            if not by_id:   # a file's row with no number and an amount edited since says nothing of what it was
+                shown = [c for c in shown if c["parts"] == c["was"] or c["ref"].isdigit()]
+            rows = [row for c in shown if len(c["parts"]) == 1 for row in qbo.payment_rows([shows(c)], [{"Id": f"90{n + 1}", "DocNumber": apps[n]["number"]} for n in c["parts"]])]
+            if not by_id:
+                rows = [{k: v for k, v in row.items() if not k.startswith("qbo") and k != "no_number"} | ({"ref": ""} if row["no_number"] else {}) for row in rows]
+            for row, c in zip(qbo.propose(self.state, rows), [c for c in shown if len(c["parts"]) == 1]):
+                if row["status"] == "match":
+                    k = checks.index(c)
+                    asked(f"import {c['pid']}{'' if by_id else ' from a file'}", lambda sep: domain.match_payment(
+                        self.state, self.id, row["amount_cents"], row["ref"], "Ana", invoice_id=row["invoice_id"], received_on=row["date"],
+                        qbo_payment_id=row.get("qbo_id"), qbo_total_cents=row.get("qbo_total_cents"), separate=sep), k, row["invoice_id"])
+
+        def changed():
+            """Checks recorded here by their QuickBooks id otherwise than QuickBooks has them now."""
+            out = set()
+            for c in checks:
+                mine = {}
+                for p in live() + [g for g in gone() if any(x["invoice_id"] == g["invoice_id"] and x.get("qbo_payment_id") == c["pid"] for x in live())]:
+                    if p.get("qbo_payment_id") == c["pid"]:
+                        n = next(n for n, a in enumerate(apps) if a["id"] == p["invoice_id"])
+                        mine[n] = mine.get(n, 0) + p["amount_cents"]
+                if c["was"] != c["parts"] and mine and any(c["parts"].get(n) != cents for n, cents in mine.items()):
+                    out.add(c["pid"])
+            return out
 
         def check(shown, report):
-            told = lambda inv, key: [x["amount_cents"] for x in report[key] if x["number"] == inv["number"]]
+            where = f"seed {seed}: {log}\n{checks}\non {live()}\noff {gone()}\n{report}"
+            other = changed()
+            said = [x for x in report["problems"] if any(w in x["error"] for w in self.CHANGED)]
+            self.assertEqual(len(said) > 0, len(other) > 0, "a change in QuickBooks unsaid, or said of nothing: " + where)
             for n, inv in enumerate(apps):
-                real = sum(c["parts"].get(n, 0) for k, c in enumerate(checks) if c in shown or (k, n) in typed)
-                have = sum(p["amount_cents"] for p in on(inv) + standing(inv))
-                where = f"seed {seed}, {inv['number']}: {log}\n{checks}\non {on(inv)}\noff {standing(inv)}\n{report}"
-                self.assertLessEqual(have, real, "counted twice: " + where)
-                self.assertEqual(have + sum(told(inv, "problems")), real, "gone unsaid: " + where)
-                self.assertEqual(sorted(told(inv, "taken_off")), sorted(p["amount_cents"] for p in standing(inv) if p.get("qbo_payment_id") in {c["pid"] for c in shown}), where)
+                real = sum(c["parts"].get(n, 0) for c in checks if c["pid"] not in other)
+                on = [p for p in live() if p["invoice_id"] == inv["id"] and p.get("qbo_payment_id") not in other]
+                # Every check is in QuickBooks by now, so one taken off that has no id stands for none of them.
+                pids = {c["pid"] for c in checks if n in c["parts"]}   # one moved off it or voided stands for nothing on it
+                off_it = [p for p in gone() if p["invoice_id"] == inv["id"] and p.get("qbo_payment_id") in pids - other]
+                have = sum(p["amount_cents"] for p in on)
+                for pid in {p.get("qbo_payment_id") for p in off_it}:   # two parts of one off: no more than all of it stands (record_payment_again)
+                    stands = sum((p.get("qbo_seen") or {}).get("cents") or p["amount_cents"] for p in off_it if p.get("qbo_payment_id") == pid)
+                    left = next((c["parts"][n] for c in checks if c["pid"] == pid), stands) - sum(p["amount_cents"] for p in on if pid and p.get("qbo_payment_id") == pid)
+                    have += min(stands, left)
+                told = sum(x["amount_cents"] for x in report["problems"] if x["number"] == inv["number"] and x not in said and "may be the payment taken off" not in x["error"])
+                self.assertLessEqual(have, real, f"counted twice on {inv['number']}: {where}")
+                self.assertEqual(have + told, real, f"gone unsaid on {inv['number']}: {where}")
+            for p in gone():   # one taken off by its number is not put back by the sync
+                if not p.get("qbo_payment_id") and domain.pay_facts(p)["numbers"]:
+                    self.assertFalse([x for x in live() if x.get("qbo_payment_id") == checks[whose[p["id"]]]["pid"] and x["recorded_by"] == "QuickBooks"], where)
             for c in checks:
-                self.assertLessEqual(sum(p["amount_cents"] for p in self.job["payments"] if p.get("qbo_payment_id") == c["pid"]), sum(c["parts"].values()), log)
+                if c["pid"] not in other:
+                    self.assertLessEqual(sum(p["amount_cents"] for p in live() if p.get("qbo_payment_id") == c["pid"]), sum(c["parts"].values()), where)
 
-        for step in range(r.randint(5, 12)):
-            kind = r.choice(("check", "check", "check", "sync", "sync", "off", "off", "again", "type", "revise"))
+        for step in range(r.randint(6, 14)):
+            kind = r.choice(("check", "check", "check", "check", "sync", "sync", "import", "off", "off", "again", "type", "revise", "change"))
             if kind == "check" and len(checks) < 5:
                 k = len(checks)
                 parts = r.choice(({0: 50_000}, {0: 50_000}, {1: 50_000}, {0: 50_000, 1: 50_000}, {0: 90_000, 1: 50_000}))
-                checks.append({"pid": str(77 + k), "ref": r.choice((str(2200 + k), str(2200 + k), "")), "day": f"2026-11-{2 + k:02d}", "parts": parts, "seen": False})
-                if len(parts) == 1 and r.random() < .5:
-                    self.type_in(r, checks, k, apps, typed, attempt)
+                checks.append({"pid": str(77 + k), "ref": r.choice((str(2200 + k), str(2200 + k), f"000{2200 + k}", "ACH", "")), "day": f"2026-11-{2 + k:02d}", "parts": parts, "was": parts, "seen": False})
+                if k and r.random() < .3:   # another real payment just like the last one
+                    checks[k].update(parts=checks[k - 1]["parts"], was=checks[k - 1]["parts"], day=checks[k - 1]["day"], ref=r.choice(("ACH", "")))
+                if len(checks[k]["parts"]) == 1 and r.random() < .5:
+                    typed(k)
             elif kind == "type":
-                left = [k for k, c in enumerate(checks) if len(c["parts"]) == 1 and not c["seen"] and not any(t[0] == k for t in typed)]
+                left = [k for k, c in enumerate(checks) if len(c["parts"]) == 1 and not c["seen"] and k not in whose.values()]
                 if left:
-                    self.type_in(r, checks, r.choice(left), apps, typed, attempt)
-            elif kind == "sync" and checks:
+                    typed(r.choice(left))
+            elif kind in ("sync", "import") and checks:
                 shown = [c for c in checks if c["seen"] or r.random() < .7]
                 for c in shown:
                     c["seen"] = True
                 r.shuffle(shown)
-                read(shown)
-            elif kind == "off" and self.job["payments"]:
-                p = r.choice(self.job["payments"])
+                (read if kind == "sync" else imported)(shown)
+            elif kind == "off" and live():
+                p = r.choice(live())
                 attempt(f"off {p['reference']} {p.get('qbo_payment_id')}", lambda: off(self.state, self.job, p))
-            elif kind == "again":
-                gone = [p for p in self.job.get("payments_taken_off") or [] if not p.get("again_at")]
-                if gone:
-                    p = r.choice(gone)
-                    attempt(f"again {p['reference']} {p.get('qbo_payment_id')}", lambda: self.again(p))
-            elif kind == "revise" and not on(apps[1]):
-                if attempt("revise", lambda: domain.revise_sent_pay_app(self.state, self.id, apps[1]["id"], "Fix", "Sam")):
-                    apps[1] = next(i for i in self.job["invoices"] if (i.get("qbo") or {}).get("invoice_id") == "902")
+            elif kind == "again" and gone():
+                p = r.choice(gone())
+                k = check_of(p)
+                asked(f"again {p['reference']} {p.get('qbo_payment_id')}", lambda sep: domain.record_payment_again(self.state, self.id, p["id"], "Sam", separate=sep), k, p["invoice_id"])
+            elif kind == "change":
+                known = [c for c in checks if len(c["parts"]) == 1 and c["parts"] == c["was"] and any(p.get("qbo_payment_id") == c["pid"] for p in live())]
+                if known:
+                    c = r.choice(known)
+                    ((n, cents),) = c["parts"].items()
+                    how, c["parts"] = r.choice((("edit", {n: 40_000}), ("edit", {n: 60_000}), ("move", {1 - n: cents}), ("void", {})))
+                    log.append(f"{how} {c['pid']}")
+            elif kind == "revise" and not any(p["invoice_id"] == apps[1]["id"] for p in live()):
+                if attempt("revise", lambda: domain.revise_sent_pay_app(self.state, self.id, apps[1]["id"], "Fix", "Sam")) == "ok":
+                    if r.random() < .6:
+                        attempt("new_amount", lambda: domain.record_progress(self.state, self.id, r.choice((650_000, 800_000))))
                     if r.random() < .6:
                         attempt("send again", lambda: send_open(self.state, self.job))
+                    apps[1] = next(i for i in self.job["invoices"] if (i.get("qbo") or {}).get("invoice_id") == "902")
         for c in checks:
             c["seen"] = True
         for _day in range(2):   # and the next day's read says the same
             shown = r.sample(checks, len(checks))
             check(shown, read(shown))
+        audits = len(self.state["audit"])
+        read(checks)
+        self.assertEqual(len(self.state["audit"]), audits, f"seed {seed}: said once in the activity log: {log} {self.state['audit'][audits:]}")
         return log
 
-    again = QuickBooksTests.again
     sync = QuickBooksTests.sync
-
-    def type_in(self, r, checks, k, apps, typed, attempt):
-        c = checks[k]
-        ((n, cents),) = c["parts"].items()
-        ref = r.choice(("", f"CHK {c['ref']}" if c["ref"] else "", c["ref"]))
-        if attempt(f"type {c['pid']} as {ref!r}", lambda: self.pay(cents, ref, inv=apps[n], received_on=c["day"])):
-            typed[(k, n)] = True
 
     def test_never_counted_twice_and_never_gone_unsaid(self):
         seen = set()
         for seed in range(RUNS):
             seen |= {line.split()[0] for line in self.one(seed)}
-        self.assertLessEqual({"type", "sync", "off", "again", "revise", "send"}, seen)
+        self.assertLessEqual({"type", "sync", "import", "off", "again", "revise", "new_amount", "send", "edit", "move", "void"}, seen)
 
 
 # ---------- the property ----------

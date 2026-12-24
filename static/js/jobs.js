@@ -5,6 +5,10 @@ import { clientTakes, lockedAt, wentText } from "./submitted.js";
 import { termText } from "./terms.js";
 import { draftValue } from "./forms.js";
 
+// The client wanted changes and nobody has said they are made: the approvers aren't asked yet
+// (domain.ask_for_signatures).
+export const awaitsFix = (draft) => Boolean(draft && draft.pencil_status === "corrections" && !draft.pencil_fixed && waitingForSignature(draft));
+
 // The job record's kinds, as domain.RECORD_KINDS and importer.KINDS have them.
 export const RECORD_KINDS = {
   note: "Note", conversation: "Conversation", daily: "Diary entry", photo: "Photo", contract: "Contract", change_order: "Change order",
@@ -110,7 +114,7 @@ function nextStepWords(j, now, listed = false, perms = null) {
     // domain.today_rows has the same sentence for the Dashboard's row.
     const wanted = draft.pencil_status === "corrections", changes = wanted && !draft.pencil_fixed;
     const noted = draft.pencil_note ? `: ${draft.pencil_note}` : "";
-    const said = draft.pencil_status === "agreed" ? "The client agreed to it. " : changes ? `The client wants changes${noted}. Fix it, then ` : wanted ? `The client wanted changes${noted}. The draft has changed since. ` : "";
+    const said = draft.pencil_status === "agreed" ? "The client agreed to it. " : changes ? `The client wants changes${noted}. Fix it, then ` : wanted ? `The client wanted changes${noted}. Fixed since. ` : "";
     const email = unesc((j.payer || {}).ap_email || "").trim() || clientTakes(j.payer) !== "email" ? "" : `${changes ? "add" : "Add"} the pay app email for ${(j.payer || {}).name || "the client"}, then `;
     const what = `${number}${draft.amount_cents != null ? ` for ${money(draft.amount_cents)}` : ""} to ${client}`;
     if (waitingForSignature(draft)) return `${what} needs ${signatureWords(draft.approval.waiting)}. ${said}${email}Review & send once it is signed.`;
@@ -519,7 +523,7 @@ export function mayTake(action, perms) {
 const KEY_ACTION = { send: "send", waiver: "waiver", retainage: "retainage", void: "void-draft", close: "close", match: "match-payment", retpay: "retainage-paid",
   draft: "draft", progress: "progress", done: "done", undo: "undo-done", coprice: "co-price" };
 
-const SECONDARY_ORDER = ["clear", "coprice", "send", "waiver", "match", "follow", "pencil", "pencil-ok", "pencil-no", "sentback", "packet", "closeout",
+const SECONDARY_ORDER = ["clear", "coprice", "send", "waiver", "match", "follow", "pencil", "pencil-ok", "pencil-no", "pencil-fixed", "sentback", "packet", "closeout",
   "draft", "progress", "done", "retainage", "retpay", "co", "close", "undo", "void", "qbo"];
 
 // The button for a change order still missing its price: the same words as its Dashboard row.
@@ -573,6 +577,7 @@ export function jobActions(j, { now = new Date(), demo = false, perms = null } =
   if (draft && !pencilOut) add("pencil", "Send draft for their review", `data-action="pencil-review" data-job="${j.id}" data-inv="${draft.id}"`, "bill");
   if (pencilOut) add("pencil-ok", "Client agreed to the draft", `data-action="pencil-agreed" data-id="${j.id}"`, "bill");
   if (pencilOut) add("pencil-no", "Client wants changes", `data-action="toggle-form" data-form="pencilchanges"`, "bill");
+  if (awaitsFix(draft)) add("pencil-fixed", "Fixed, ask for signatures", `data-action="pencil-fixed" data-id="${j.id}"`, "bill");
   if (isBlocked(j)) add("sentback", "Client sent pay app back", `data-action="toggle-form" data-form="sentback"`, "bill");
   if (retainageReleasable(j)) add("retpay", "Record retainage paid", `data-action="toggle-form" data-form="retpay"`, "paid");
   add("co", "New change order", `data-action="new-co"`, "bill");
@@ -600,7 +605,7 @@ export function jobActions(j, { now = new Date(), demo = false, perms = null } =
 // tasks: [{key, label, attrs, allowed}] — one this person may not take is listed without a button.
 // blockers: what the pay app is missing, listed in the banner. others: the rest, allowed only.
 export const MAIN_BUTTONS = [["co", "New Change Order"], ["progress", "Progress Pay App"], ["done", "Final Pay App"], ["match", "Record a Payment"]];
-const TASK_ORDER = ["clear", "coprice", "pencil-ok", "pencil-no", "send", "waiver", "follow", "draft", "closeout", "retainage", "close"];
+const TASK_ORDER = ["clear", "coprice", "pencil-ok", "pencil-no", "pencil-fixed", "send", "waiver", "follow", "draft", "closeout", "retainage", "close"];
 export function jobPageActions(j, { now = new Date(), demo = false, perms = null } = {}) {
   if (j.closed) return { main: [], tasks: [], blockers: [], others: [] };
   const { all } = jobActions(j, { now, demo, perms });

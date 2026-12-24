@@ -4,7 +4,7 @@
 // step for it, the progress form or Draft pay app (Stephen's Oct 29 review, G10).
 import { esc, unesc, money, fmtDate, fmtDateTime, fmtWhen, sentDay, invoicePill, emailStatusHtml, words, maySendAgain } from "../format.js";
 import { payappFormsHtml } from "./gcforms.js";
-import { shortPayLabel, shortPayAttrs, canPullBack, openJobs, draftFromDailyOn, payAppStarts, defaultJobId, finalOverrideText } from "../jobs.js";
+import { shortPayLabel, shortPayAttrs, canPullBack, openJobs, draftFromDailyOn, payAppStarts, defaultJobId, finalOverrideText, awaitsFix } from "../jobs.js";
 import { pathFor } from "../routes.js";
 import { askConfirm, focusAfterDraw } from "../dom.js";
 import { field, formErrorLine, refuseForm, formValues } from "../forms.js";
@@ -208,6 +208,7 @@ export function approvalHtml(inv, meId = (me || {}).id, mayApprove = may("payapp
   return `<div class="payapp-approvals">
     <h3>Approvals</h3>
     ${people.map(p => `<div class="money-row"><span class="label">${p.name}</span><span>${p.approved_at ? signedText(p) : `<span class="pill amber">Waiting</span>`}</span></div>`).join("")}
+    ${awaitsFix(inv) ? `<p class="sub">The client wants changes${inv.pencil_note ? `: ${inv.pencil_note}` : ""}.</p><button class="btn small" data-action="pencil-fixed" data-id="${inv.job_id || ""}">Fixed, ask for signatures</button>` : ""}
     ${mine && mayApprove && ready ? `<div class="approve-sign" data-form-key="${key}">${formErrorLine(key)}
       <p class="sub approve-consent">${a.consent || ""}</p>
       <div class="form-grid">

@@ -29,7 +29,7 @@ from copy import deepcopy
 from typing import Any
 
 __all__ = ["take_off_payment", "take_off_retainage", "take_off_preview", "record_payment_again", "retainage_payment_id",
-           "new_payment_id", "taken_off", "payment_recorded_again", "qbo_recorded", "PAYMENT_WORDS_FROM"]
+           "new_payment_id", "taken_off", "payment_recorded_again", "qbo_recorded", "ask_same_payment", "PAYMENT_WORDS_FROM"]
 
 # What match_payment and settle_short_pay leave as the job's external status: words
 # about money that came in, which stop being true when it is taken off.
@@ -84,16 +84,13 @@ def payment_recorded_again(state: dict[str, Any], job: dict[str, Any], payment: 
             again(gone)
 
 
-def _typed_again(job: dict[str, Any], gone: dict[str, Any]) -> dict[str, Any] | None:
-    """The payment on the same pay app with the same check number and amount: "CHK 2207" typed in
-    after 2207 was taken off is one check. Two with QuickBooks ids are two payments, as match_payment has it."""
-    def digits(p: dict[str, Any]) -> str:
-        ref = str(p.get("reference") or "")
-        return "" if ref.startswith(("manual-", "QBO ")) else re.sub(r"\D", "", ref)
-
-    number = digits(gone)
-    return next((p for p in job.get("payments") or [] if number and digits(p) == number and p.get("invoice_id") == gone.get("invoice_id")
-                 and p["amount_cents"] == gone["amount_cents"] and not (p.get("qbo_payment_id") and gone.get("qbo_payment_id"))), None)
+def ask_same_payment(like: tuple[str, dict[str, Any], dict[str, Any], dict[str, Any]]) -> None:
+    """Stop and ask whether the payment recorded (samepay.recorded_like) is this one; the page sends
+    it again with separate once a person says they are two."""
+    import domain
+    _how, _job, inv, p = like
+    said = f"{domain.money(p['amount_cents'])} ({p['reference']}) of {domain._day_words(str(p.get('matched_at') or '')[:10])} is already recorded on {inv.get('number')}."
+    raise domain.GateError(f"{said} Record this one too only if it is another payment.", extra={"same_payment": True})
 
 
 def qbo_recorded(state: dict[str, Any], pid: str) -> int:
@@ -460,9 +457,11 @@ def take_off_retainage(state: dict[str, Any], job_id: str, payment_id: str, reas
     return job
 
 
-def record_payment_again(state: dict[str, Any], job_id: str, payment_id: str, actor: str = "owner") -> dict[str, Any]:
+def record_payment_again(state: dict[str, Any], job_id: str, payment_id: str, actor: str = "owner", separate: bool = False) -> dict[str, Any]:
     """Put a payment taken off back on its pay app, because a person said to: the one QuickBooks
-    still shows, say, as QuickBooks shows it now. It is recorded like any other (match_payment)."""
+    still shows, say, as QuickBooks shows it now. It is recorded like any other (match_payment).
+    When it is recorded already (samepay.py) that is said instead; when it only may be, the person is
+    asked, and separate is their answer that they are two."""
     import domain
     job = domain._open_job(state, job_id)
     gone = next((p for p in job.get("payments_taken_off") or [] if p.get("id") == payment_id), None)
@@ -470,9 +469,16 @@ def record_payment_again(state: dict[str, Any], job_id: str, payment_id: str, ac
         raise domain.GateError("That payment is not in the list of payments taken off.")
     if gone.get("again_at"):
         raise domain.GateError("That payment is already recorded again.")
-    typed = _typed_again(job, gone)
-    if typed:
-        raise domain.GateError(f"This payment is already recorded on this pay app as {typed['reference']}. Take that one off first if this is the one to keep.")
+    like = domain.recorded_like(state, job, gone["invoice_id"], domain.pay_facts(gone, pay_app=gone.get("number") or ""), skip=("id",))
+    if like:
+        how, _job, inv, p = like
+        whole = bool(p.get("qbo_payment_id")) and p.get("qbo_total_cents") == p["amount_cents"]
+        # The same check: on this pay app, or all of it on another as QuickBooks has it. A check typed
+        # on two pay apps can be one split in two equal parts, so that is asked.
+        if how == "number" and (p.get("invoice_id") == gone["invoice_id"] or whole):
+            raise domain.GateError(f"This check is already recorded on {inv.get('number')} as {p['reference']}. Take that one off first if this is the one to keep.")
+        if not separate:
+            ask_same_payment(like)
     seen = gone.get("qbo_seen") or {}
     whole, cents = seen.get("total_cents") or gone.get("qbo_total_cents"), seen.get("cents") or gone["amount_cents"]
     if whole and gone.get("qbo_payment_id"):
@@ -480,10 +486,13 @@ def record_payment_again(state: dict[str, Any], job_id: str, payment_id: str, ac
         cents = min(cents, whole - qbo_recorded(state, gone["qbo_payment_id"]))
         if cents <= 0:
             raise domain.GateError("This QuickBooks payment is already recorded.")
-    return domain.match_payment(state, job_id, cents,
-                                "" if str(gone["reference"]).startswith("manual-") else gone["reference"], actor, invoice_id=gone["invoice_id"],
+    done = domain.match_payment(state, job_id, cents,
+                                str(seen.get("number") or "") if gone.get("qbo_by_day") or str(gone["reference"]).startswith("manual-") else gone["reference"], actor, invoice_id=gone["invoice_id"],
                                 received_on=(seen.get("day") or str(gone.get("matched_at") or "")[:10]) or None,
-                                qbo_payment_id=gone.get("qbo_payment_id"), qbo_total_cents=whole, again_of=gone)
+                                qbo_payment_id=gone.get("qbo_payment_id"), qbo_total_cents=whole, again_of=gone, separate=True)
+    if gone.get("qbo_line"):   # what QuickBooks showed, for telling a change there since (qbo_sync._changed)
+        job["payments"][-1]["qbo_line"] = gone["qbo_line"]
+    return done
 
 
 # ---------- what the confirm says ----------
