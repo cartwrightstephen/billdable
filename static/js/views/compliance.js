@@ -9,7 +9,7 @@
 import { unesc, escDeep, fmtDate } from "../format.js";
 import { askConfirm } from "../dom.js";
 import { field, formErrorLine, formValues, clearForm, tickBox, keptFileInput, chosenFile } from "../forms.js";
-import { readJson, sendFile, setNetBanner } from "../net.js";
+import { readJson, sendFile, setNetBanner, ALREADY } from "../net.js";
 import { state, me, currentView, onSessionEnd } from "../state.js";
 import { post, render, toast, can, moreDetails, dayHeader, TRY_AGAIN } from "../app-core.js";
 
@@ -279,7 +279,7 @@ export const actions = {
     if (!r.ok) { toast(r.data.error || "The file didn't upload."); return; }
     clearForm(form);
     took(r.data);
-    toast("Uploaded");
+    toast(r.data.repeated ? ALREADY : "Uploaded");
     render();
   },
   "compliance-delete-doc": async (el) => {

@@ -5,8 +5,9 @@ import { mayTake } from "./jobs.js";
 import { pathFor, routeFromPath, refusalLink, refusalLinkData, refusalToastAction } from "./routes.js";
 import { resetTrail, stepTrail, previousPage } from "./trail.js";
 import { FIELD_HELP, NAV_HELP, helpFor } from "./help.js";
-import { readJson, setNetBanner, noAnswer, UNSURE } from "./net.js";
-import { sendOf, forgetSends, askNumber, answers, numberOf } from "./sends.js";
+import { readJson, setNetBanner, noAnswer, dayHeader, UNSURE, ALREADY } from "./net.js";
+import { forgetFiledPicks } from "./inbox.js";
+import { sendOf, askNumber, answers, numberOf } from "./sends.js";
 import { labelTables } from "./dom.js";
 import { refuseForm, clearForm, clearAllForms, askZipState, keepFiles } from "./forms.js";
 import { setBillingStyle, termText } from "./terms.js";
@@ -193,12 +194,7 @@ export function applyLocation() {
   history.replaceState(null, "", pathFor(currentView, currentJobId, currentDetailId));
 }
 
-// The day it is here (Nov 27): the To Do rows and the job dates the server answers with follow
-// this person's day, not UTC's, which a US evening is already past.
-export function dayHeader() {
-  const d = new Date();
-  return { "X-Duracash-Today": `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}` };
-}
+export { dayHeader };
 
 export async function load() {
   const number = askNumber();
@@ -256,6 +252,7 @@ export function setState(data) {
   stateVersion++;
   setData(escDeep(data));
   setBillingStyle(state.company && state.company.billing_style);
+  forgetFiledPicks(state.inbox);
   state.jobs.forEach(withPayer);
   Object.values(jobDetails).forEach(placeJob);
   Object.values(listPages).forEach(p => { p.stale = true; p.failed = false; });
@@ -352,8 +349,8 @@ export async function post(path, body = {}, opts = {}) {
   const emailsBefore = state ? state.email_log_total || 0 : 0;
   jobDetails = {};
   // A question asked before the real save (check_only) saves nothing, so it takes no id.
-  const send = body.check_only ? { headers: {}, done() {} }
-    : sendOf(path, opts.formKey ? { form: opts.formKey } : { what: anchor && anchor.dataset ? { ...anchor.dataset } : body });
+  const send = body.check_only ? { headers: {}, over() {}, done() {}, saved() {} }
+    : sendOf(path, opts.formKey ? { form: opts.formKey } : { what: anchor && anchor.dataset ? { ...anchor.dataset } : { ...body, password: undefined } });
   const number = askNumber();
   let res;
   try {
@@ -363,11 +360,13 @@ export async function post(path, body = {}, opts = {}) {
       body: JSON.stringify(body),
     });
   } catch (_) {
+    send.over();
     setNetBanner(true);
     unsure();
     return;
   }
   const data = answers(await readJson(res), number);
+  send.over();
   if (noAnswer(res, data)) { unsure(); return; }
   setNetBanner(false);
   if (res.status === 401) {
@@ -387,9 +386,8 @@ export async function post(path, body = {}, opts = {}) {
   if (!res.ok) {
     toast((data.error || "Request failed") + (data.request_id ? ` Reference: ${data.request_id}.` : ""));
   } else {
-    send.done();
-    if (!body.check_only) forgetSends();
-    if (data.repeated) toast("This was already saved. It wasn't recorded twice.");
+    send.saved();
+    if (data.repeated) toast(ALREADY);
     else if (!opts.quiet) toast("Saved");
     if (opts.formKey) clearForm(opts.formKey);
     if (opts.close) formOpen[opts.close] = false;
