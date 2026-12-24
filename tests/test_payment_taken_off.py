@@ -521,8 +521,8 @@ class SameCheckTests(Base):
             return domain.same_payment(domain.pay_facts(ref=a, cents=100, day="2026-11-02", **k), domain.pay_facts(ref=b, cents=cents, day=day, pay_app="PA-PINE-01"))
         for b in ("CHK 2207", "002207", "chk#2207", "2207 PA-PINE-01", "CHK 2207 11/02", "2207 (rest)"):
             self.assertEqual(how("2207", b), "number", b)
-        self.assertEqual([how("417", "2417"), how("2207", "2208"), how("2207", "2207 / 2208"), how("2207", ""), how("ACH", "wire"), how("ACH", "ACH", day="2026-11-20")],
-                         ["other", "other", "maybe", "day", "day", ""])
+        self.assertEqual([how("417", "2417"), how("2207", "2208"), how("2207", "2207 / 2208"), how("2207", ""), how("ACH", "wire"), how("ACH", "ACH", day="2026-11-20"), how("ACH", "ACH", day="2026-11-23")],
+                         ["other", "other", "maybe", "day", "day", "late", ""])
         self.assertEqual([how("2207", "CHK 2207", cents=90), how("2207", "CHK 2207", day="2026-12-02"), how("2207", "2207", day="2026-12-02")], ["amount", "far", "far"])
 
     def test_one_taken_off_stays_off_when_the_revised_pay_app_has_a_new_amount(self):
@@ -596,7 +596,7 @@ class SameCheckTests(Base):
         self.sync(first, second)
         self.assertEqual(len(self.state["audit"]), before + 1, "in the activity log once")
         self.assertEqual(len(self.sync(first, second, self.paid(100_000, pid="79", ref="2400", day="2026-11-06"))["recorded"]), 1, "it stands for one payment only")
-        self.asks(lambda sep: domain.record_payment_again(self.state, self.id, self.job["payments_taken_off"][0]["id"], "Sam", separate=sep))
+        domain.record_payment_again(self.state, self.id, self.job["payments_taken_off"][0]["id"], "Sam")   # the others are other payments by their QuickBooks ids: no question
         self.assertIn(("2300", 100_000), self.on())
 
     def test_one_moved_in_quickbooks_is_said_once_and_can_be_put_right(self):

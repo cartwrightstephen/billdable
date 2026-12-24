@@ -2808,9 +2808,9 @@ class Handler(BaseHTTPRequestHandler):
                                      received_on=str(pick.get("date") or "") or None,
                                      qbo_payment_id=str(pick.get("qbo_id") or "") or None,
                                      qbo_total_cents=pick.get("qbo_total_cents"), separate=pick.get("separate") is True,
-                                     # Another number, or the same one months apart, is looked at when the rows
+                                     # Another number, or days far apart, is looked at when the rows
                                      # are proposed (qbo_csv.py), where the file can show both payments.
-                                     not_asked=("other", "far"))
+                                     not_asked=("other", "far", "late"))
                 if pick.get("qbo_id") and pick.get("chosen") is True:
                     # Picked by a person, whatever pay app QuickBooks has it on (qbo_sync._changed).
                     job = next(j for j in state["jobs"] if j["id"] == str(pick.get("job_id")))

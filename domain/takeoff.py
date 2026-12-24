@@ -469,7 +469,12 @@ def record_payment_again(state: dict[str, Any], job_id: str, payment_id: str, ac
         raise domain.GateError("That payment is not in the list of payments taken off.")
     if gone.get("again_at"):
         raise domain.GateError("That payment is already recorded again.")
-    like = domain.recorded_like(state, job, gone["invoice_id"], domain.pay_facts(gone, pay_app=gone.get("number") or ""), skip=("id",))
+    # Looked for as it is about to be recorded: as QuickBooks shows it now, when that is known.
+    seen = gone.get("qbo_seen") or {}
+    ref = str(seen.get("number") or "") if gone.get("qbo_by_day") or str(gone["reference"]).startswith("manual-") else gone["reference"]
+    cents, day = seen.get("cents") or gone["amount_cents"], seen.get("day") or ("" if gone.get("undated") else str(gone.get("matched_at") or "")[:10])
+    facts = domain.pay_facts(ref=ref, cents=cents, day=day, qbo_id=gone.get("qbo_payment_id"), pay_app=gone.get("number") or "")
+    like = domain.recorded_like(state, job, gone["invoice_id"], facts, skip=("id",))
     if like:
         how, _job, inv, p = like
         whole = bool(p.get("qbo_payment_id")) and p.get("qbo_total_cents") == p["amount_cents"]
@@ -479,15 +484,14 @@ def record_payment_again(state: dict[str, Any], job_id: str, payment_id: str, ac
             raise domain.GateError(f"This check is already recorded on {inv.get('number')} as {p['reference']}. Take that one off first if this is the one to keep.")
         if not separate:
             ask_same_payment(like)
-    seen = gone.get("qbo_seen") or {}
-    whole, cents = seen.get("total_cents") or gone.get("qbo_total_cents"), seen.get("cents") or gone["amount_cents"]
+    whole = seen.get("total_cents") or gone.get("qbo_total_cents")
     if whole and gone.get("qbo_payment_id"):
         # Another part of it can be recorded since: never more than QuickBooks shows in all.
         cents = min(cents, whole - qbo_recorded(state, gone["qbo_payment_id"]))
         if cents <= 0:
             raise domain.GateError("This QuickBooks payment is already recorded.")
     done = domain.match_payment(state, job_id, cents,
-                                str(seen.get("number") or "") if gone.get("qbo_by_day") or str(gone["reference"]).startswith("manual-") else gone["reference"], actor, invoice_id=gone["invoice_id"],
+                                ref, actor, invoice_id=gone["invoice_id"],
                                 received_on=(seen.get("day") or str(gone.get("matched_at") or "")[:10]) or None,
                                 qbo_payment_id=gone.get("qbo_payment_id"), qbo_total_cents=whole, again_of=gone, separate=True)
     for key in ("qbo_line", "qbo_number"):   # what QuickBooks showed, for telling a change there since (qbo_sync._changed), and its check number
