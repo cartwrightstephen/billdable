@@ -83,6 +83,18 @@ class ReadOnlyHttpTests(unittest.TestCase):
         self.assertEqual(res.status, 200, data)
         return res.getheader("Set-Cookie").split(";")[0], data["user"]
 
+    def test_the_demo_takes_no_payment_off(self):
+        res, _ = self.request("POST", "/api/auth/login", {"email": auth.DEMO_EMAIL, "password": auth.DEMO_PASSWORD})
+        cookie = res.getheader("Set-Cookie").split(";")[0]
+        _, state = self.request("GET", "/api/state", cookie=cookie)
+        job = next(j for j in state["jobs"] if j.get("payments"))
+        with mock.patch.dict("os.environ", {"DURACASH_DEMO": "readonly"}):
+            for action, body in (("payment-take-off", {"reason": "Typo"}), ("payment-take-off", {"check_only": True}), ("payment-record-again", {})):
+                res, out = self.request("POST", f"/api/jobs/{job['id']}/{action}", {"payment_id": job["payments"][0]["id"], **body}, cookie=cookie)
+                self.assertEqual((res.status, out.get("read_only")), (403, True), out)
+        _, after = self.request("GET", "/api/state", cookie=cookie)
+        self.assertEqual(next(j for j in after["jobs"] if j["id"] == job["id"])["payments"], job["payments"])
+
     def test_a_held_company_keeps_its_data_but_takes_no_changes(self):
         cookie, user = self.signup("hold@example.com")
         job = {"name": "Ash", "customer": "Ash GC", "contract_cents": 100000, "address": "1 Ash St", "approver": "Al Ash", "ap_email": "ap@ashgc.com", "phone": "(404) 555-0100", "role": "Owner"}
