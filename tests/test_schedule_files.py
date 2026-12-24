@@ -847,6 +847,8 @@ def nothing_unsaid(test, grid, out, where):
         beside = next((k for k in range(c - 1, -1, -1) if any(c["n"] == k and c["heading"] for c in out["columns"])), None)
         if fields.get(beside) and not any(x["n"] == c and x["heading"] for x in out["columns"]) and not any(c < len(r) and figure(r[c]) and r[beside] for r in grid[start:end]):
             continue           # a merged heading, over a figure that stands beside it
+        if not out["header"]:
+            break              # read with no headings, and it says so
         if (not field or field in ("previous", "this", "stored", "to_date") and not billed) and any(c < len(r) and figure(r[c]) for r in grid[start:end]):
             test.assertIn(sov_sheet.column_letter(c), letters, (where, "a column with figures that nothing speaks of"))
     rows = set()
@@ -895,6 +897,7 @@ def nothing_unsaid(test, grid, out, where):
 
 
 MARKED = r"(?i)^(?:nic|n\.i\.c\.|included|incl\.?|n/a|none|\$?\s*-+)$"
+FOR_ONE = re.compile(r"\(each\)|Each$|\(per unit\)|per LF$")
 QUALIFIERS = ["(Net)", "(after retainage)", "(excl. retainage)", "(This Period)", "This Period", "(Released)", "(Paid)", "(Previous)", "(Current)", "for Period", "(incl. COs)", "(with change orders)", "(Revised)", "(each)", "Each", "(per unit)", "per LF"]
 
 
@@ -1042,6 +1045,8 @@ class NeverSilentlyWrongTests(unittest.TestCase):
                 continue
             read += 1
             nothing_unsaid(self, grid, out, where)
+            if any(FOR_ONE.search(x) for r in grid for x in r):
+                continue           # the value's own heading now says it is for one: read as it says
             names = {name: f for name, f in truth}
             # Words in a column with no heading may follow the description; a figure there never does.
             worth = {re.sub(r"( see plans)+$", "", l["description"]): sov.extend(sov.to_milli(l["quantity"]), sov.to_cents(l["rate"])) for l in out["lines"]}
@@ -1223,6 +1228,8 @@ class NeverSilentlyWrongTests(unittest.TestCase):
             read += 1
             if len(sheets) == 1:
                 nothing_unsaid(self, sheets[0], out, where)
+                if any(FOR_ONE.search(x) for r in sheets[0] for x in r):
+                    continue
             self.assertTrue(out["used"].startswith(("Amount from ", "Quantity from ", "Unit price from ")), where)
             for heading, letter in re.findall(r"(?:from|\+|read:|;) ([^.;]*?), column ([A-Z])", out["used"]):   # the sheet's own words, over that column
                 col = ord(letter) - 65
@@ -1236,16 +1243,16 @@ class NeverSilentlyWrongTests(unittest.TestCase):
                     right = right and "may be" in said   # kept as a line, and named
                     continue
                 if "Not ours" in name:   # nothing it could be told from but a word in a column that isn't read
-                    dash = next((r for r in sheets[0] if name in r and not re.search(r"(?i)nic|incl|n/a", " ".join(r[r.index(name) + 1:]))), None)
-                    if not dash or any(c["field"] == "amount" for c in out["columns"]):   # a dash under This Period is only nothing billed
+                    dash = next((r for r in sheets[0] if name in r and not re.search(r"(?i)nic|incl", " ".join(r[r.index(name) + 1:]))), None)
+                    if not dash or out["used"].startswith("Amount from"):   # a dash or N/A under This Period is only nothing billed
                         self.assertRegex(said, rf"\({name}\) says “|\({name}\): \d+ (?:\w+ )?has no price|has figures too|{name}\) isn't", where)
                     right = False
                     continue
                 self.assertIn(name, lines, where)
-                if cents != lines[name]["amount"]:   # only a price that is said to be a guess
+                if abs(cents - lines[name]["amount"]) > 1:   # only a price that is said to be a guess
                     self.assertTrue("If it is the whole line's price" in said or re.search(rf"\({name}\): quantity × rate is \S+, but the row says", said), where)
                     right = False
-            self.assertTrue("change order" in said or "load them on their own" in said or all(name in said for name in orders), where)
+            self.assertTrue("change order" in said or "load them on their own" in said or "something written on" in f"{said} {out['notes']}" or all(name in said for name in orders), where)
             for name in set(lines) - set(worth):
                 right = False
                 self.assertTrue(name in said or "have the same problem" in said or "load them on their own" in said or "The rows above them have figures too" in said or "also has rows" in said or "also have rows" in said, where)

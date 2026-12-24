@@ -185,7 +185,7 @@ _RET = r"ret(?:ainage|ention|ained|\b)"
 _NET = re.compile(rf"\bnet\b|\b(?:less|after|minus|without|excl\w*) (?:\w+ ){{0,2}}{_RET}|\bless (?:\d+ )*\d+ ?%")
 # "Scheduled Value (each)", "Bid Amount per LF": what one of them is worth, whatever else the heading calls it.
 _FOR_ONE = re.compile(r"^each\b|\b(?:each|unit)$|(?:/|\bper ) ?(?:unit|each|ea|[lsc][fy]|(?:lin\w*|sq\w*|cu\w*) (?:ft|foot|feet|yd|yard|yards)|foot|feet|yard|tons?|hr|hour|day)\b")
-_MONEY_WORD = re.compile(r"\b(?:price|cost|rate|value|amount|sum|bid)\b")
+_MONEY_WORD = re.compile(r"\b(?:price|cost|rate|value|amount|sum)\b")
 
 
 @lru_cache(maxsize=4096)
@@ -312,7 +312,7 @@ def _named(h: str) -> str:
         return "unit"
     if re.search(r"\bbalance\b|\bto finish\b|\bremaining\b", h):
         return "balance"
-    if (previous or this) and re.search(r"\bunit (?:price|cost|rate)\b", h):
+    if (previous or this) and re.search(r"\bunit (?:price|cost|rate)\b|\bprice\b|\brate\b", h):
         return "other"            # a price, whenever it is of: not what was billed
     if (previous or this) and _PAID.search(h):
         return "other"            # money in, or the job's own cost: net of retainage, and not what was billed
@@ -320,8 +320,9 @@ def _named(h: str) -> str:
         return "other" if "stored" in h and "complet" not in h else "previous"
     if h in _BILLED_WORDS:
         return "billed"           # the total to date, when the balance bears it out (_settled)
-    if _FOR_ONE.search(h) and _MONEY_WORD.search(h) and not re.search(r"\b(?:labou?r|materials?|equipment|hours|hrs|qty|quantity)\b|\b(?:scheduled value|contract information) unit$", h) and not _started_words(h):
-        return "rate"
+    if _FOR_ONE.search(h) and (_MONEY_WORD.search(h) or not re.search(r"\bunit$", h)) and not re.search(r"^(?:scheduled value|contract information) unit$|\b[a-l] scheduled value unit$", h) and not _started_words(h):
+        if (whole := " ".join(_FOR_ONE.sub(" ", h).split())) and _named(whole) in ("amount", "rate"):
+            return "rate"         # "Contract Amount Each"; never "Value Engineering Each"
     if _SCHEDULED.fullmatch(h) or _CLIENTS.fullmatch(h):   # "Current Contract" is the contract, not this period
         return "amount"
     if re.search(r"\bto ?date\b", h) and re.search(r"\b(?:paid|payments?|received|collected|cost|costs|hours|hrs|spent|expended)\b", h):
@@ -940,6 +941,8 @@ def _uncertain(table: dict[str, Any], spans: list[range], cols: dict[str, list[i
     column = lambda c: _letter_list([c], names)
     if "amount" not in cols and "rate" in cols and "quantity" not in cols:
         c = cols["rate"][0]
+        if done := [k for k in cols.get("progress", []) if any(_nonzero(row, spans[k]) for _, _, row in table["body"]) and not _summed(table, spans, c)]:   # "Qty (This Period) | Price"
+            return f"column {column(c)} may be the price of one, and column {column(done[0])} how many"
         if not _BARE.fullmatch(_bare_words(names[c])) or _for_one(names[c]):
             return f"column {column(c)} is a price for one, and no column is headed as the quantity"
         if unread:

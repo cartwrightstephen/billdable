@@ -877,6 +877,12 @@ class FifthLookTests(unittest.TestCase):
         out = self.read(["Item", "Description", "Qty (installed)", "Unit", "Unit Price", "Amount"], ["1", "Pipe", 60, "LF", 50, 3000], ["", "Total", "", "", "", 3000])
         self.assertTrue(out.get("ask") or "Qty (installed), column C" in out["used"].split("Not read:")[-1], out)
 
+    def test_how_many_this_period_beside_a_price(self):
+        for name in ("Qty (This Period)", "Quantity This Period", "Qty Installed"):
+            rows = [["Item", "Description", name, "Price"], ["1", "Pipe", 100, 85], ["2", "Curb", 30, 20]]
+            self.assertIn("price of one", self.read(*rows).get("ask") or "", name)
+            self.assertIn("price of one", self.read(*rows, ["", "Total", "", 9100]).get("ask") or "", name)
+
     def test_a_long_heading_keeps_what_its_brackets_say(self):
         name = "Scheduled Value of the Work under this Subcontract (labor only)"
         self.assertIn("(labor only)", self.read(["Item", "Description", name], ["1", "Demo", 8000])["used"])

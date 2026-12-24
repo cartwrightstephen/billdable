@@ -90,13 +90,21 @@ MAX_XLSX_CELL = 32_767           # characters in a cell, Excel's own limit
 MAX_COLS = 256
 
 
+_COLS: dict[str, int] = {}                          # the letters met so far: a sheet has the same few over and over
+
+
 def _col(ref: str) -> int:
     """The column number of a cell reference ("A1" is 0), or MAX_COLS for one past the limit."""
+    letters = (ref or "").rstrip("0123456789")
+    if letters in _COLS:
+        return _COLS[letters]
     n = 0
-    for ch in re.match(r"[A-Z]*", ref or "").group(0):
+    for ch in re.match(r"[A-Z]*", letters).group(0):
         n = n * 26 + ord(ch) - 64
         if n > MAX_COLS:
             return MAX_COLS
+    if len(letters) <= 2 and letters.isascii() and letters.isalpha():
+        _COLS[letters] = max(n - 1, 0)
     return max(n - 1, 0)
 
 
