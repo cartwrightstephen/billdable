@@ -343,11 +343,15 @@ export function lienBody(typed, was) {
   const changed = BOXES.filter(k => k !== "waiver_signed_on" && k in typed && typed[k] !== was[k]), pick = (from) => Object.fromEntries(changed.map(k => [k, from[k]]));
   return { seen: was.turn, ...pick(typed), was: pick(was), ...waiverBox(typed, was.waiver_signed_on) };
 }
-function saveLiens(el) {
+async function saveLiens(el) {
   const key = `lien-${unesc(el.dataset.job)}`;
   // Its first try was saved: the waiver in the box is in, so the box and "another waiver" start over. Other dates typed stay.
   const first = () => { for (const k of ["waiver_signed_on", "waiver_another"]) if (formDraft[key]) delete formDraft[key][k]; shown.delete(key); };
-  return save(liensAt(el), lienBody(formValues(key), shown.get(key)), { formKey: key, anchor: el, first }, postUnlessWaiverOut);
+  const body = lienBody(formValues(key), shown.get(key)), r = await save(liensAt(el), body, { formKey: key, anchor: el, first }, postUnlessWaiverOut);
+  // What was typed here while it was going is over the person's own save, which they know of: not one made elsewhere.
+  const was = r && r.ok && shown.get(key);
+  if (was) for (const k of BOXES) if (k in body) was[k] = body[k];
+  return r;
 }
 // One row's button, or one step of the bond checklist: only that goes (row: the server keeps all else as it is saved),
 // so what is typed in the boxes below stays typed, and two rows marked one after the other are both kept.
