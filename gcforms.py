@@ -41,7 +41,6 @@ import domain
 import importer
 import payapp_pdf
 import pdf_forms
-import sov
 
 FORM_TYPES = {
     "payapp": "Pay app (cover page)",
@@ -458,41 +457,7 @@ def _day(iso: Any) -> date | None:
         return None
 
 
-def sheet_rows(job: dict[str, Any], invoice: dict[str, Any]) -> list[dict[str, Any]]:
-    """The continuation sheet's rows as payapp_pdf prints them: each schedule line, then overhead
-    and profit, then change orders billed unsigned; or the pay app's own lines without a schedule."""
-    sheet = invoice.get("sov_sheet") or invoice.get("sov_lines") or []
-    pct_ret = int(invoice.get("retainage_pct", job.get("retainage_pct")) or 0)
-    rows: list[dict[str, Any]] = []
-    if not sheet:
-        for line in invoice.get("lines", []):
-            rows.append({"item": "", "description": line.get("label", ""), "scheduled": None, "previous": None,
-                         "this_period": line.get("amount_cents", 0), "stored": None, "to_date": None, "pct": None,
-                         "balance": None, "retainage": None})
-        return rows
-    for e in sheet:
-        c = sov.sheet_columns(e, pct_ret)
-        rows.append({"item": str(e.get("item", "")), "description": e.get("description", ""), **c})
-    terms = payapp_pdf.terms_for(job, invoice)
-    bp = terms["op_bp"]
-    if bp:
-        live = [inv for inv in job.get("invoices", []) if inv.get("status") in payapp_pdf.LIVE]
-        earlier = live[: live.index(invoice)] if invoice in live else live
-        prev = sum(inv.get("op_cents", 0) for inv in earlier)
-        this = invoice.get("op_cents", 0)
-        sched = terms["op_scheduled_cents"]
-        to = prev + this
-        rows.append({"item": "", "description": f"Overhead and profit {bp / 100:g}%", "scheduled": sched, "previous": prev,
-                     "this_period": this, "stored": 0, "to_date": to, "pct": (100 * to) // sched if sched else 0,
-                     "balance": sched - to, "retainage": sov.retainage_on(to, pct_ret)})
-    unsigned = {co["id"] for co in terms["pending_cos"]}
-    for row in sov.co_rows(job, invoice):
-        sched, to = row["scheduled_cents"], row["to_date_cents"]
-        rows.append({"item": "", "description": f"CO {row['number']}" + (" (unsigned)" if row["co_id"] in unsigned else ""),
-                     "scheduled": sched, "previous": row["previous_cents"], "this_period": row["this_cents"], "stored": 0,
-                     "to_date": to, "pct": (100 * to) // sched if sched else 0, "balance": sched - to,
-                     "retainage": sov.retainage_on(to, pct_ret)})
-    return rows
+sheet_rows = payapp_pdf.sheet_rows   # the PDF's own rows, so a client's form can't say anything else
 
 
 def _application_no(invoice: dict[str, Any], fallback: int) -> int:
