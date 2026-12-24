@@ -622,6 +622,7 @@ class OrdinarySheetsTests(unittest.TestCase):
                 self.assertEqual((out["total_cents"], out["check"]["status"], out["check"]["sheet_cents"]), (11_825_050, "match", 11_825_050))
                 self.assertTrue(out["used"].startswith("Amount from SCHEDULED VALUE, column C. Description from DESCRIPTION OF WORK, column B."), out["used"])
                 self.assertNotIn("Not read", out["used"])
+                self.assertIn("Billed to date from TOTAL COMPLETED AND STORED TO DATE, column G.", out["used"])
                 self.assertEqual({k: out["billed"].get(k) for k in ("to_date_cents", "stored_cents", "retainage_cents", "previous_cents")},
                                  {"to_date_cents": 6_425_000, "stored_cents": 200_000, "retainage_cents": 642_500, "previous_cents": None})
 

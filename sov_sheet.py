@@ -890,7 +890,11 @@ def _read_table(table: dict[str, Any], file: bool) -> dict[str, Any]:
 
 
 def _column(c: int, names: list[str]) -> str:
-    return f"{names[c][:40]}, column {column_letter(c)}" if names[c] else f"column {column_letter(c)}"
+    name = names[c]
+    if len(name) > 40:   # without "(D+E+F)", and cut between words
+        name = re.sub(r"\s*\([^)]*\)", "", name) or name
+        name = name if len(name) <= 60 else name[:60].rsplit(" ", 1)[0] + "..."
+    return f"{name}, column {column_letter(c)}" if name else f"column {column_letter(c)}"
 
 
 def _used(cols: dict[str, list[int]], names: list[str], left: list[int]) -> str:
