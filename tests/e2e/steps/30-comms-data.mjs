@@ -221,6 +221,8 @@ export default async function ({ browser, page, BASE, step, signedInPage, confir
     await p.locator("#my-phone").fill("555-01");
     await p.locator(".save-bar").getByRole("button", { name: "Save" }).click();
     await p.locator("#my-phone-err").filter({ hasText: /\S/ }).waitFor();
+    await p.locator('[data-form-key="account"]:not([inert])').waitFor();   // not typed in while it saves
+    assert.equal(await p.evaluate(() => document.activeElement.id), "my-phone", "the cursor is in the box that was refused");
     await p.locator("#my-phone").fill("(404) 555-0142");
     await p.locator(".save-bar").getByRole("button", { name: "Save" }).click();
     await p.getByText("Saved", { exact: true }).first().waitFor();

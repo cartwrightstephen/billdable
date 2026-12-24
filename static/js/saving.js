@@ -32,8 +32,11 @@ function show(form, f) {
 export function showGoing() { for (const s of going) show(s.form, s.spec); }
 
 // Not to be typed in, the card let go of the focus: it comes back to the button, unless something else took it.
-function refocus(spec, visit) {
+function refocus(spec, visit, from) {
   const at = document.activeElement, card = fillingOf() === visit && (!at || at === document.body) ? document.querySelector(spec.card) : null;
+  // Refused, and its Save stands outside the card (My account, Company): the box with the error takes the cursor from it.
+  const bad = from && at === from && fillingOf() === visit ? document.querySelector(`${spec.card} [aria-invalid="true"]`) : null;
+  if (bad) { bad.focus(); return; }
   const button = card && spec.button(card);
   if (button) button.focus({ preventScroll: true });
 }
@@ -49,7 +52,7 @@ export async function whileSaving(form, fn, mine = null, from = null) {
     going.delete(save);
     endSave(mark);
     show(form, spec);
-    refocus(spec, visit);
+    refocus(spec, visit, from);
     if (state && document.querySelector(".typed-saving")) render();   // the line that said it was saving
   }
 }
