@@ -53,8 +53,12 @@ def _norm(s: str) -> str:
 
 def _cents(raw: str) -> int | None:
     t = (raw or "").strip().replace("$", "")
-    negative = t.startswith("(") and t.endswith(")") or t.startswith("-")
-    t = t.strip("()-")
+    # A minus goes before or after ("1,250.00-", as some reports write it), or parentheses around;
+    # one parenthesis alone, or two signs, isn't a number anyone can be sure of.
+    m = re.fullmatch(r"\((?P<paren>[^()-]+)\)|-(?P<before>[^()-]+)|(?P<after>[^()-]+)-|(?P<plain>[^()-]+)", t)
+    if not m:
+        return None
+    negative, t = m.lastgroup != "plain", m[m.lastgroup]
     if "," in t and not re.fullmatch(r"\d{1,3}(,\d{3})+(\.\d{1,2})?", t):   # "1234,50" is not 123,450
         return None
     t = t.replace(",", "")

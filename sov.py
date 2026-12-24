@@ -592,7 +592,8 @@ HEADER_WORDS = {
     "rate": ("rate", "unit rate", "unit price", "price", "unit cost", "cost", "each"),
     "amount": ("amount", "total", "value", "scheduled value", "extended", "ext", "line total", "sum"),
 }
-NUMBER_RE = re.compile(r"^\(?-?\$?(?:\d[\d,]{0,20})?(?:\.\d{1,6})?\)?%?$")
+# A trailing minus ("500.00-") is still a number cell, so it is refused by name, not passed over for another cell.
+NUMBER_RE = re.compile(r"^\(?-?\$?(?:\d[\d,]{0,20})?(?:\.\d{1,6})?-?\)?%?$")
 QTY_UNIT_RE = re.compile(r"^(\d[\d,]*(?:\.\d+)?)\s+([A-Za-z]{1,6}\.?)$")
 # "Tile 1200 SF @ 8.50", "1,200 sf at $8.50/sf" or "300 LF x 4.25" in one cell: a description (optional),
 # a quantity, a unit (optional) and a rate.
