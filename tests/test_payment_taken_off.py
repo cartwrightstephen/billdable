@@ -202,6 +202,15 @@ class RetainageTests(Base):
         self.assertEqual(self.job["retainage_taken_off"][0]["taken_off_reason"], "Typed on the wrong job")
         self.assertEqual(self.state["audit"][-1]["action"], "retainage_taken_off")
 
+    def test_the_monthly_email_and_the_jobs_file_leave_it_out(self):
+        said = lambda: metrics.month_summary(self.state, 2026, 11)[1] + job_archive.summary_text(self.state, self.job)
+        p = self.hold()
+        self.assertIn("Retainage received: $400.00.", said())
+        self.assertIn("RET 1", said())
+        self.off(p)
+        self.assertNotIn("Retainage received", said())
+        self.assertNotIn("RET 1", said())
+
     def test_two_the_same_take_off_the_one_meant(self):
         a, b = self.hold(10_000), self.hold(10_000)
         self.off(a)
