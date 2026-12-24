@@ -1077,6 +1077,8 @@ fieldset.co-items legend, fieldset.co-backup legend { color: var(--muted); font-
 .prompt-pay-accept:empty { display: none; }
 /* Was a lien waiver signed (views/waiversigned.js); who owns the property's bond checklist (views/compliance.js) */
 .waiver-said-grid { flex-basis: 100%; }
+.waiver-one + .waiver-one { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+.waiver-one > p { margin: 0 0 8px; }
 .waiver-said.needs-answer { border-left: 4px solid var(--amber); }
 .lien-bond ul { list-style: none; padding: 0; margin: 0; }
 .lien-bond .terms-check { min-height: 44px; align-items: center; }

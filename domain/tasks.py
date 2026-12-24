@@ -44,6 +44,8 @@ DONE_TASKS_SHOWN_DAYS = 30
 def row_key(row: dict[str, Any]) -> str:
     """kind:job_id:item, the same for the same row from one snapshot to the next. A pay app to sign
     has a row for each approver, so whose it is comes last."""
+    if row.get("kind") in {"affidavit", "waiver_in_effect"} and row.get("invoice_id") and row.get("item_id"):
+        return f"{row['kind']}:{row.get('job_id', '')}:{row['invoice_id']}:{row['item_id']}"   # another waiver of the same pay app
     item = row.get("invoice_id") or row.get("co_id") or row.get("item_id") or row.get("email_id") or ""
     return f"{row.get('kind', '')}:{row.get('job_id', '')}:{item}" + (f":{row['for_user']}" if row.get("for_user") else "")
 

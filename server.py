@@ -4185,7 +4185,7 @@ class Handler(BaseHTTPRequestHandler):
         ctx.reply["compliance"] = compliance.view(state, self._viewer_today())
 
     def _m_compliance_liens(self, state: dict, m, ctx: "Ctx") -> None:
-        compliance.set_job_liens(state, m.group(1), ctx.body, ctx.actor)
+        compliance.set_job_liens(state, m.group(1), ctx.body, ctx.actor, self._viewer_today())
         ctx.reply["compliance"] = compliance.view(state, self._viewer_today())
 
     def _p_compliance_doc_delete(self, m, ctx: "Ctx") -> None:
@@ -4834,12 +4834,15 @@ def _resolve(h, st, j, i, c):
     job = domain.resolve_packet_item(st, j, i, c.actor, reason=_text(c.body, "reason"), may_override=profiles.has_perm(c.user, "send_payapps", st))
     item, inv = domain._find_packet_item(job, i)
     if said and domain.is_waiver_item(item):
-        domain.set_waiver_signed(st, j, inv["id"] if inv else domain.RETAINAGE_WAIVER, said, c.actor, h._viewer_today())
+        domain.set_waiver_signed(st, j, inv["id"] if inv else domain.RETAINAGE_WAIVER, said, c.actor, h._viewer_today(), upcoming=True)
     return job
 
 
 def _pull_back(h, st, j, i, c):
-    """Pull back emails the client, unless every version was submitted another way."""
+    """Pull back emails the client, unless every version was submitted another way. It asks whether a
+    waiver was signed where nobody has said (domain/gawaivers.py)."""
+    if domain.check_waiver_signed(c.body, h._viewer_today()):
+        domain.set_waiver_signed(st, j, i, c.body, c.actor, h._viewer_today())
     inv = next((x for job in st.get("jobs", []) if job["id"] == j for x in job.get("invoices", []) if x["id"] == i), {})
     if domain.emailed_version(inv):
         _confirmed(c, "the email")

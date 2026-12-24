@@ -32,7 +32,7 @@ Georgia, O.C.G.A. Title 44, Chapter 14, Article 8, Part 3 (§ 44-14-360 et seq.)
   was signed unless an affidavit of nonpayment is filed before then (60 days before 2021). The
   waivers Duracash sent are already clocked in domain/gawaivers.py and its To Do rows; here a
   waiver signed outside Duracash can be entered so it is counted too. Georgia's statutory waiver
-  forms have no notary block; the affidavit of nonpayment is sworn before a notary.
+  forms have no notary block; the affidavit of nonpayment is sworn before a witness and a notary.
 - Counting time, § 44-14-369 and § 1-3-1(d)(3): the first day isn't counted and the last is; a
   last day on a Saturday or Sunday runs through Monday, on a public and legal holiday (§ 1-4-1)
   through the next business day. § 1-4-1(a)(1) adopts the federal holidays as of Jan 1, 2022;
@@ -69,6 +69,30 @@ BOND_LOWER = {"key": "notice", "text": "You were hired by a subcontractor or sup
 BOND_PRIME = "The payment bond is for subcontractors and suppliers. If the public owner itself doesn't pay you, ask a Georgia attorney what you can do."
 
 
+# How an affidavit of nonpayment is filed (§ 44-14-366(g)(2)(C)): the one text, on the To Do, in the email, on
+# Jobs, Compliance and in the waiver page's notes (helper/waiver_forms.json; a test holds the two the same).
+AFFIDAVIT_HOW = ("Swear the affidavit of nonpayment before a witness and a notary, file it in the county where the property is, and within 7 days of filing "
+                 "send a copy to the owner by registered or certified mail or statutory overnight delivery, and to the contractor too "
+                 "if you weren't hired by the owner and a Notice of Commencement was filed.")
+
+
+def day_name(d: date) -> str:
+    return f"{d.strftime('%a, %b')} {d.day}, {d.year}"
+
+
+def affidavit_day_words(start: date, today: date) -> str:
+    """The day to file an affidavit of nonpayment by, for a waiver whose 90 days start on `start`: the
+    one sentence, wherever the app says it. The last business day on or before day 89 is the safe one."""
+    rule = next(d for d in GA_DEADLINES if d["key"] == "affidavit_nonpayment")
+    c = count(start, rule)
+    unsettled = f"day 90 is {day_name(c['counted'])}, and it isn't settled whether that day still counts"
+    if today <= c["file_by"]:
+        return f"File by {day_name(c['file_by'])}: {unsettled}."
+    if today <= c["counted"]:
+        return f"The safe day to file, {day_name(c['file_by'])}, has passed: {unsettled}. Ask a Georgia attorney today."
+    return f"Day 90 was {day_name(c['counted'])}."
+
+
 def bond_steps(tier: str, done: Any = ()) -> list[dict[str, Any]]:
     steps = [*BOND_STEPS, *([BOND_LOWER] if tier == "lower" else [])]
     return [{**s, "done": s["key"] in (done or [])} for s in steps]
@@ -77,7 +101,8 @@ def bond_steps(tier: str, done: Any = ()) -> list[dict[str, Any]]:
 # One deadline: `start` names the date it counts from (an input, or "later:a,b"); `days` are
 # calendar days, `business_days` business days (§ 1-3-1(d)(3) skips weekends and holidays in
 # periods under 7 days); `tiers` who it applies to (all when absent); `needs` an input without
-# which it doesn't apply, with `needs_note`; `never_later` a weekend doesn't move its last day; `public_too` it applies on public property as well; `done` the input that says it was done.
+# which it doesn't apply, with `needs_note`; `never_later` a weekend doesn't move its last day; `safe_days` file by the
+# business day on or before this many days, short of `days`, where the last day itself isn't settled; `public_too` it applies on public property as well; `done` the input that says it was done.
 GA_DEADLINES: list[dict[str, Any]] = [
     {"key": "preliminary_notice", "label": "Preliminary notice of lien rights (optional)", "cite": "O.C.G.A. § 44-14-361.3",
      "start": "first_furnished_on", "days": 30, "optional": True,
@@ -102,8 +127,8 @@ GA_DEADLINES: list[dict[str, Any]] = [
      "start": "done:lien_action", "days": 30,
      "help": "With the clerk of superior court within 30 days after starting the lawsuit."},
     {"key": "affidavit_nonpayment", "label": "Affidavit of nonpayment (waiver signed, not paid)", "cite": "O.C.G.A. § 44-14-366(g)",
-     "start": "waiver_signed_on", "days": 90, "never_later": True, "public_too": True, "needs": "waiver_signed_on", "needs_note": "Only for a waiver signed and not paid. Say on the pay app whether one was signed, or enter its date below.",
-     "help": "File before 90 days after the date on the waiver are up, or it takes effect as if paid. Sworn before a notary; copy to the owner within 7 days."},
+     "start": "waiver_signed_on", "days": 90, "safe_days": 89, "never_later": True, "public_too": True, "needs": "waiver_signed_on", "needs_note": "Only for a waiver signed and not paid. Say on the pay app whether one was signed, or enter its date below.",
+     "help": AFFIDAVIT_HOW},
 ]
 
 STATE_RULES: dict[str, dict[str, Any]] = {
@@ -114,7 +139,7 @@ STATE_RULES: dict[str, dict[str, Any]] = {
         "holidays": "us_federal",   # § 1-4-1(a)(1); the Governor's added days aren't known here
         "public_note": "Liens don't attach to public property in Georgia; a payment bond usually takes their place (its dates aren't worked out here).",
         "waiver_note": ("Georgia lien waivers must use the statutory forms (§ 44-14-366) and don't need a notary: the forms end with "
-                        "signature, seal and witness lines. The affidavit of nonpayment is sworn before a notary."),
+                        "signature, seal and witness lines. The affidavit of nonpayment is sworn before a witness and a notary."),
         "deadlines": GA_DEADLINES,
     },
 }
@@ -166,8 +191,8 @@ def count(start: date, rule: dict[str, Any], holidays: str = "us_federal") -> di
     """The deadline `rule` sets from `start`, as § 1-3-1(d)(3) counts: {counted, last_day,
     file_by, moved}. counted is start plus the days (the first day not counted, the last
     counted); last_day is that, moved off a weekend or holiday to the next business day;
-    file_by is the safer day to act by: counted when it is a business day, else the business
-    day before it. Business days (a period under 7 days) skip weekends and holidays as they go."""
+    file_by is the safer day to act by: counted (or day safe_days, where the rule has it) when
+    it is a business day, else the business day before it. Business days (a period under 7 days) skip weekends and holidays as they go."""
     if rule.get("business_days"):
         d, left = start, int(rule["business_days"])
         while left:
@@ -179,7 +204,7 @@ def count(start: date, rule: dict[str, Any], holidays: str = "us_federal") -> di
     last = counted
     while not rule.get("never_later") and not is_business_day(last, holidays):
         last += timedelta(days=1)
-    safe = counted
+    safe = start + timedelta(days=int(rule.get("safe_days") or rule["days"]))
     while not is_business_day(safe, holidays):
         safe -= timedelta(days=1)
     return {"counted": counted, "last_day": last, "file_by": safe, "moved": last != counted}

@@ -3892,7 +3892,7 @@ def daily_digest(state: dict[str, Any], base: str = "", now: datetime | None = N
     if tasks:
         parts.append(f"{len(tasks)} task{'' if len(tasks) == 1 else 's'}")
     subject = f"Due today in Duracash: {', '.join(parts)}"
-    lines = [f"- {r['job']}: {r['label']}. {r['text']}" + (f"\n  {base}{r['path']}" if base else "") for r in rows]
+    lines = [f"- {r['job']}: {r['label']}. {r['text']}" + (f" {r['note']}" if r["kind"] == "affidavit" else "") + (f"\n  {base}{r['path']}" if base else "") for r in rows]
     jobs = {j["id"]: j for j in state.get("jobs", [])}
     for t in tasks:
         job = jobs.get(t.get("job_id") or "")

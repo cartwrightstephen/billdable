@@ -533,6 +533,19 @@ def _late(state: dict[str, Any], job: dict[str, Any], today: date) -> dict[str, 
     return {k: _mark(p) for k, p in pics.items() if p and p["status"] == "late"}
 
 
+def late_now(state: dict[str, Any], job: dict[str, Any], today: date) -> dict[str, str]:
+    """What is late before a change to the answers, for mark_newly_late after it."""
+    return _late(state, job, today)
+
+
+def mark_newly_late(state: dict[str, Any], job: dict[str, Any], before: dict[str, str], today: date) -> None:
+    """Late from the answers just saved: known today, so tomorrow's email says so."""
+    after = _late(state, job, today)
+    for inv in job.get("invoices", []):
+        if after.get(inv["id"]) and after[inv["id"]] != before.get(inv["id"]):
+            inv.setdefault("prompt_pay", {})["entered_on"] = today.isoformat()
+
+
 def late(state: dict[str, Any], job: dict[str, Any], today: Any = None) -> dict[str, str]:
     """The pay apps late now, by the person's own day: what payment_off is told from before."""
     import domain
@@ -647,10 +660,7 @@ def set_terms(state: dict[str, Any], job_id: str, body: dict[str, Any], actor: s
     if lien and out["owner"]:
         lien.pop("public", None)
         lien["tier"] = "" if lien.get("tier") == "public" else lien.get("tier", "")
-    after = _late(state, job, today)
-    for inv in job["invoices"]:   # late from these answers: known today, so tomorrow's email says so
-        if after.get(inv["id"]) and after[inv["id"]] != before.get(inv["id"]):
-            inv.setdefault("prompt_pay", {})["entered_on"] = today.isoformat()
+    mark_newly_late(state, job, before, today)
     domain.audit(state, job_id, "prompt_pay_terms", f"{actor} updated the prompt pay answers on {job['name']}.", actor)
     return job
 

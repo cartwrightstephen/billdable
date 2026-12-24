@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import approve_help
 import domain
+import liens
 import waiver_form
 from test_money import clear_packet, new_job, new_state, send_open
 from test_round2_waivers import pdf_fields
@@ -228,9 +229,10 @@ class AffidavitReminder(unittest.TestCase):
         self.assertEqual((row["kind"], row["label"], row["tone"], row["perm"], row["invoice_id"]),
                          ("affidavit", "Affidavit of nonpayment", "amber", "send_waivers", self.inv["id"]))
         self.assertEqual(row["text"], f"{self.inv['number']}: the lien waiver sent {day_words(self.sent)} takes effect "
-                                      f"{day_words(self.effect)} unless you file an affidavit of nonpayment. Payment hasn't come in.")
-        self.assertTrue(row["note"].startswith("File it in the property's county; copy to the owner within 7 days"), row["note"])
-        self.assertIn("Sooner if the date on the waiver is earlier", row["note"])
+                                      f"{day_words(self.effect)} unless you file an affidavit of nonpayment. "
+                                      f"{liens.affidavit_day_words(self.sent, at(60).date())} Payment hasn't come in. "
+                                      "Sooner if the date on the waiver is earlier: enter it on the pay app.")
+        self.assertEqual(row["note"], liens.AFFIDAVIT_HOW)
         self.assertEqual(row["due"], "", "due today on the To Do, so This week shows it")
         self.assertEqual(rows(self.state, 79)[0]["tone"], "amber")
         urgent = rows(self.state, 80)[0]

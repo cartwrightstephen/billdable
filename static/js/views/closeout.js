@@ -180,7 +180,7 @@ export const views = {
   waivers() {
     // A finished job's waivers and releases are in its job file (J9).
     const jobs = openJobs(state.jobs);
-    const states = [...new Set(jobs.map(j => unesc(j.waiver_state || "")))], oneState = states.length === 1 ? states[0] : states.some(s => !s || s === "GA") ? "" : states[0] || "";
+    const states = [...new Set(jobs.map(j => unesc(j.waiver_law || "")))], oneState = states.length === 1 ? states[0] : states.some(s => !s || s === "GA") ? "" : states[0] || "";
     const rows = jobs.flatMap(j => waiverRows(j).map(r => ({ j, r })));
     rows.sort((a, b) => (b.r.due - a.r.due));
     const open = jobs.filter(j => j.money.retainage_open_cents > 0);

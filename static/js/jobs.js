@@ -241,7 +241,7 @@ export function waiverSendForm(j, inv, disabled = false, release = null) {
     <select id="waiver-kind-${key}" data-field="kind" aria-label="Waiver type">${Object.entries(WAIVER_KINDS).map(([k, v]) => `<option value="${k}" ${k === pick ? "selected" : ""}${k.endsWith("_final") && held ? " disabled" : ""}>${v}</option>`).join("")}</select>
     <button class="btn small" data-action="waiver" data-id="${j.id}"${inv ? ` data-inv="${inv.id}"` : ""}${release ? ` data-release="${release.id}"` : ""}${disabled ? " disabled" : ""}>Approve & send</button>
   </div>
-  <p class="sub waiver-hint" data-state="${j.waiver_state || ""}" data-waiver-hint="${key}">${waiverHint(pick, unesc(j.waiver_state || ""))}</p>`;
+  <p class="sub waiver-hint" data-state="${j.waiver_law || ""}" data-waiver-hint="${key}">${waiverHint(pick, unesc(j.waiver_law || ""))}</p>`;
 }
 
 // The type in a sentence, as domain.WAIVER_TYPE_WORDS: "the signed unconditional final waiver".

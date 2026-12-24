@@ -43,7 +43,7 @@ function formHtml(j, inv, blocked, lead) {
       <div data-when="other"${how === "other" ? "" : " hidden"}>${f({ name: "other", label: "What way", placeholder: "Dropped at their office", autocomplete: "off" })}</div>
       ${f({ name: "confirmation", label: "Confirmation number, if there is one", autocomplete: "off" })}
       <div class="field"><label for="${key}-proof">Proof, if you have it</label>${keptFileInput({ name: "proof", id: `${key}-proof`, attrs: `accept="${PROOF_TYPES}"` })}<span class="sub field-help">A screenshot or receipt. It goes to the job records.</span></div>
-      ${j.waiver_georgia ? waiverSaidFields(key, lastSaid(inv), waiverWithIt(inv)) : ""}
+      ${j.waiver_georgia ? waiverSaidFields(key, lastSaid(inv), { ...waiverWithIt(inv), again: (inv.revisions || []).length > 0 }) : ""}
       ${unconditional ? f({ name: "unconditional_override", label: "Why the unconditional waiver goes with it", wide: true, help: "It gives up your lien rights before you are paid." }) : ""}
     </div>
     <div class="form-inline outside-actions">

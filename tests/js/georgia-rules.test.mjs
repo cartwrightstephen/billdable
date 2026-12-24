@@ -47,20 +47,48 @@ test("a public job shows the bond checklist in place of lien dates, and keeps th
 const { waiverSignedCardHtml, waiverSaidFields } = await import("../../static/js/views/waiversigned.js");
 const gaJob = (extra = {}) => ({ id: "ja", waiver_georgia: true, closed: false, money: { retainage_open_cents: 0 }, ...extra });
 
-test("a pay app with no word of a waiver asks; an answer shows, with the ways to end it", async () => {
+const w = (extra = {}) => ({ id: "v1", label: "Interim waiver dated Sep 10, 2026", live: true, answer: "yes", kind: "interim", dated_on: "2026-09-10", signed_on: "", date_known: true, went: true, by: "Pat", at: "2026-09-12", ended: null, filed_on: "", ...extra });
+test("a pay app with no word of a waiver asks; each waiver shows by itself, with the ways to end it", async () => {
   await compliance(null);
-  const ask = waiverSignedCardHtml(gaJob(), { id: "i1", status: "sent", waiver_ask: true, waiver_out: false });
+  const ask = waiverSignedCardHtml(gaJob(), { id: "i1", status: "sent", waiver_ask: true, waiver_asks: [{ id: "v1", words: "sent Sep 12, 2026" }], waiver_versions: 1, waiver_out: false, waiver_list: [] });
   assert.match(ask, /Was a lien waiver signed for this pay app/);
   assert.match(ask, />Answer</);
   assert.equal(waiverSignedCardHtml(gaJob({ waiver_georgia: undefined }), { id: "i1", status: "sent" }), "", "Georgia only");
   assert.equal(waiverSignedCardHtml(gaJob(), { id: "i1", status: "paid" }), "", "paid: nothing to ask");
-  const back = waiverSignedCardHtml(gaJob(), { id: "i1", status: "void", waiver_ask: false, waiver_out: true,
-    waiver_signed: { said: [{ answer: "yes", kind: "interim", dated_on: "2026-09-10", by: "Pat", at: "2026-09-12" }] } });
-  assert.match(back, /Interim waiver signed, dated Sep 10, 2026/);
-  assert.match(back, /its 90 days go on/);
-  assert.match(back, /data-what="returned"/);
-  const settled = waiverSignedCardHtml(gaJob(), { id: "i1", status: "void", waiver_out: false, waiver_signed: { said: [], settled: { what: "returned", by: "Pat", at: "2026-09-12" } } });
-  assert.match(settled, /gave the waiver back, recorded by Pat/);
+  const back = waiverSignedCardHtml(gaJob(), { id: "i1", status: "void", waiver_ask: false, waiver_out: true, waiver_list: [w()] });
+  assert.match(back, /Interim waiver dated Sep 10, 2026/);
+  assert.match(back, /still with the client/);
+  assert.match(back, /gave it back[\s\S]*Another waiver replaced it/);
+  const settled = waiverSignedCardHtml(gaJob(), { id: "i1", status: "sent", waiver_out: true,
+    waiver_list: [w({ live: false, ended: { what: "replaced", by: "Pat", at: "2026-10-02", replaced_by: "Interim waiver dated Oct 1, 2026" } }), w({ id: "x1", label: "Interim waiver dated Oct 1, 2026" })] });
+  assert.match(settled, /took another in its place \(Interim waiver dated Oct 1, 2026\), recorded by Pat Oct 2, 2026/);
+  assert.equal(settled.split(">Change<").length - 1, 2, "both can be corrected");
+  const again = waiverSignedCardHtml(gaJob(), { id: "i1", status: "sent", waiver_out: false, waiver_asks: [{ id: "v2", words: "submitted on paper Oct 5, 2026" }], waiver_versions: 2,
+    waiver_list: [w({ live: false, ended: { what: "returned", by: "Pat", at: "2026-10-02", replaced_by: "" } })] });
+  assert.match(again, /new lien waiver signed for the version submitted on paper Oct 5, 2026/);
+  const no = waiverSignedCardHtml(gaJob(), { id: "i1", status: "void", waiver_out: false, waiver_list: [w({ answer: "no", live: false })] });
+  assert.match(no, /No lien waiver was signed, recorded by Pat[\s\S]*>Change</);
+});
+
+test("the affidavit rows are each waiver's own", async () => {
+  const row = (extra) => ({ key: "affidavit_nonpayment", label: "Affidavit of nonpayment", cite: "c", help: "", note: "", status: "due_soon", file_by: "2026-12-08", from: "waiver dated", from_on: "2026-09-10", ...extra });
+  const html = await compliance(lienJob({ ask_owner: false, saved: { waiver_signed_on: "2026-10-01" }, deadlines: [row({ waiver: "i1:v1", about: "PA-1: waiver dated Thu, Sep 10, 2026", status: "done", done_on: "2026-11-20" }), row({ waiver: "typed:t1", about: "Waiver: waiver dated Thu, Oct 1, 2026", typed: true })],
+    typed_ended: [{ waiver: "typed:t2", dated_on: "2026-08-01", by: "Pat" }] }));
+  assert.match(html, /compliance-lien-undo" data-job="ja" data-key="affidavit_nonpayment" data-waiver="i1:v1"/);
+  assert.match(html, /id="lien-done-ja-affidavit_nonpayment-typed-t1"/);
+  assert.equal(html.split("Paid or given back<").length - 1, 1, "a pay app's own ends on its page");
+  assert.match(html, /data-back="1" data-job="ja" data-waiver="typed:t2"/);
+  assert.match(html, /This is another waiver: keep the one dated Oct 1, 2026 too/);
+});
+
+test("accepting a short pay with a waiver out says its days stop showing", async () => {
+  const { shortPayCardHtml } = await import("../../static/js/views/job.js");
+  const state = await import("../../static/js/state.js");
+  state.formOpen["shortpay-i1"] = true;
+  const i = { id: "i1", number: "PA-1", amount_cents: 100000, remaining_cents: 1000, waiver_out: true };
+  assert.match(shortPayCardHtml(gaJob(), i), /stop showing its 90 days\. If you may still claim the rest, ask a Georgia attorney first/);
+  assert.doesNotMatch(shortPayCardHtml(gaJob(), { ...i, waiver_out: false }), /90 days/);
+  state.formOpen["shortpay-i1"] = false;
 });
 
 test("the kind and dates show only with a Yes", () => {
@@ -129,13 +157,16 @@ test("a Georgia waiver is never said to count only once the payment clears", asy
     assert.match(jobsjs.waiverHint(kind, ""), /In Georgia/, "no state on the job: both");
   }
   assert.equal(jobsjs.waiverHint("unconditional_progress", "GA"), jobsjs.waiverHint("unconditional_progress", "NY"));
-  const j = (st) => ({ id: "ja", name: "Oak", address: "", payer: { name: "N" }, waiver_state: st, money: {} });
+  const j = (st) => ({ id: "ja", name: "Oak", address: "", payer: { name: "N" }, waiver_law: st, money: {} });
   const ga = waiverChecklistHtml(j("GA"), "conditional_progress");
   assert.doesNotMatch(ga, /only once the payment clears/);
   assert.match(ga, /90 days after its date/);
   assert.match(ga, /Don't sign anything that says you were paid in full until the money is in/);
   assert.match(waiverChecklistHtml(j("NY"), "conditional_progress"), /it counts only once the payment clears/);
   assert.doesNotMatch(waiverChecklistHtml(j("NY"), "conditional_progress"), /paid in full/);
+  const none = waiverChecklistHtml(j(""), "conditional_progress");   // no state said: both, and Georgia never as "only once"
+  assert.doesNotMatch(none, /only once/);
+  assert.match(none, /In Georgia a signed waiver takes effect/);
 });
 
 test("the helper and the Georgia form notes give the three ways a waiver takes effect", () => {

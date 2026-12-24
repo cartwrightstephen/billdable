@@ -59,6 +59,7 @@ export function shortPayCardHtml(j, i) {
   if (!formOpen[key]) return "";
   return `<div class="card form-card short-pay" data-form-key="${key}"><h2>Accept short pay on ${i.number}</h2>
     <p class="sub">${i.number} was ${money(i.amount_cents)} and ${money(i.amount_cents - i.remaining_cents)} came in. Accepting marks it paid: the ${money(i.remaining_cents)} left is no longer owed, and its lien waiver comes due.</p>
+    ${j.waiver_georgia && i.waiver_out ? `<p class="notice" role="note">A signed lien waiver is with the client. Duracash will stop showing its 90 days. If you may still claim the rest, ask a Georgia attorney first.</p>` : ""}
     ${formErrorLine(key)}<div class="form-row">
       ${field({ form: key, name: "reason", id: `shortpay-reason-${i.id}`, label: "Why it was paid short", required: true, placeholder: "Backcharge for cleanup", wide: true })}
       <button class="btn small" data-action="accept-short-pay" data-id="${j.id}" data-inv="${i.id}">Accept short pay</button>

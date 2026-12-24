@@ -171,15 +171,19 @@ function deadlineRow(j, r, edit) {
   const when = r.file_by ? `<strong>${fmtDate(r.file_by)}</strong>${r.moved ? `<div class="sub">The statute's last day is ${fmtDate(r.last_day)}: ${fmtDate(r.counted)} falls on a weekend or holiday.</div>` : ""}` : "—";
   // A step that waits on an earlier one (the copy to the owner waits for the filed lien) has nothing to mark yet.
   const doneable = ["due_soon", "upcoming", "passed"].includes(r.status) || (r.status === "waiting" && r.note);
-  return `<tr>
-    <td><strong>${r.label}</strong><div class="sub">${r.cite}</div>${r.help ? `<div class="sub">${r.help}</div>` : ""}${r.note ? `<div class="sub">${r.note}</div>` : ""}</td>
+  // Each waiver's affidavit is its own: its buttons say which (r.waiver), and one typed here can be ended here.
+  const at = `data-job="${j.job_id}" data-key="${r.key}"${r.waiver ? ` data-waiver="${r.waiver}"` : ""}`, id = `lien-done-${j.job_id}-${r.key}${r.waiver ? `-${r.waiver.replace(/[^\w-]/g, "-")}` : ""}`;
+  const about = r.about ? `, ${r.about}` : "";
+  return `<tr${r.waiver ? ` data-waiver-row="${r.waiver}"` : ""}>
+    <td><strong>${r.label}</strong>${r.about ? `<div><strong>${r.about}</strong></div>` : ""}<div class="sub">${r.cite}</div>${r.help ? `<div class="sub">${r.help}</div>` : ""}${r.note ? `<div class="sub">${r.note}</div>` : ""}</td>
     <td>${when}${r.from_on ? `<div class="sub">From ${r.from}, ${fmtDate(r.from_on)}</div>` : ""}</td>
     <td>${pill(LIEN_PILL, r.status, extra)}</td>
     <td>${edit ? (r.status === "done" || r.status === "skipped"
-      ? `<button class="btn small secondary" data-action="compliance-lien-undo" data-job="${j.job_id}" data-key="${r.key}">Undo</button>`
-      : doneable ? `<div class="compliance-done"><input type="date" id="lien-done-${j.job_id}-${r.key}" aria-label="Day ${r.label} was done">
-          <button class="btn small secondary" data-action="compliance-lien-done" data-job="${j.job_id}" data-key="${r.key}">Done on</button>
-          <button class="btn small secondary" data-action="compliance-lien-skip" data-job="${j.job_id}" data-key="${r.key}">Not doing</button></div>` : "") : ""}</td>
+      ? `<button class="btn small secondary" data-action="compliance-lien-undo" ${at} aria-label="Undo${about}">Undo</button>`
+      : doneable ? `<div class="compliance-done"><input type="date" id="${id}" aria-label="Day ${r.label} was done${about}">
+          <button class="btn small secondary" data-action="compliance-lien-done" ${at}>Done on</button>
+          <button class="btn small secondary" data-action="compliance-lien-skip" ${at}>Not doing</button>${r.typed ? `
+          <button class="btn small secondary" data-action="compliance-waiver-ended" ${at}>Paid or given back</button>` : ""}</div>` : "") : ""}</td>
   </tr>`;
 }
 
@@ -245,14 +249,17 @@ export function jobLienCard(j, edit) {
       ${field({ form: f, name: "noc_filed_on", id: `${f}-noc`, label: "Notice of Commencement filed", type: "date", value: unesc(saved.noc_filed_on || ""), help: "If the owner or contractor filed one. Ask the contractor for a copy." })}
       ${field({ form: f, name: "contest_received_on", id: `${f}-contest`, label: "Notice of contest received", type: "date", value: unesc(saved.contest_received_on || "") })}
       ${field({ form: f, name: "waiver_signed_on", id: `${f}-waiver`, label: "Waiver signed, not paid", type: "date", value: unesc(saved.waiver_signed_on || ""), help: "The date on a waiver no pay app here is about. For one that went with a pay app, say so on that pay app." })}
+      ${saved.waiver_signed_on ? `<div class="field"><label class="terms-check">${tickBox({ form: f, name: "waiver_another", id: `${f}-another`, label: `This is another waiver: keep the one dated ${unesc(fmtDate(saved.waiver_signed_on))} too` })}</label></div>` : ""}
     </div><button class="btn small" data-action="compliance-lien-save" data-job="${j.job_id}">Save dates</button></div>` : "";
-  const clocks = (j.waiver_clocks || []).length ? `<p class="sub">Waivers out with the client, still unpaid: ${j.waiver_clocks.map(c => `${c.what}${c.pulled_back ? " (pulled back)" : ""}, ${c.went || "sent"} ${fmtDate(c.sent_on)}, takes effect ${fmtDate(c.takes_effect)} unless you file an affidavit of nonpayment before then${c.file_by && c.file_by !== c.takes_effect ? ` (file by ${fmtDate(c.file_by)}, the business day before)` : ""}`).join("; ")}.${j.waiver_clocks.some(c => c.date_known === false) ? " Sooner if the date on the waiver is earlier: enter it on the pay app." : ""}</p>` : "";
+  // The day to file by is the server's one sentence (liens.affidavit_day_words), as on the To Do.
+  const clocks = (j.waiver_clocks || []).length ? `<div class="sub waiver-clocks">Waivers out with the client, still unpaid:<ul class="plain-list">${j.waiver_clocks.map(c => `<li>${c.what}${c.pulled_back ? " (pulled back)" : ""}, ${c.went || "sent"} ${fmtDate(c.sent_on)}, takes effect ${fmtDate(c.takes_effect)} unless you file an affidavit of nonpayment. ${c.words || ""}${c.date_known === false ? " Sooner if the date on the waiver is earlier: enter it on the pay app." : ""}</li>`).join("")}</ul></div>` : "";
+  const ended = (j.typed_ended || []).map(t => `<p class="sub">Waiver dated ${fmtDate(t.dated_on)}: paid or given back, recorded by ${t.by}. ${edit ? `<button class="btn small secondary" data-action="compliance-waiver-ended" data-back="1" data-job="${j.job_id}" data-waiver="${t.waiver}">Undo</button>` : ""}</p>`).join("");
   const shown = (j.deadlines || []).filter(r => !r.public);
   const body = !j.supported
     ? `<p class="sub">${j.state ? `Lien deadlines for ${j.state} aren't in Duracash yet.` : "Add the job's state to see its lien deadlines."} Only Georgia so far.</p>`
     : `<p class="sub">${j.state_name}, ${j.statute}; days counted under ${j.counting}. ${j.waiver_note}</p>${askOwnerHtml(j)}${bondHtml(j, edit)}${clocks}${laterWorkHtml(j, edit)}
       ${shown.length ? `<div class="table-wrap"><table class="compliance-table"><tr><th>Deadline</th><th>File by</th><th>Status</th><th></th></tr>
-      ${shown.map(r => deadlineRow(j, r, edit)).join("")}</table></div>` : ""}`;
+      ${shown.map(r => deadlineRow(j, r, edit)).join("")}</table></div>` : ""}${ended}`;
   return `<details class="card compliance-job" data-more="lien-${j.job_id}"${moreDetails[`lien-${j.job_id}`] ? " open" : ""}>
     <summary><strong>${j.job}</strong> ${j.state ? `<span class="sub">${j.state}</span>` : ""} ${dueSoon ? `<span class="pill amber">${dueSoon} due soon</span>` : ""}</summary>
     ${body}${form}</details>`;
@@ -285,9 +292,13 @@ function liensBody(jobId, change) {
   for (const k of Object.keys(body)) body[k] = k in typed ? typed[k] : unesc(saved[k] || "");
   body.done = Object.fromEntries(Object.entries(saved.done || {}).map(([k, v]) => [unesc(k), unesc(v)]));
   body.skipped = (saved.skipped || []).map(unesc);
+  if (typed.waiver_another) body.waiver_another = true;
   if (change) change(body);
   return body;
 }
+
+// One waiver's affidavit, or its end: nothing typed in the date box goes with it as another waiver.
+const markWaiver = (el, change) => (b) => { delete b.waiver_another; b.affidavit = { waiver: unesc(el.dataset.waiver), ...change }; };
 
 async function saveLiens(el, change) {
   const jobId = unesc(el.dataset.job);
@@ -365,18 +376,22 @@ export const actions = {
   },
   "compliance-lien-save": (el) => saveLiens(el),
   "compliance-later-work": (el) => saveLiens(el, b => { b.later_work = { [unesc(el.dataset.record)]: el.dataset.as }; }),
+  "compliance-waiver-ended": (el) => saveLiens(el, markWaiver(el, { ended: !el.dataset.back })),
   "compliance-lien-done": (el) => {
     const key = unesc(el.dataset.key);
-    const day = document.getElementById(`lien-done-${el.dataset.job}-${el.dataset.key}`)?.value || "";
+    const day = el.parentElement.querySelector('input[type="date"]')?.value || "";
     if (!day) { toast("Enter the day it was done."); return; }
+    if (el.dataset.waiver) return saveLiens(el, markWaiver(el, { filed_on: day }));
     return saveLiens(el, b => { b.done[key] = day; b.skipped = b.skipped.filter(k => k !== key); });
   },
   "compliance-lien-skip": (el) => {
     const key = unesc(el.dataset.key);
+    if (el.dataset.waiver) return saveLiens(el, markWaiver(el, { skip: true }));
     return saveLiens(el, b => { if (!b.skipped.includes(key)) b.skipped.push(key); });
   },
   "compliance-lien-undo": (el) => {
     const key = unesc(el.dataset.key);
+    if (el.dataset.waiver) return saveLiens(el, markWaiver(el, { undo: true }));
     return saveLiens(el, b => { delete b.done[key]; b.skipped = b.skipped.filter(k => k !== key); });
   },
 };

@@ -33,7 +33,7 @@ from datetime import date, timedelta
 from typing import Any
 
 __all__ = ["AFFIDAVIT_DAYS", "AFFIDAVIT_WARN_DAY", "AFFIDAVIT_URGENT_DAY", "IN_EFFECT_NOTE_DAYS", "AFFIDAVIT_PERM",
-           "ga_waiver_clocks", "affidavit_rows", "set_waiver_signed", "check_waiver_signed", "waiver_signed_view", "RETAINAGE_WAIVER"]
+           "ga_waiver_clocks", "affidavit_rows", "set_affidavit", "mark_affidavit", "date_words", "sent_so_far", "set_waiver_signed", "check_waiver_signed", "waiver_signed_view", "RETAINAGE_WAIVER"]
 
 AFFIDAVIT_DAYS = 90         # § 44-14-366(g)(2)(C), from 1 January 2021 (60 before)
 AFFIDAVIT_WARN_DAY = 60     # the row shows from here
@@ -44,7 +44,7 @@ AFFIDAVIT_PERM = "send_waivers"
 RETAINAGE_WAIVER = "retainage"   # the final waiver for the money held back, in place of a pay app's id
 WAIVER_SAID = {"interim": "Interim waiver (progress payment)", "final": "Final waiver"}
 SETTLED = {"returned", "replaced"}
-SAID_FIELDS = ("waiver_answer", "waiver_kind", "waiver_dated_on", "waiver_signed_on", "waiver_settled")
+SAID_FIELDS = ("waiver_answer", "waiver_kind", "waiver_dated_on", "waiver_signed_on", "waiver_settled", "waiver_id", "waiver_replaced_by")
 
 
 def _day(value: Any) -> date | None:
@@ -92,24 +92,32 @@ def _georgia(state: dict[str, Any], job: dict[str, Any]) -> bool:
     return (typed or job_state(job)) == "GA"
 
 
-# ---------- what the person said about a waiver ----------
-# On the pay app (or the job, for the retainage): waiver_signed = {said: [{answer, kind, dated_on,
-# signed_on, by, at}], settled: {what, by, at}}. The last one said is the one the page changes; one
-# before it stands where the pay app was revised and submitted again with another waiver.
+# ---------- the waivers of a pay app, or of the retainage ----------
+# One record for each waiver, on the pay app (or the job, for the retainage's final waiver):
+# waiver_signed = {waivers: [{id, answer: "yes", "no" or "", kind, dated_on, signed_on, by, at,
+#   replaces: the id it took the place of, ended: {what: "returned" or "replaced", by, at, through,
+#   replaced_by}, filed: {on, by, at} its affidavit of nonpayment, skipped: {by, at}, old}], before}.
+# A pay app's are "v1", "v2"... for the version it went with, then "x1"... for one that took another's
+# place with no version of its own; the retainage's are "q1"... as said, and "e:" and the email's id for a
+# request that carried one. A waiver known only from the file that went has no record until someone says
+# something about it: _book works them out together. `through` is how many versions (or requests) had gone when
+# a waiver ended, so what went after is told from it by count, never by time. `old`: worked out from the
+# single answer kept before Dec 25 (kept whole in `before`), which the page says.
 
 def check_waiver_signed(body: dict[str, Any], today: date) -> dict[str, str]:
-    """The answers in a form (waiver_answer, _kind, _dated_on, _signed_on, _settled), checked; {} when none is there."""
+    """The answers in a form (SAID_FIELDS), checked; {} when none is there."""
     from domain import _refuse
     got = {k: " ".join(str(body.get(k) or "").split()) for k in SAID_FIELDS if k in body}
-    if got.get("waiver_settled") and got["waiver_settled"] not in SETTLED:
+    settled, answer = got.get("waiver_settled", ""), got.get("waiver_answer", "")
+    if settled and settled not in SETTLED:
         _refuse("", {"waiver_settled": "Say the client returned it, or took another waiver for it."})
-    answer = got.get("waiver_answer", "")
     if answer not in {"", "yes", "no"}:
         _refuse("", {"waiver_answer": "Say whether a lien waiver was signed."})
-    if answer != "yes":
+    new = settled == "replaced" and not got.get("waiver_replaced_by")   # the new waiver's own kind and dates, in the same step
+    if answer != "yes" and not new:
         return got if answer or "waiver_settled" in got else {}
     if got.get("waiver_kind") not in WAIVER_SAID:
-        _refuse("", {"waiver_kind": "Pick which waiver was signed."})
+        _refuse("", {"waiver_kind": "Pick which waiver took its place." if new else "Pick which waiver was signed."})
     for key, latest, why in (("waiver_dated_on", today + timedelta(days=366), "Enter the date on the waiver."),
                              ("waiver_signed_on", today, "Enter the day it was signed, not a day to come.")):
         text = got.get(key, "")
@@ -117,60 +125,6 @@ def check_waiver_signed(body: dict[str, Any], today: date) -> dict[str, str]:
         if text and (not day or day > latest or day.year < 2000):
             _refuse("", {key: why})
     return got
-
-
-def set_waiver_signed(state: dict[str, Any], job_id: str, which: str, body: dict[str, Any], actor: str, today: date) -> dict[str, Any]:
-    """Whether a lien waiver was signed for a pay app (its id) or the retainage (RETAINAGE_WAIVER), which
-    kind and the dates on it, however it went; or that the client gave it back or took another for it."""
-    from domain import GateError, _day_words, _open_job, audit, utcnow
-    job = _open_job(state, job_id)
-    inv = next((i for i in job.get("invoices", []) if i["id"] == which), None)
-    if not inv and which != RETAINAGE_WAIVER:
-        raise GateError("Pay app not found.")
-    got, target = check_waiver_signed(body, today), inv if inv else job
-    if not got:
-        return job
-    kept = target.setdefault("waiver_signed", {"said": []})
-    what = inv["number"] if inv else "the retainage"
-    if "waiver_settled" in got:
-        if got["waiver_settled"]:
-            kept["settled"] = {"what": got["waiver_settled"], "by": actor, "at": utcnow()}
-            words = "the client gave back the lien waiver" if got["waiver_settled"] == "returned" else "the client took another lien waiver in place of the one"
-            audit(state, job_id, "waiver_signed", f"{actor} recorded that {words} for {what}.", actor)
-        elif kept.pop("settled", None):
-            audit(state, job_id, "waiver_signed", f"{actor} recorded that the lien waiver for {what} is still with the client.", actor)
-    if got.get("waiver_answer"):
-        yes = got["waiver_answer"] == "yes"
-        entry = {"answer": got["waiver_answer"], **({k: got.get(f"waiver_{k}", "") for k in ("kind", "dated_on", "signed_on")} if yes else {}), "by": actor, "at": utcnow()}
-        said, last = kept["said"], (kept["said"] or [{}])[-1]
-        # Said again after the pay app went back to a draft: another waiver, and the first is still out.
-        since = max([str(r.get("at") or "") for r in (inv or {}).get("revisions") or []] or [""])
-        if said and not (last.get("answer") == "yes" and str(last.get("at") or "") < since):
-            said.pop()
-        said.append(entry)
-        dated = f", dated {_day_words(entry['dated_on'])}" if entry.get("dated_on") else ", its date not known" if yes else ""
-        audit(state, job_id, "waiver_signed", f"{actor} recorded for {what}: " + (f"{WAIVER_SAID[entry['kind']].split(' (')[0].lower()} signed{dated}." if yes else "no lien waiver was signed."), actor)
-    return job
-
-
-def _said(target: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
-    """(the waivers said to be signed, still with the client; the moment the ones before it were settled)."""
-    kept = target.get("waiver_signed") or {}
-    settled = str((kept.get("settled") or {}).get("at") or "")
-    return [e for e in kept.get("said") or [] if e.get("answer") == "yes" and str(e.get("at") or "") > settled], settled
-
-
-def _earliest(starts: list[tuple[date | None, str]], said: list[dict[str, Any]], sent_on: date | None, went: str) -> dict[str, Any] | None:
-    """The clock's start from each date known: when a file of it went (starts), and the dates said."""
-    starts = [s for s in starts if s[0]]
-    for e in said:
-        dates = [(d, words) for d, words in ((_day(e.get("dated_on")), "dated"), (_day(e.get("signed_on")), "signed"), (sent_on, went)) if d]
-        # Known only as signed: it was by the day that was recorded.
-        starts += dates or [(_day(e.get("at")), "signed by")]
-    if not starts:
-        return None
-    on, words = min(starts, key=lambda s: s[0])
-    return {"sent_on": on, "went": words, "date_known": any(e.get("dated_on") for e in said)}
 
 
 def _gone(inv: dict[str, Any]) -> list[dict[str, Any]]:
@@ -185,100 +139,457 @@ def _counts(inv: dict[str, Any]) -> bool:
     return inv.get("status") in OPEN_FOR_PAYMENT or (inv.get("status") == "void" or inv.get("status") in DRAFT_STATUSES) and bool(_gone(inv))
 
 
-def _payapp_clock(job: dict[str, Any], inv: dict[str, Any], emails: list[dict[str, Any]]) -> dict[str, Any] | None:
-    from domain import went_words
-    if not _counts(inv):
-        return None
-    said, settled = _said(inv)
+def _emails(state: dict[str, Any], job: dict[str, Any], kind: str, inv: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    return [e for e in state.get("email_log", []) if e.get("job_id") == job["id"] and e.get("kind") == kind and (not inv or e.get("payapp_invoice_id") == inv["id"])]
+
+
+def sent_so_far(state: dict[str, Any], job: dict[str, Any], inv: dict[str, Any]) -> dict[str, Any]:
+    """What a revision keeps about the waivers of the version that went (revise.py): its waiver files, and
+    how many emails of the pay app there were."""
     files = _waiver_files(job, inv.get("packet") or [], inv.get("extra_record_ids"), inv.get("excluded_file_ids"))
-    files |= {f for v in inv.get("revisions") or [] for f in v.get("waiver_file_ids") or []}   # taken off the draft since it went
-    first = next((e for e in emails if e.get("kind") == "pay_app" and e.get("payapp_invoice_id") == inv["id"] and str(e.get("at") or "") > settled and _went(e, files)), None)
-    # Submitted another way with the waiver, this version or one before it: from that day.
-    # The first to go starts it, and says how that one went.
-    days = [(_day(v["submitted"]["on"]), went_words(v)) for v in _gone(inv)
-            if v.get("submitted") and str(v["submitted"].get("at") or "") >= settled and files & set(v["submitted"].get("file_ids") or [])]
-    days += [(_sent_day(first), "sent")] if first else []
-    days += _signed_here(job, files) if any(d for d, _ in days) else []
-    # A waiver only spoken of went with the first version that did, as far as anyone knows.
-    gone = _gone(inv)[0] if _gone(inv) else inv
-    start = _earliest(days, said, _day(gone.get("sent_on")) or _day(gone.get("sent_at")), went_words(gone))
-    return start and {"what": inv["number"], "invoice_id": inv["id"], "item_id": "", "pulled_back": inv.get("status") == "void", **start}
+    return {"waiver_file_ids": sorted(files), "emails": len(_emails(state, job, "pay_app", inv))}
 
 
-def waiver_signed_view(state: dict[str, Any], job: dict[str, Any], out: dict[str, Any]) -> None:
-    """On the job as the pages read it, in Georgia: which pay apps should ask whether a waiver was
-    signed (waiver_ask: nothing here says), and which have one out (waiver_out). The dates are on the
-    To Do and Jobs, Compliance."""
-    if not _georgia(state, job):
-        return
-    clocks = {c["invoice_id"] or RETAINAGE_WAIVER for c in ga_waiver_clocks(state, job)}
-    for stored, inv in zip(job.get("invoices", []), out.get("invoices", [])):
-        if _counts(stored):
-            inv["waiver_out"] = stored["id"] in clocks
-            inv["waiver_ask"] = not inv["waiver_out"] and not stored.get("waiver_signed") and stored.get("status") != "void"
-    out["waiver_georgia"], out["retainage_waiver_out"] = True, RETAINAGE_WAIVER in clocks
+def _versions(state: dict[str, Any], job: dict[str, Any], inv: dict[str, Any]) -> list[dict[str, Any]]:
+    """Each version that went: {n, day, went, starts: [(day, words)] for the waiver files it carried, files, at}."""
+    from domain import went_words
+    now = _waiver_files(job, inv.get("packet") or [], inv.get("extra_record_ids"), inv.get("excluded_file_ids"))
+    revs, emails = inv.get("revisions") or [], _emails(state, job, "pay_app", inv)
+    nth = {e.get("id"): i for i, e in enumerate(emails)}
 
+    def version_of(i: int, e: dict[str, Any]) -> int:
+        i = nth.get(e.get("resend_of"), i)
+        for n, r in enumerate(revs, 1):
+            # A revision from before the count was kept: by the time it was made.
+            if i < r["emails"] if "emails" in r else str(e.get("at") or "") <= str(r.get("at") or ""):
+                return n
+        return len(revs) + 1
 
-def ga_waiver_clocks(state: dict[str, Any], job: dict[str, Any]) -> list[dict[str, Any]]:
-    """Each Georgia waiver out with the client whose money hasn't all come in: {what, invoice_id, item_id,
-    sent_on (the day its 90 days start), takes_effect (dates), file_by (the business day to file by),
-    went (what that day is: "sent", "submitted on paper", "dated"), date_known, pulled_back}.
-    what is the pay app's number, "Retainage request", or "Retainage"."""
-    import liens
-    from domain import _retainage_packet, job_money
-    if not _georgia(state, job):
-        return []
-    emails = [e for e in state.get("email_log", []) if e.get("job_id") == job["id"]]
-    out = [c for inv in job.get("invoices", []) for c in [_payapp_clock(job, inv, emails)] if c]
-    held = job_money(job)["retainage_open_cents"]
-    said, settled = _said(job) if held > 0 else ([], "")
-    files = _waiver_files(job, _retainage_packet(job)) if held > 0 else set()
-    released = [(p.get("at") or "", int(p.get("amount_cents") or 0)) for p in job.get("retainage_payments", [])]
-    starts = []
-    for e in emails:
-        if e.get("kind") != "retainage" or str(e.get("at") or "") <= settled or not _went(e, files):
-            continue
-        # The first request with the waiver whose sum hasn't come in since: the clock runs from it.
-        asked = int(e.get("retainage_asked_cents") or job.get("retainage_asked_cents") or held)
-        if sum(cents for at, cents in released if at >= e["at"]) < asked:
-            starts += [(_sent_day(e), "sent"), *_signed_here(job, files)]
-            break
-    start = _earliest(starts, said, None, "")
-    if start:
-        out.append({"what": "Retainage request" if starts else "Retainage", "invoice_id": "", "item_id": "retainage", "pulled_back": False, **start})
-    for c in out:
-        c["takes_effect"] = c["sent_on"] + timedelta(days=AFFIDAVIT_DAYS)
-        c["file_by"] = liens.count(c["sent_on"], {"days": AFFIDAVIT_DAYS})["file_by"]
+    out = []
+    for n, v in enumerate(_gone(inv), 1):
+        files = set(v["waiver_file_ids"]) if "waiver_file_ids" in v else now
+        mine = [e for i, e in enumerate(emails) if version_of(i, e) == n and _went(e, files)]
+        carried = {f for e in mine for f in files & set(e.get("attachments") or [])}
+        starts, at = [(_sent_day(e), "sent") for e in mine], [str(e.get("at") or "") for e in mine]
+        by_hand = v.get("submitted") or {}
+        if files & set(by_hand.get("file_ids") or []):
+            carried |= files & set(by_hand["file_ids"])
+            starts.append((_day(by_hand["on"]), went_words(v)))
+            at.append(str(by_hand.get("at") or ""))
+        starts += _signed_here(job, carried)
+        out.append({"n": n, "day": _day(v.get("sent_on")) or _day(v.get("sent_at")), "went": went_words(v), "files": carried, "starts": starts, "at": min(at, default="")})
     return out
 
 
+def _requests(state: dict[str, Any], job: dict[str, Any], held: int) -> list[dict[str, Any]]:
+    """Each retainage request that carried the final waiver, first to last, as _versions; paid: the sum it
+    asked for has come in since."""
+    from domain import _retainage_packet
+    files = _waiver_files(job, _retainage_packet(job))
+    released = [(p.get("at") or "", int(p.get("amount_cents") or 0)) for p in job.get("retainage_payments", [])]
+    out = []
+    for e in _emails(state, job, "retainage"):
+        if not _went(e, files):
+            continue
+        carried = files & set(e.get("attachments") or [])
+        asked = int(e.get("retainage_asked_cents") or job.get("retainage_asked_cents") or held)
+        out.append({"n": len(out) + 1, "id": f"e:{e.get('id')}", "day": _sent_day(e), "went": "sent", "files": carried, "at": str(e.get("at") or ""),
+                    "starts": [(_sent_day(e), "sent"), *_signed_here(job, carried)], "paid": sum(cents for at, cents in released if at >= e["at"]) >= asked})
+    return out
+
+
+def _from_before(old: dict[str, Any], inv: dict[str, Any] | None, went: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The records for the single answer a pay app (or the retainage) kept before each waiver had its own:
+    {said: [...], settled}. Where which waiver it was about has to be worked out, `old` says so on the page."""
+    recs: list[dict[str, Any]] = []
+    revs = (inv or {}).get("revisions") or []
+    settled = old.get("settled") or {}
+    until = str(settled.get("at") or "")
+    for e in old.get("said") or []:
+        at = str(e.get("at") or "")
+        n = next((i for i, r in enumerate(revs, 1) if at <= str(r.get("at") or "")), len(revs) + 1) if inv else 1
+        if inv and n > len(went) >= 1 and all(r["id"] != f"v{len(went)}" for r in recs):
+            n = len(went)   # said of the version that went, on its draft
+        key = f"v{n}" if inv else "q1"
+        taken = any(r["id"] == key for r in recs) or bool(inv) and n > len(went) >= 1
+        recs.append({**e, "id": _next_id(recs, "x" if inv else "q") if taken else key, **({"old": True} if taken else {})})
+    if not settled.get("what"):
+        return recs
+    # Settled covered every waiver up to that moment. The last of several is still out as far as anyone
+    # knows; a single one "replaced" had a new one in its place, whose date nobody was asked for.
+    ids = [r["id"] for r in recs if r.get("answer") == "yes" and str(r.get("at") or "") <= until]
+    for w in went:
+        key = w.get("id") or f"v{w['n']}"
+        if w["files"] and w["at"] and w["at"] <= until and key not in ids:
+            if not inv and any(r["id"] == "q1" and r.get("answer") == "yes" for r in recs) and w["n"] == 1:
+                continue   # the request carried the one said to be signed
+            if not any(r["id"] == key for r in recs):
+                recs.append({"id": key, "answer": "", "at": w["at"]})
+            ids.append(key)
+    by_id = {r["id"]: r for r in recs}
+    through = sum(1 for w in went if w["at"] and w["at"] <= until) if not inv else max([w["n"] for w in went if w["files"] and w["at"] <= until] + [int(i[1:]) for i in ids if i[0] == "v"] + [1])
+    end = {"what": settled["what"], "by": settled.get("by", ""), "at": until, "through": through}
+    if len(ids) > 1:
+        for i in ids[:-1]:
+            by_id[i].update(ended={**end, "replaced_by": ids[-1] if settled["what"] == "replaced" else ""}, old=True)
+        by_id[ids[-1]]["old"] = True
+    elif ids:
+        by_id[ids[0]]["ended"] = dict(end)
+        if settled["what"] == "replaced":
+            new = {"id": _next_id(recs, "x" if inv else "q"), "answer": "yes", "kind": by_id[ids[0]].get("kind", ""), "dated_on": "", "signed_on": "",
+                   "by": settled.get("by", ""), "at": until, "replaces": ids[0], "old": True}
+            by_id[ids[0]]["ended"]["replaced_by"] = new["id"]
+            recs.append(new)
+    return recs
+
+
+def _next_id(recs: list[dict[str, Any]], letter: str) -> str:
+    return f"{letter}{1 + max([int(r['id'][1:]) for r in recs if r['id'][:1] == letter and r['id'][1:].isdigit()] or [0])}"
+
+
+def _records(target: dict[str, Any], inv: dict[str, Any] | None, went: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    kept = target.get("waiver_signed") or {}
+    return kept["waivers"] if "waivers" in kept else _from_before(kept, inv, went) if kept else []
+
+
+def _book(state: dict[str, Any], job: dict[str, Any], inv: dict[str, Any] | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(every waiver of the pay app, or of the retainage; the versions or requests that went). Each waiver:
+    {id, rec, files, live: with the client and its money not in, sent_on: the day its 90 days start or
+    None, went: what that day is, date_known}. Shown to the person as waiver_list, counted by ga_waiver_clocks."""
+    from domain import job_money
+    target = inv if inv else job
+    held = 0 if inv else job_money(job)["retainage_open_cents"]
+    went = _versions(state, job, inv) if inv else _requests(state, job, held)
+    recs = _records(target, inv, went)
+    book = [{"id": r["id"], "rec": r, "files": set(), "starts": [], "day": None, "went_words": "", "n": 0, "paid": None} for r in recs]
+    by_id = {w["id"]: w for w in book}
+
+    def is_same(w: dict[str, Any], v: dict[str, Any], mine: dict[str, Any] | None) -> bool:
+        """The waiver this version carried had gone already: the same files, on one still out when it went,
+        and nothing said of another."""
+        if not w["files"] or not v["files"] <= w["files"] or w is mine or (w["rec"].get("ended") and v["n"] > int(w["rec"]["ended"].get("through") or 0)):
+            return False
+        said = (mine or {}).get("rec") or {}
+        return said.get("answer") != "yes" or said.get("dated_on", "") in {"", w["rec"].get("dated_on") or ""} and not said.get("ended") and not said.get("filed")
+
+    for v in went:
+        key = v.get("id") or f"v{v['n']}"
+        mine = by_id.get(key)
+        if not inv and v["files"] and not mine:   # a request that carried the waiver already said to be signed
+            mine = next((w for w in book if w["rec"].get("answer") == "yes" and not w["files"] and not w["rec"].get("replaces")
+                         and (not w["rec"].get("ended") or v["n"] <= int(w["rec"]["ended"].get("through") or 0))), None)
+        if v["files"]:
+            same = next((w for w in book if is_same(w, v, mine)), None)
+            if same:
+                if mine and mine["rec"].get("answer") == "yes":
+                    mine["same_as"] = same["id"]
+                    same["starts"] += [(d, words) for d, words in ((_day(mine["rec"].get("signed_on")), "signed"),) if d]
+                continue
+        if not mine:
+            if not v["files"]:
+                continue
+            mine = {"id": key, "rec": {"id": key, "answer": ""}, "starts": []}
+            book.append(mine)
+            by_id[key] = mine
+        mine.update(files=v["files"], day=v["day"], went_words=v["went"], n=v["n"], paid=v.get("paid"))
+        mine["starts"] += v["starts"]
+    first = went[0] if went else {}
+    released = sum(int(p.get("amount_cents") or 0) for p in job.get("retainage_payments", []))
+    for w in book:
+        rec = w["rec"]
+        ends, starts = rec.get("ended"), [s for s in w["starts"] if s[0]]
+        out = rec.get("answer") == "yes" or bool(w["files"])
+        if inv:
+            out = out and _counts(inv) and (w["id"][:1] == "x" or w["n"] > 0)
+        else:
+            paid = w["paid"] if w["paid"] is not None else rec.get("held_cents", 0) > 0 and released - rec.get("released_cents", 0) >= rec["held_cents"]
+            out = out and held > 0 and not paid
+        if rec.get("answer") == "yes":
+            dates = [(d, words) for d, words in ((_day(rec.get("dated_on")), "dated"), (_day(rec.get("signed_on")), "signed")) if d]
+            if rec.get("replaces"):
+                w["first"] = rec["replaces"] if not dates and not starts else ""
+                dates += [(_day(rec.get("at")), "signed by")] if dates else []   # signed by the day it was said
+            else:
+                day, words = (w["day"], w["went_words"]) if w["day"] else (first.get("day"), first.get("went", ""))
+                dates += [(day, words)] if day else []
+            starts += dates or ([(_day(rec.get("at")), "signed by")] if not w.get("first") else [])
+        w.update(live=out and not ends and not w.get("same_as"), date_known=bool(_day(rec.get("dated_on"))), start=min(starts, key=lambda s: s[0]) if starts else None)
+    for w in book:   # a replacement with no date known counts from the one it replaced: no later than the truth
+        seen: set[str] = set()
+        at = w
+        while at and not at["start"] and at.get("first") and at["id"] not in seen:
+            seen.add(at["id"])
+            at = by_id.get(at["first"])
+        if not w["start"] and at and at["start"]:
+            w["start"], w["assumed"] = (at["start"][0], "that replaced the one " + at["start"][1].replace("that replaced the one ", "")), True
+        if not w["start"]:
+            w["start"] = (_day(w["rec"].get("at")) or first.get("day"), "signed by")
+        w["sent_on"], w["went"] = w["start"]
+    return book, went
+
+
+def _unanswered(inv: dict[str, Any], book: list[dict[str, Any]], went: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The versions that went with no waiver file and no answer: each is asked about, the first first."""
+    said = {w["id"] for w in book if w["rec"].get("answer")}
+    return [v for v in went if not v["files"] and f"v{v['n']}" not in said] if _counts(inv) else []
+
+
+def _asks(inv: dict[str, Any], book: list[dict[str, Any]], went: list[dict[str, Any]]) -> bool:
+    """Whether the latest version that went still needs an answer: nothing said of it, and no waiver file."""
+    return bool(went) and went[-1] in _unanswered(inv, book, went)
+
+
+def set_waiver_signed(state: dict[str, Any], job_id: str, which: str, body: dict[str, Any], actor: str, today: date, upcoming: bool = False) -> dict[str, Any]:
+    """Whether a lien waiver was signed for a pay app (its id) or the retainage (RETAINAGE_WAIVER), which
+    kind and the dates on it, however it went; or that the client gave one back or took another for it.
+    body["waiver_id"] is the waiver it is about; left out, it is the latest version that went, or with
+    upcoming the version about to go."""
+    from domain import DRAFT_STATUSES, GateError, _day_words, _open_job, _refuse, audit, job_money, utcnow
+    job = _open_job(state, job_id)
+    inv = next((i for i in job.get("invoices", []) if i["id"] == which), None)
+    if not inv and which != RETAINAGE_WAIVER:
+        raise GateError("Pay app not found.")
+    got = check_waiver_signed(body, today)
+    if not got:
+        return job
+    book, went = _book(state, job, inv)
+    target, at = inv if inv else job, utcnow()
+    recs = _own_records(target, book)
+    what, wid = inv["number"] if inv else "the retainage", got.get("waiver_id", "")
+    by_id = {w["id"]: w for w in book}
+    if wid and wid not in by_id and not (inv and wid[:1] == "v" and wid[1:].isdigit() and 1 <= int(wid[1:]) <= max(1, len(went))):
+        raise GateError("That waiver isn't here any more. Look at the page again.")
+
+    def record(key: str) -> dict[str, Any]:
+        rec = next((r for r in recs if r["id"] == key), None)
+        if rec is None:
+            rec = {"id": key, "answer": ""}
+            recs.append(rec)
+        return rec
+
+    def say(rec: dict[str, Any], answer: str) -> None:
+        rec.pop("old", None)
+        rec.update(answer=answer, by=actor, at=at, **{k: got.get(f"waiver_{k}", "") if answer == "yes" else "" for k in ("kind", "dated_on", "signed_on")})
+        if not inv and answer == "yes":
+            rec.setdefault("held_cents", job_money(job)["retainage_open_cents"])
+            rec.setdefault("released_cents", sum(int(p.get("amount_cents") or 0) for p in job.get("retainage_payments", [])))
+
+    def words(rec: dict[str, Any]) -> str:
+        return f"{WAIVER_SAID[rec['kind']].split(' (')[0].lower()} signed" + (f", dated {_day_words(rec['dated_on'])}" if rec.get("dated_on") else ", its date not known")
+
+    if "waiver_settled" in got:
+        what_now = got["waiver_settled"]
+        if not wid:
+            could = [w for w in book if w["live"]] if what_now else [w for w in book if w["rec"].get("ended")][-1:]
+            if len(could) > 1:
+                raise GateError("There is more than one waiver out for this. Say which one, on its page.")
+            if not could:
+                raise GateError("No lien waiver is out for this." if what_now else "Nothing to undo.")
+            wid = could[0]["id"]
+        rec = record(wid)
+        if what_now and wid in by_id and rec.get("ended"):
+            raise GateError("That waiver was recorded as given back or replaced already.")
+        rec.pop("old", None)
+        if not what_now:
+            if rec.pop("ended", None):
+                audit(state, job_id, "waiver_signed", f"{actor} recorded that the lien waiver for {what} is still with the client.", actor)
+            return job
+        rec["ended"] = {"what": what_now, "by": actor, "at": at, "through": len(went)}
+        if what_now == "returned":
+            audit(state, job_id, "waiver_signed", f"{actor} recorded that the client gave back the lien waiver for {what}.", actor)
+            return job
+        other = got.get("waiver_replaced_by", "")
+        if other:
+            if other == wid or other not in by_id or not by_id[other]["live"]:
+                rec.pop("ended")
+                _refuse("", {"waiver_replaced_by": "Pick the waiver the client has now, or enter a new one."})
+            rec["ended"]["replaced_by"] = other
+            audit(state, job_id, "waiver_signed", f"{actor} recorded that another lien waiver, here already, took the place of the one for {what}.", actor)
+            return job
+        # The new one belongs to the latest version when that is a later one nobody has answered for.
+        latest = f"v{len(went)}" if inv else ""
+        new = record(latest if inv and _asks(inv, book, went) and wid != latest else _next_id([*recs, *(w["rec"] for w in book if not w["id"].startswith("e:"))], "x" if inv else "q"))
+        new["replaces"] = wid
+        rec["ended"]["replaced_by"] = new["id"]
+        say(new, "yes")
+        audit(state, job_id, "waiver_signed", f"{actor} recorded that the client took another lien waiver in place of the one for {what}: {words(new)}.", actor)
+        return job
+    if not wid:
+        n = len(went)
+        if inv:
+            draft = inv.get("status") in DRAFT_STATUSES
+            wid = f"v{n + 1 if not n or draft and (upcoming or not _asks(inv, book, went)) else n}"
+        else:
+            live = [w["id"] for w in book if w["live"]] or [w["id"] for w in book if not w["rec"].get("ended") and w["rec"].get("answer") == "no"]
+            wid = live[-1] if live else _next_id([w["rec"] for w in book if not w["id"].startswith("e:")], "q")
+    rec = record(wid)
+    say(rec, got["waiver_answer"])
+    if rec["answer"] == "no" and rec.get("replaces"):   # nothing took the first one's place after all
+        first = next((r for r in recs if r["id"] == rec["replaces"]), {})
+        if (first.get("ended") or {}).get("replaced_by") == rec["id"]:
+            first.pop("ended")
+    audit(state, job_id, "waiver_signed", f"{actor} recorded for {what}: " + (f"{words(rec)}." if rec["answer"] == "yes" else "no lien waiver was signed."), actor)
+    return job
+
+
+def _own_records(target: dict[str, Any], book: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The stored list of records, to change: made from the single answer of before, which is kept."""
+    kept = target.get("waiver_signed") or {}
+    if "waivers" not in kept:
+        saved = [w["rec"] for w in book if kept and ("at" in w["rec"] or w["rec"].get("ended"))]
+        target["waiver_signed"] = kept = {"waivers": saved, **({"before": kept} if kept else {})}
+    return kept["waivers"]
+
+
+def set_affidavit(state: dict[str, Any], job: dict[str, Any], ref: str, change: dict[str, Any], actor: str) -> None:
+    """The affidavit of nonpayment for one pay app's or the retainage's waiver (compliance.set_job_liens):
+    change is {filed_on}, {skip: True} or {undo: True}. ref: the waiver's, from ga_waiver_clocks."""
+    from domain import GateError, _day_words, audit, utcnow
+    which, _, wid = ref.partition(":")
+    inv = next((i for i in job.get("invoices", []) if i["id"] == which), None)
+    book, _ = _book(state, job, inv) if inv or which == RETAINAGE_WAIVER else ([], [])
+    if not any(w["id"] == wid for w in book):
+        raise GateError("That waiver isn't here any more. Look at the page again.")
+    recs = _own_records(inv if inv else job, book)
+    rec = next((r for r in recs if r["id"] == wid), None)
+    if rec is None:
+        rec = {"id": wid, "answer": ""}
+        recs.append(rec)
+    mark_affidavit(rec, change, actor, utcnow())
+    said = f"filed {_day_words(change['filed_on'])}" if change.get("filed_on") else "marked not doing" if change.get("skip") else "put back to do"
+    audit(state, job["id"], "affidavit", f"{actor} recorded the affidavit of nonpayment for the waiver on {inv['number'] if inv else 'the retainage'}: {said}.", actor)
+
+
+def mark_affidavit(rec: dict[str, Any], change: dict[str, Any], actor: str, at: str) -> None:
+    rec.pop("filed", None)
+    rec.pop("skipped", None)
+    if change.get("filed_on"):
+        rec["filed"] = {"on": change["filed_on"], "by": actor, "at": at}
+    elif change.get("skip"):
+        rec["skipped"] = {"by": actor, "at": at}
+
+
+def _label(w: dict[str, Any]) -> str:
+    """"Interim waiver dated Sep 10, 2026": a waiver by what is known of it."""
+    from domain import _day_words
+    kind = {"interim": "Interim waiver", "final": "Final waiver"}.get(w["rec"].get("kind") or "", "Lien waiver")
+    return f"{kind} {w['went']} {_day_words(w['sent_on'])}" if w["sent_on"] else kind
+
+
+def waiver_signed_view(state: dict[str, Any], job: dict[str, Any], out: dict[str, Any]) -> None:
+    """On the job as the pages read it. waiver_law: the state whose rules its waivers follow. In Georgia:
+    which pay apps should ask whether a waiver was signed (waiver_ask: nothing here says), which have one
+    out (waiver_out), and each waiver known (waiver_list). The dates its 90 days run out are on the To Do and
+    Jobs, Compliance only."""
+    from domain import _day_words, job_state
+    typed = (((state.get("compliance") or {}).get("liens") or {}).get(job["id"]) or {}).get("state")
+    out["waiver_law"] = typed or job_state(job)
+    for t in [out, *out.get("invoices", [])]:
+        t.pop("waiver_signed", None)
+    if out["waiver_law"] != "GA":
+        return
+
+    def listed(book: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        names = {w["id"]: _label(w) for w in book}
+        return [{"id": w["id"], "label": names[w["id"]], "live": w["live"], "answer": w["rec"].get("answer", ""), "assumed": bool(w.get("assumed")), "old": bool(w["rec"].get("old")),
+                 "went": w["n"] > 0 or bool(w["files"]) or w["id"][:1] == "x", "file": bool(w["files"]), "date_known": w["date_known"],
+                 **{k: w["rec"].get(k, "") for k in ("kind", "dated_on", "signed_on", "by", "at")},
+                 "ended": {**{k: w["rec"]["ended"].get(k, "") for k in ("what", "by", "at")}, "replaced_by": names.get(w["rec"]["ended"].get("replaced_by", ""), "")} if w["rec"].get("ended") else None,
+                 "filed_on": (w["rec"].get("filed") or {}).get("on", "")} for w in book if not w.get("same_as")]
+
+    for stored, inv in zip(job.get("invoices", []), out.get("invoices", [])):
+        book, went = _book(state, job, stored)
+        if _counts(stored):
+            inv.update(waiver_list=listed(book), waiver_out=any(w["live"] for w in book), waiver_ask=bool(_unanswered(stored, book, went)),
+                       waiver_asks=[{"id": f"v{v['n']}", "words": f"{v['went']} {_day_words(v['day'])}"} for v in _unanswered(stored, book, went)], waiver_versions=len(went))
+        elif book:   # a draft with an answer already, before it goes
+            inv["waiver_list"] = listed(book)
+    book, _ = _book(state, job, None)
+    out.update(waiver_georgia=True, retainage_waivers=listed(book), retainage_waiver_out=any(w["live"] for w in book))
+
+
+def ga_waiver_clocks(state: dict[str, Any], job: dict[str, Any]) -> list[dict[str, Any]]:
+    """Each Georgia waiver out with the client whose money hasn't all come in: {ref, what, invoice_id,
+    item_id, sent_on (the day its 90 days start), takes_effect (dates), file_by (the last business day on or
+    before day 89), went (what sent_on is: "sent", "submitted on paper", "dated"), date_known, assumed,
+    pulled_back, filed_on, skipped, old}. what is the pay app's number, "Retainage request", "Retainage", or
+    "Waiver" for one typed on Jobs, Compliance. One whose affidavit is filed is still listed, with filed_on."""
+    import compliance
+    import liens
+    if not _georgia(state, job):
+        return []
+    out = []
+
+    def add(ref: str, w: dict[str, Any], what: str, invoice_id: str, item_id: str, pulled_back: bool = False) -> None:
+        rec = w["rec"]
+        out.append({"ref": ref, "what": what, "invoice_id": invoice_id, "item_id": item_id, "pulled_back": pulled_back, "sent_on": w["sent_on"], "went": w["went"],
+                    "date_known": w["date_known"], "assumed": bool(w.get("assumed")), "old": bool(rec.get("old") or (rec.get("filed") or {}).get("old")),
+                    "filed_on": (rec.get("filed") or {}).get("on", ""), "skipped": bool(rec.get("skipped"))})
+
+    for inv in job.get("invoices", []):
+        for w in _book(state, job, inv)[0]:
+            if w["live"]:
+                add(f"{inv['id']}:{w['id']}", w, inv["number"], inv["id"], "" if w["id"] == "v1" else w["id"], inv.get("status") == "void")
+    for n, w in enumerate(w for w in _book(state, job, None)[0] if w["live"]):
+        add(f"{RETAINAGE_WAIVER}:{w['id']}", w, "Retainage request" if w["files"] else "Retainage", "", "retainage" if not n else f"retainage:{w['id']}")
+    for t in compliance.typed_waivers(state, job["id"]):
+        if t.get("dated_on") and not t.get("ended"):
+            add(f"typed:{t['id']}", {"rec": t, "sent_on": _day(t["dated_on"]), "went": "dated", "date_known": True}, "Waiver", "", f"typed:{t['id']}")
+    for c in out:
+        c["takes_effect"] = c["sent_on"] + timedelta(days=AFFIDAVIT_DAYS)
+        c["file_by"] = liens.count(c["sent_on"], next(d for d in liens.GA_DEADLINES if d["key"] == "affidavit_nonpayment"))["file_by"]
+    return out
+
+
+def _unpaid_words(job: dict[str, Any], c: dict[str, Any]) -> str:
+    from domain import money
+    if c["pulled_back"]:
+        return "It was pulled back, and the client still holds the waiver as far as Duracash knows."
+    inv = next((i for i in job.get("invoices", []) if i["id"] == c["invoice_id"]), None)
+    paid = sum(int(p.get("amount_cents") or 0) for p in job.get("payments", []) if inv and p.get("invoice_id") == inv["id"])
+    if inv and paid > 0:
+        total = int(inv.get("amount_cents") or 0)
+        return f"{money(paid)} of {money(total)} has come in; {money(max(0, total - paid))} hasn't."
+    return "Payment hasn't come in." if not c["ref"].startswith("typed:") else "If it was paid or given back, say so on Jobs, Compliance."
+
+
 def affidavit_rows(state: dict[str, Any], job: dict[str, Any], today: date) -> list[dict[str, Any]]:
-    """The To Do rows for the job's Georgia waivers: from day 60 through day 90, a row to file an
+    """The To Do rows for the job's Georgia waivers, one each: from day 60 through day 90, a row to file an
     affidavit of nonpayment (urgent from day 80); then, for a week, a note that the waiver is in
-    effect, in the daily email once, on the first day of it (digest_on).
+    effect, in the daily email once, on the first day of it (digest_on). One whose affidavit is filed in
+    time has neither; one marked not doing has only the note.
     Each: {rank, kind, label, tone, text, note, due, invoice_id, item_id, digest_on}."""
+    import liens
     from domain import _day_words
     out = []
     for c in ga_waiver_clocks(state, job):
         days = (today - c["sent_on"]).days
         sent, effect = _day_words(c["sent_on"].isoformat()), _day_words(c["takes_effect"].isoformat())
-        ids = {"invoice_id": c["invoice_id"], "item_id": c["item_id"]}
-        unpaid = "It was pulled back, and the client still holds the waiver as far as Duracash knows." if c["pulled_back"] else "Payment hasn't come in."
-        if AFFIDAVIT_WARN_DAY <= days <= AFFIDAVIT_DAYS:
+        ids = {"invoice_id": c["invoice_id"], "item_id": c["item_id"], **({"path": "/jobs/compliance"} if c["ref"].startswith("typed:") else {})}
+        unpaid = _unpaid_words(job, c)
+        if c["filed_on"] and c["filed_on"] <= c["takes_effect"].isoformat():
+            continue
+        if AFFIDAVIT_WARN_DAY <= days <= AFFIDAVIT_DAYS and not c["filed_on"] and not c["skipped"]:
             urgent = days >= AFFIDAVIT_URGENT_DAY
-            note = "File it in the property's county; copy to the owner within 7 days"
-            if c["file_by"] != c["takes_effect"]:
-                note += f". Day 90 isn't a business day: file by {c['file_by'].strftime('%A, %b')} {c['file_by'].day}"
-            if not c["date_known"]:
-                note += ". Sooner if the date on the waiver is earlier: enter it on the pay app" if c["invoice_id"] else ". Sooner if the date on the waiver is earlier"
             out.append({"rank": 0.8 if urgent else 3.4, "kind": "affidavit", "label": "Affidavit of nonpayment",
                         "tone": "red" if urgent else "amber",
-                        "text": f"{c['what']}: the lien waiver {c['went']} {sent} takes effect {effect} unless you file an affidavit of nonpayment. {unpaid}",
-                        "note": note,
+                        "text": f"{c['what']}: the lien waiver {c['went']} {sent} takes effect {effect} unless you file an affidavit of nonpayment. "
+                                f"{liens.affidavit_day_words(c['sent_on'], today)} {unpaid}{date_words(c)}",
+                        "note": liens.AFFIDAVIT_HOW,
                         # No due date (today, to the To Do), so This week shows it from day 60: the date is in its words.
                         "due": "", "digest_on": "", **ids})
         elif AFFIDAVIT_DAYS < days <= AFFIDAVIT_DAYS + IN_EFFECT_NOTE_DAYS:
+            late = f" The affidavit was filed {_day_words(c['filed_on'])}, after that day: ask a Georgia attorney what it does." if c["filed_on"] else ""
             out.append({"rank": 6.8, "kind": "waiver_in_effect", "label": "Waiver in effect", "tone": "",
-                        "text": f"{c['what']}: the lien waiver {c['went']} {sent} is now in effect ({effect}). {unpaid}",
+                        "text": f"{c['what']}: the lien waiver {c['went']} {sent} is now in effect ({effect}). {unpaid}{late}{date_words(c) if c['assumed'] else ''}",
                         "note": "", "due": "", "digest_on": (c["takes_effect"] + timedelta(days=1)).isoformat(), **ids})
     return out
+
+
+def date_words(c: dict[str, Any]) -> str:
+    """What isn't known of the date its 90 days are counted from, or ""."""
+    if c["assumed"]:
+        return " The new waiver's date isn't known, so its days are counted from the first one's: enter it on the pay app." if c["invoice_id"] else " The new waiver's date isn't known, so its days are counted from the first one's."
+    if not c["date_known"]:
+        return " Sooner if the date on the waiver is earlier" + (": enter it on the pay app." if c["invoice_id"] else ".")
+    return ""

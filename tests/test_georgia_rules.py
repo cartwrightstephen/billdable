@@ -190,7 +190,7 @@ class NinetyDaysOnAWaiver(unittest.TestCase):
     def test_a_waiver_file_sent_here_counts_from_the_date_on_it(self):
         state, job, inv = pay_app_with_waiver()
         sent = D(clock(state, job)[0][0])
-        self.assertIn("date on the waiver", domain.affidavit_rows(state, job, sent + timedelta(days=70))[0]["note"])
+        self.assertIn("date on the waiver", domain.affidavit_rows(state, job, sent + timedelta(days=70))[0]["text"])
         before = (sent - timedelta(days=9)).isoformat()
         said(state, job, inv["id"], sent.isoformat(), answer="yes", kind="interim", dated_on=before)
         self.assertEqual(clock(state, job)[0][0], before)
@@ -210,10 +210,28 @@ class NinetyDaysOnAWaiver(unittest.TestCase):
                          [[], ["affidavit"], ["affidavit"], ["affidavit"], ["waiver_in_effect"], ["waiver_in_effect"], []])
         self.assertEqual(domain.affidavit_rows(state, job, D("2026-12-10"))[0]["digest_on"], "2026-12-10")
 
-    def test_a_weekend_or_holiday_on_day_90_says_the_business_day_before(self):
-        for dated, words in (("2026-09-13", "Friday, Dec 11"), ("2026-09-26", "Thursday, Dec 24"), ("2026-10-03", "Thursday, Dec 31")):
-            state, job, _ = on_paper(sent="2026-10-05", answer="yes", kind="interim", dated_on=dated)   # Sat Dec 12, Christmas, New Year's Day
-            self.assertIn(words, domain.affidavit_rows(state, job, D("2026-12-10"))[0]["note"], dated)
+    def test_file_by_the_last_business_day_on_or_before_day_89(self):
+        # Day 90: Wed Dec 9; Sat Dec 12; Mon Dec 14; Christmas (Fri); New Year's Day (Fri); Sat Dec 26 (day 89 is Christmas)
+        for dated, by, day90 in (("2026-09-10", "Tue, Dec 8, 2026", "Wed, Dec 9"), ("2026-09-13", "Fri, Dec 11, 2026", "Sat, Dec 12"), ("2026-09-15", "Fri, Dec 11, 2026", "Mon, Dec 14"),
+                                 ("2026-09-26", "Thu, Dec 24, 2026", "Fri, Dec 25"), ("2026-10-03", "Thu, Dec 31, 2026", "Fri, Jan 1"), ("2026-09-27", "Thu, Dec 24, 2026", "Sat, Dec 26")):
+            state, job, _ = on_paper(sent="2026-10-05", answer="yes", kind="interim", dated_on=dated)
+            words = f"File by {by}: day 90 is {day90}, {'2027' if 'Jan' in day90 else '2026'}, and it isn't settled whether that day still counts."
+            today = D("2026-12-08")
+            self.assertIn(words, domain.affidavit_rows(state, job, today)[0]["text"], dated)
+            p = compliance.job_liens(state, job, today)
+            self.assertEqual((by_key(p)["affidavit_nonpayment"]["note"], p["waiver_clocks"][0]["words"]), (words, words))
+            compliance.set_job_liens(state, job["id"], {"waiver_signed_on": dated}, "Pat")
+            self.assertTrue([t for t in reminded(state, "2026-12-08") if words in t], reminded(state, "2026-12-08"))
+
+    def test_after_the_safe_day_it_says_so_and_day_90_is_never_promised(self):
+        state, job, _ = on_paper(answer="yes", kind="interim", dated_on="2026-09-10")
+        compliance.set_job_liens(state, job["id"], {"waiver_signed_on": "2026-09-10"}, "Pat")
+        words = "The safe day to file, Tue, Dec 8, 2026, has passed: day 90 is Wed, Dec 9, 2026, and it isn't settled whether that day still counts. Ask a Georgia attorney today."
+        self.assertIn(words, domain.affidavit_rows(state, job, D("2026-12-09"))[0]["text"])
+        self.assertIn(words, " ".join(reminded(state, "2026-12-09")))
+        self.assertEqual(by_key(compliance.job_liens(state, job, D("2026-12-09")))["affidavit_nonpayment"]["status"], "due_soon")
+
+    def test_never_later_than_day_90(self):
         row = by_key(self.typed("2026-09-13"))["affidavit_nonpayment"]
         self.assertEqual((row["counted"], row["file_by"], row["last_day"], row["moved"]), ("2026-12-12", "2026-12-11", "2026-12-12", False), "never later than day 90")
 
@@ -228,10 +246,12 @@ class NinetyDaysOnAWaiver(unittest.TestCase):
             domain.void_sent_pay_app(state, job["id"], inv["id"], "Wrong quantity", "Pat")
             self.assertEqual(clock(state, job), [("2026-09-10", "2026-12-09")])
             self.assertIn("pulled back", domain.affidavit_rows(state, job, D("2026-12-01"))[0]["text"])
-            said(state, job, inv["id"], settled=what)
-            self.assertEqual((clock(state, job), kinds(state, job, "2026-12-01")), ([], []))
+            new = {"kind": "interim", "dated_on": "2026-11-20"} if what == "replaced" else {}
+            said(state, job, inv["id"], settled=what, **new)
+            self.assertEqual(clock(state, job), [("2026-11-20", "2027-02-18")] if new else [])
+            self.assertEqual(kinds(state, job, "2026-12-01"), [])
             said(state, job, inv["id"], settled="")
-            self.assertEqual(len(clock(state, job)), 1, "said by mistake")
+            self.assertEqual(clock(state, job)[0], ("2026-09-10", "2026-12-09"), "said by mistake")
 
     def test_revised_with_another_waiver_the_first_ones_days_run_out_first(self):
         state, job, inv = pay_app_with_waiver()
@@ -287,11 +307,12 @@ class NinetyDaysOnAWaiver(unittest.TestCase):
         self.assertEqual((row["counted"], row["status"]), ("2026-12-09", "due_soon"))
         # The To Do and the daily email already carry it: one reminder, not two.
         self.assertEqual(reminded(state, "2026-12-01"), [])
-        # A date typed on the page doesn't put it off; an earlier one counts.
+        # A date typed on the page is another waiver, with its own row.
+        counted = lambda: [r["counted"] for r in compliance.job_liens(state, job, D("2026-12-01"))["deadlines"] if r["key"] == "affidavit_nonpayment"]
         compliance.set_job_liens(state, job["id"], {"waiver_signed_on": "2026-09-25"}, "Pat")
-        self.assertEqual(by_key(compliance.job_liens(state, job, D("2026-12-01")))["affidavit_nonpayment"]["counted"], "2026-12-09")
+        self.assertEqual(counted(), ["2026-12-09", "2026-12-24"])
         compliance.set_job_liens(state, job["id"], {"waiver_signed_on": "2026-09-05"}, "Pat")
-        self.assertEqual(by_key(compliance.job_liens(state, job, D("2026-12-01")))["affidavit_nonpayment"]["counted"], "2026-12-04")
+        self.assertEqual(counted(), ["2026-12-04", "2026-12-09"])
 
     def test_through_the_server(self):
         from domain import profiles

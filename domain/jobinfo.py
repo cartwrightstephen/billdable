@@ -71,7 +71,7 @@ def public_retainage_notice(state: dict[str, Any], job: dict[str, Any]) -> str:
         return ""
     where = "On" if who["owner"] else "If the owner is the state or a local government: on"
     return (f"Retainage here is {most}%. {where} many Georgia state and local contracts, no more than {PUBLIC_RETAINAGE_MAX}% of each progress payment can be held back "
-            "(O.C.G.A. 13-10-80). It doesn't cover state DOT road contracts, or contracts of $250,000 or less, or 45 days or less, when awarded "
+            "(O.C.G.A. 13-10-80). It doesn't cover state DOT road contracts, contracts made before July 1, 2022, or contracts of $250,000 or less, or 45 days or less, when awarded "
             "(since July 1, 2025; $150,000 before). Check your contract, and ask a Georgia attorney which contract's size counts. Duracash hasn't changed your rate.")
 
 
