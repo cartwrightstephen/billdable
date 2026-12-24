@@ -6,7 +6,7 @@ Dates are worked by hand. Sources: docs/georgia-prompt-pay.md."""
 import json
 import sys
 import unittest
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -17,6 +17,9 @@ import domain
 import liens
 import prompt_pay
 import reminders
+from test_r2_ga_last_money import GA, pay_app_with_waiver, retainage_job
+from test_submitted_another_way import ready
+from waiver_help import signed_waiver
 
 D = date.fromisoformat
 ROOT = Path(__file__).resolve().parents[1]
@@ -139,6 +142,160 @@ class WhoOwnsTheProperty(unittest.TestCase):
         with self.assertRaises(domain.GateError) as e:
             compliance.set_job_liens(company(), "j1", {"owner": "martian"}, "Pat")
         self.assertIn("owner", e.exception.fields)
+
+
+def on_paper(sent="2026-09-20", **waiver):
+    """PA-01 submitted through a portal on `sent` with no waiver file here; waiver: what was said about one."""
+    state, job, inv = ready()
+    job["address"] = GA
+    domain.submit_another_way(state, job["id"], {"how": "portal", "name": "Textura", "confirmation": "1", "on": domain.local_today()}, "Pat")
+    inv.update(sent_on=sent, sent_at=f"{sent}T15:00:00+00:00")
+    inv["submitted"].update(on=sent, at=f"{sent}T15:00:00+00:00")
+    if waiver:
+        said(state, job, inv["id"], **waiver)
+    return state, job, inv
+
+
+def said(state, job, which, today="2026-11-27", **waiver):
+    domain.set_waiver_signed(state, job["id"], which, {f"waiver_{k}": v for k, v in waiver.items()}, "Pat", D(today))
+
+
+def clock(state, job):
+    return [(c["sent_on"].isoformat(), c["takes_effect"].isoformat()) for c in domain.ga_waiver_clocks(state, job)]
+
+
+def kinds(state, job, today):
+    return [r["kind"] for r in domain.affidavit_rows(state, job, D(today))]
+
+
+class NinetyDaysOnAWaiver(unittest.TestCase):
+    """Item 3: a waiver signed on paper or in a portal has its 90 days too, from its earliest date."""
+
+    def test_it_asks_when_nothing_here_says(self):
+        state, job, inv = on_paper()
+        view = domain.job_view(state, job)["invoices"][-1]
+        self.assertEqual((clock(state, job), view["waiver_ask"]), ([], True))
+        said(state, job, inv["id"], answer="no")
+        self.assertEqual((clock(state, job), domain.job_view(state, job)["invoices"][-1]["waiver_ask"]), ([], False))
+        job["address"] = "1 Main St, Rochester, NY 14604"
+        self.assertNotIn("waiver_ask", domain.job_view(state, job)["invoices"][-1])
+
+    def test_the_earliest_of_form_signing_and_sending(self):
+        for dated, signed, start in (("2026-09-10", "2026-09-12", "2026-09-10"),   # dated before it was signed
+                                     ("2026-09-18", "2026-09-15", "2026-09-15"),
+                                     ("2026-09-30", "", "2026-09-20"), ("", "", "2026-09-20")):
+            state, job, _ = on_paper(answer="yes", kind="interim", dated_on=dated, signed_on=signed)
+            self.assertEqual(clock(state, job), [(start, (D(start) + timedelta(days=90)).isoformat())])
+
+    def test_a_waiver_file_sent_here_counts_from_the_date_on_it(self):
+        state, job, inv = pay_app_with_waiver()
+        sent = D(clock(state, job)[0][0])
+        self.assertIn("date on the waiver", domain.affidavit_rows(state, job, sent + timedelta(days=70))[0]["note"])
+        before = (sent - timedelta(days=9)).isoformat()
+        said(state, job, inv["id"], sent.isoformat(), answer="yes", kind="interim", dated_on=before)
+        self.assertEqual(clock(state, job)[0][0], before)
+        said(state, job, inv["id"], sent.isoformat(), answer="no")
+        self.assertEqual(clock(state, job)[0][0], sent.isoformat(), "the file still went")
+
+    def test_one_signed_in_docusign_counts_from_that_day(self):
+        state, job, _ = pay_app_with_waiver()
+        sent = D(clock(state, job)[0][0])
+        rec = next(r for r in job["records"] if r["kind"] == "waiver")
+        rec["signed_on"] = (sent - timedelta(days=2)).isoformat()
+        self.assertEqual(clock(state, job)[0][0], rec["signed_on"])
+
+    def test_the_whole_of_day_90_is_there_to_file_in(self):
+        state, job, _ = on_paper(answer="yes", kind="interim", dated_on="2026-09-10")   # day 90 is Wed Dec 9
+        self.assertEqual([kinds(state, job, d) for d in ("2026-11-08", "2026-11-09", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-16", "2026-12-17")],
+                         [[], ["affidavit"], ["affidavit"], ["affidavit"], ["waiver_in_effect"], ["waiver_in_effect"], []])
+        self.assertEqual(domain.affidavit_rows(state, job, D("2026-12-10"))[0]["digest_on"], "2026-12-10")
+
+    def test_a_weekend_or_holiday_on_day_90_says_the_business_day_before(self):
+        for dated, words in (("2026-09-13", "Friday, Dec 11"), ("2026-09-26", "Thursday, Dec 24"), ("2026-10-03", "Thursday, Dec 31")):
+            state, job, _ = on_paper(sent="2026-10-05", answer="yes", kind="interim", dated_on=dated)   # Sat Dec 12, Christmas, New Year's Day
+            self.assertIn(words, domain.affidavit_rows(state, job, D("2026-12-10"))[0]["note"], dated)
+        row = by_key(self.typed("2026-09-13"))["affidavit_nonpayment"]
+        self.assertEqual((row["counted"], row["file_by"], row["last_day"], row["moved"]), ("2026-12-12", "2026-12-11", "2026-12-12", False), "never later than day 90")
+
+    def typed(self, on):
+        state = company()
+        compliance.set_job_liens(state, "j1", {"waiver_signed_on": on}, "Pat")
+        return look(state, "2026-12-01")
+
+    def test_a_pay_app_pulled_back_keeps_the_clock_until_the_waiver_is_back(self):
+        for what in ("returned", "replaced"):
+            state, job, inv = on_paper(answer="yes", kind="interim", dated_on="2026-09-10")
+            domain.void_sent_pay_app(state, job["id"], inv["id"], "Wrong quantity", "Pat")
+            self.assertEqual(clock(state, job), [("2026-09-10", "2026-12-09")])
+            self.assertIn("pulled back", domain.affidavit_rows(state, job, D("2026-12-01"))[0]["text"])
+            said(state, job, inv["id"], settled=what)
+            self.assertEqual((clock(state, job), kinds(state, job, "2026-12-01")), ([], []))
+            said(state, job, inv["id"], settled="")
+            self.assertEqual(len(clock(state, job)), 1, "said by mistake")
+
+    def test_revised_with_another_waiver_the_first_ones_days_run_out_first(self):
+        state, job, inv = pay_app_with_waiver()
+        first = clock(state, job)
+        domain.revise_sent_pay_app(state, job["id"], inv["id"], "Wrong quantity", "Pat")
+        self.assertEqual(clock(state, job), first, "back to a draft, the client still holds it")
+        for item in inv["packet"]:
+            if domain.is_waiver_item(item):
+                item["attachments"] = []
+        inv["extra_record_ids"] = []
+        self.assertEqual(clock(state, job), first, "taken off the draft since")
+        said(state, job, inv["id"], domain.local_today(), settled="returned")
+        self.assertEqual(clock(state, job), [])
+
+    def test_a_draft_never_sent_has_none(self):
+        state, job, inv = ready()
+        job["address"] = GA
+        said(state, job, inv["id"], answer="yes", kind="interim", dated_on="2026-09-10")
+        self.assertEqual(clock(state, job), [])
+        domain.void_draft(state, job["id"], "Pat")
+        self.assertEqual(clock(state, job), [])
+
+    def test_paid_in_full_ends_it_a_part_payment_doesnt(self):
+        state, job, inv = on_paper(answer="yes", kind="interim", dated_on="2026-09-10")
+        domain.match_payment(state, job["id"], 100, "part", invoice_id=inv["id"])
+        self.assertEqual(len(clock(state, job)), 1)
+        domain.match_payment(state, job["id"], inv["amount_cents"] - 100, "rest", invoice_id=inv["id"])
+        self.assertEqual(clock(state, job), [])
+
+    def test_the_final_waiver_for_the_retainage(self):
+        state, job = retainage_job()
+        said(state, job, "retainage", answer="yes", kind="final", dated_on="2026-09-10")
+        self.assertEqual([(c["what"], c["sent_on"].isoformat()) for c in domain.ga_waiver_clocks(state, job)], [("Retainage", "2026-09-10")])
+        domain.record_retainage_payment(state, job["id"], 100_000, "all")
+        self.assertEqual(clock(state, job), [])
+
+    def test_the_answers_are_checked(self):
+        state, job, inv = on_paper()
+        for bad, field in (({"answer": "yes"}, "waiver_kind"), ({"answer": "maybe"}, "waiver_answer"), ({"answer": "yes", "kind": "interim", "dated_on": "soon"}, "waiver_dated_on"),
+                           ({"answer": "yes", "kind": "interim", "signed_on": "2026-11-28"}, "waiver_signed_on"), ({"settled": "lost"}, "waiver_settled")):
+            with self.assertRaises(domain.GateError) as e:
+                said(state, job, inv["id"], **bad)
+            self.assertIn(field, e.exception.fields)
+        with self.assertRaises(domain.GateError):
+            said(state, job, "nope", answer="no")
+
+    def test_the_lien_dates_page_shows_it_on_a_public_job_too(self):
+        state, job, _ = on_paper(answer="yes", kind="interim", dated_on="2026-09-10")
+        compliance.set_job_liens(state, job["id"], {"owner": "public"}, "Pat")
+        p = compliance.job_liens(state, job, D("2026-12-01"))
+        self.assertEqual(p["waiver_clocks"][0]["takes_effect"], "2026-12-09")
+        row = by_key(p)["affidavit_nonpayment"]
+        self.assertEqual((row["counted"], row["status"]), ("2026-12-09", "due_soon"))
+        # The To Do and the daily email already carry it: one reminder, not two.
+        self.assertEqual(reminded(state, "2026-12-01"), [])
+        # A date typed on the page doesn't put it off; an earlier one counts.
+        compliance.set_job_liens(state, job["id"], {"waiver_signed_on": "2026-09-25"}, "Pat")
+        self.assertEqual(by_key(compliance.job_liens(state, job, D("2026-12-01")))["affidavit_nonpayment"]["counted"], "2026-12-09")
+        compliance.set_job_liens(state, job["id"], {"waiver_signed_on": "2026-09-05"}, "Pat")
+        self.assertEqual(by_key(compliance.job_liens(state, job, D("2026-12-01")))["affidavit_nonpayment"]["counted"], "2026-12-04")
+
+    def test_through_the_server(self):
+        from domain import profiles
+        self.assertEqual(profiles.JOB_ACTION_PERMS["waiver-signed"], "send_payapps")
 
 
 if __name__ == "__main__":

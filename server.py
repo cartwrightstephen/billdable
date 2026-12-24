@@ -4813,7 +4813,22 @@ def _senders_day(h, c: "Ctx") -> str:
 def _submit_another_way(h, st, j, i, c):
     """Approve & send for a pay app submitted outside Duracash (domain/another_way.py): the same checks,
     and no email, so it doesn't wait for the person's own email to be confirmed (_sends)."""
-    return _send_payapp(h, st, j, i, c, outside={k: _text(c.body, k, limit=200) for k in ("how", "name", "confirmation", "on")})
+    said = domain.check_waiver_signed(c.body, h._viewer_today())   # was a waiver signed with it (domain/gawaivers.py)
+    draft = next((x["id"] for job in st.get("jobs", []) if job["id"] == j for x in job.get("invoices", []) if x.get("status") in domain.DRAFT_STATUSES), "")
+    job = _send_payapp(h, st, j, i, c, outside={k: _text(c.body, k, limit=200) for k in ("how", "name", "confirmation", "on")})
+    if said and draft and c.body.get("check_only") is not True:
+        domain.set_waiver_signed(st, j, draft, said, c.actor, h._viewer_today())
+    return job
+
+
+def _resolve(h, st, j, i, c):
+    """I have this. On a lien waiver it can say too whether one was signed, and its date (domain/gawaivers.py)."""
+    said = domain.check_waiver_signed(c.body, h._viewer_today())
+    job = domain.resolve_packet_item(st, j, i, c.actor, reason=_text(c.body, "reason"), may_override=profiles.has_perm(c.user, "send_payapps", st))
+    item, inv = domain._find_packet_item(job, i)
+    if said and domain.is_waiver_item(item):
+        domain.set_waiver_signed(st, j, inv["id"] if inv else domain.RETAINAGE_WAIVER, said, c.actor, h._viewer_today())
+    return job
 
 
 def _pull_back(h, st, j, i, c):
@@ -5084,8 +5099,9 @@ JOB_ACTIONS = {
     "retainage-credit": (False, lambda h, st, j, i, c: domain.apply_credit_to_retainage(st, j, _text(c.body, "reason"), c.actor,
                                                                                          amount_cents=_number(c.body, "amount_cents", "the amount") if c.body.get("amount_cents") not in (None, "") else None)),
     # "I have this" on a hard stop is an override: only someone who can send pay apps (Nov 26).
-    "resolve": (True, lambda h, st, j, i, c: domain.resolve_packet_item(st, j, i, c.actor, reason=_text(c.body, "reason"),
-                                                                         may_override=profiles.has_perm(c.user, "send_payapps", st))),
+    "resolve": (True, _resolve),
+    # Whether a lien waiver was signed for a pay app (its id) or the retainage, and its dates (Dec 24).
+    "waiver-signed": (True, lambda h, st, j, i, c: domain.set_waiver_signed(st, j, i, c.body, c.actor, h._viewer_today())),
     # A soft gate's answer at Review & send: checked, or not needed this time (Nov 26).
     "packet-soft-check": (True, lambda h, st, j, i, c: domain.soft_check_packet_item(st, j, i, _text(c.body, "answer"), c.actor, _text(c.body, "note"))),
     "draft": (False, lambda h, st, j, i, c: domain.draft_invoice(st, j, actor=c.actor, strict=True)),

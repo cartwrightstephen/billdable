@@ -43,3 +43,29 @@ test("a public job shows the bond checklist in place of lien dates, and keeps th
   assert.match(html, /data-key="exists">/);
   assert.match(html, /payment bond/);
 });
+
+const { waiverSignedCardHtml, waiverSaidFields } = await import("../../static/js/views/waiversigned.js");
+const gaJob = (extra = {}) => ({ id: "ja", waiver_georgia: true, closed: false, money: { retainage_open_cents: 0 }, ...extra });
+
+test("a pay app with no word of a waiver asks; an answer shows, with the ways to end it", async () => {
+  await compliance(null);
+  const ask = waiverSignedCardHtml(gaJob(), { id: "i1", status: "sent", waiver_ask: true, waiver_out: false });
+  assert.match(ask, /Was a lien waiver signed for this pay app/);
+  assert.match(ask, />Answer</);
+  assert.equal(waiverSignedCardHtml(gaJob({ waiver_georgia: undefined }), { id: "i1", status: "sent" }), "", "Georgia only");
+  assert.equal(waiverSignedCardHtml(gaJob(), { id: "i1", status: "paid" }), "", "paid: nothing to ask");
+  const back = waiverSignedCardHtml(gaJob(), { id: "i1", status: "void", waiver_ask: false, waiver_out: true,
+    waiver_signed: { said: [{ answer: "yes", kind: "interim", dated_on: "2026-09-10", by: "Pat", at: "2026-09-12" }] } });
+  assert.match(back, /Interim waiver signed, dated Sep 10, 2026/);
+  assert.match(back, /its 90 days go on/);
+  assert.match(back, /data-what="returned"/);
+  const settled = waiverSignedCardHtml(gaJob(), { id: "i1", status: "void", waiver_out: false, waiver_signed: { said: [], settled: { what: "returned", by: "Pat", at: "2026-09-12" } } });
+  assert.match(settled, /gave the waiver back, recorded by Pat/);
+});
+
+test("the kind and dates show only with a Yes", () => {
+  assert.match(waiverSaidFields("k1"), /data-waiver-yes hidden/);
+  const yes = waiverSaidFields("k2", {}, { kind: "conditional_final", answer: "yes" });
+  assert.doesNotMatch(yes, /data-waiver-yes hidden/);
+  assert.match(yes, /value="final" selected/);
+});

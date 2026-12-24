@@ -753,6 +753,10 @@ def file_signed(state: dict[str, Any], env: dict[str, Any], info: dict[str, Any]
     elif kind == "waiver":
         rid = file_one(signed, f"{label} (signed in DocuSign)", "waiver")
         record_ids += [rid, file_one(cert, f"{label}: DocuSign certificate of completion", "other")]
+        # The day it was signed, where the person was: a Georgia waiver's 90 days can start on it (domain/gawaivers.py).
+        signed_on = _signer_day(env, first.get("signed_at") or info.get("completed_at") or "")
+        for rec in (r for x in state.get("jobs", []) if x["id"] == job_id for r in x.get("records", []) if r["id"] == rid and signed_on):
+            rec["signed_on"] = signed_on
         try:
             if env.get("waiver_kind") in domain.WAIVER_KINDS:
                 domain.set_waiver_type(state, job_id, rid, env["waiver_kind"], actor, for_id=env.get("for_id") or "", said=False)

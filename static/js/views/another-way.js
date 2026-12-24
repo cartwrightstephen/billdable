@@ -10,6 +10,7 @@ import { state, formOpen, onSessionEnd } from "../state.js";
 import { may, perms, render, post, load, toast, fileLink, moreDetails, showRefused } from "../app-core.js";
 import { localDay } from "../tasks.js";
 import { unconditionalAttached } from "./paperwork.js";
+import { waiverSaidFields, waiverSaidBody, lastSaid } from "./waiversigned.js";
 import { sendRefused } from "./payapps.js";
 import { HOWS, SHEET_COLUMNS, clientTakes, plainFigure, portalLinkHtml, proofsOf, sheetTsv, submittedText } from "../submitted.js";
 
@@ -18,6 +19,12 @@ const PROOF_TYPES = ".pdf,.png,.jpg,.jpeg,.heic,.eml,.doc,.docx";
 const takesWords = (p) => (clientTakes(p) === "paper" ? "on paper" : `through ${p.portal_name || "their portal"}`);
 
 // ---------- Review & send ----------
+
+// A lien waiver among the documents going with it: which kind, and that the answer is likely yes.
+function waiverWithIt(inv) {
+  const item = (inv.packet || []).find(p => p.waiver_kind);
+  return item ? { kind: item.waiver_kind, answer: (item.attachments || []).length && item.present ? "yes" : "" } : {};
+}
 
 // The form: how, the portal, the day, the confirmation and the proof.
 function formHtml(j, inv, blocked, lead) {
@@ -36,6 +43,7 @@ function formHtml(j, inv, blocked, lead) {
       <div data-when="other"${how === "other" ? "" : " hidden"}>${f({ name: "other", label: "What way", placeholder: "Dropped at their office", autocomplete: "off" })}</div>
       ${f({ name: "confirmation", label: "Confirmation number, if there is one", autocomplete: "off" })}
       <div class="field"><label for="${key}-proof">Proof, if you have it</label>${keptFileInput({ name: "proof", id: `${key}-proof`, attrs: `accept="${PROOF_TYPES}"` })}<span class="sub field-help">A screenshot or receipt. It goes to the job records.</span></div>
+      ${j.waiver_georgia ? waiverSaidFields(key, lastSaid(inv), waiverWithIt(inv)) : ""}
       ${unconditional ? f({ name: "unconditional_override", label: "Why the unconditional waiver goes with it", wide: true, help: "It gives up your lien rights before you are paid." }) : ""}
     </div>
     <div class="form-inline outside-actions">
@@ -274,7 +282,7 @@ export const actions = {
     if (refuseForm(key, errors)) return null;
     const file = chosenFile(key, "proof");   // read before the save, which forgets the form
     const body = { how: v.how, name: v.how === "portal" ? v.portal : v.how === "other" ? v.other : "", confirmation: v.confirmation, on: v.on, today,
-      reviewed: el.dataset.reviewed || "", unconditional_override: v.unconditional_override || "" };
+      reviewed: el.dataset.reviewed || "", unconditional_override: v.unconditional_override || "", ...waiverSaidBody(v) };
     // The server's checks first (check_only records nothing), so the question is asked only of one that can go.
     const pre = await post(`/api/jobs/${id}/submit-another-way`, { ...body, check_only: true }, { quiet: true, ownRefusal: true });
     if (!pre || !pre.ok) {

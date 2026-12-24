@@ -1075,6 +1075,11 @@ fieldset.co-items legend, fieldset.co-backup legend { color: var(--muted); font-
 .prompt-pay-job h3 { margin: 8px 0 0; }
 .notice.prompt-pay-legal { margin: 12px 0; }
 .prompt-pay-accept:empty { display: none; }
+/* Was a lien waiver signed (views/waiversigned.js); who owns the property's bond checklist (views/compliance.js) */
+.waiver-said-grid { flex-basis: 100%; }
+.waiver-said.needs-answer { border-left: 4px solid var(--amber); }
+.lien-bond ul { list-style: none; padding: 0; margin: 0; }
+.lien-bond .terms-check { min-height: 44px; align-items: center; }
 /* The client's own forms (views/gcforms.js) */
 .client-forms .cf-form { display: block; }
 .cf-name { font-family: ui-monospace, Menlo, monospace; font-size: 13px; overflow-wrap: anywhere; }

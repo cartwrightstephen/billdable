@@ -77,7 +77,7 @@ def bond_steps(tier: str, done: Any = ()) -> list[dict[str, Any]]:
 # One deadline: `start` names the date it counts from (an input, or "later:a,b"); `days` are
 # calendar days, `business_days` business days (§ 1-3-1(d)(3) skips weekends and holidays in
 # periods under 7 days); `tiers` who it applies to (all when absent); `needs` an input without
-# which it doesn't apply, with `needs_note`; `public_too` it applies on public property as well; `done` the input that says it was done.
+# which it doesn't apply, with `needs_note`; `never_later` a weekend doesn't move its last day; `public_too` it applies on public property as well; `done` the input that says it was done.
 GA_DEADLINES: list[dict[str, Any]] = [
     {"key": "preliminary_notice", "label": "Preliminary notice of lien rights (optional)", "cite": "O.C.G.A. § 44-14-361.3",
      "start": "first_furnished_on", "days": 30, "optional": True,
@@ -102,8 +102,8 @@ GA_DEADLINES: list[dict[str, Any]] = [
      "start": "done:lien_action", "days": 30,
      "help": "With the clerk of superior court within 30 days after starting the lawsuit."},
     {"key": "affidavit_nonpayment", "label": "Affidavit of nonpayment (waiver signed, not paid)", "cite": "O.C.G.A. § 44-14-366(g)",
-     "start": "waiver_signed_on", "days": 90, "public_too": True, "needs": "waiver_signed_on", "needs_note": "Only for a waiver signed and not paid. Waivers that went with a pay app here are tracked on the Dashboard.",
-     "help": "File before 90 days after the waiver was signed, or it takes effect as if paid. Sworn before a notary; copy to the owner within 7 days."},
+     "start": "waiver_signed_on", "days": 90, "never_later": True, "public_too": True, "needs": "waiver_signed_on", "needs_note": "Only for a waiver signed and not paid. Say on the pay app whether one was signed, or enter its date below.",
+     "help": "File before 90 days after the date on the waiver are up, or it takes effect as if paid. Sworn before a notary; copy to the owner within 7 days."},
 ]
 
 STATE_RULES: dict[str, dict[str, Any]] = {
@@ -177,7 +177,7 @@ def count(start: date, rule: dict[str, Any], holidays: str = "us_federal") -> di
         return {"counted": d, "last_day": d, "file_by": d, "moved": False}
     counted = start + timedelta(days=int(rule["days"]))
     last = counted
-    while not is_business_day(last, holidays):
+    while not rule.get("never_later") and not is_business_day(last, holidays):
         last += timedelta(days=1)
     safe = counted
     while not is_business_day(safe, holidays):

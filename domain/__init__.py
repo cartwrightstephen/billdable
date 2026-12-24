@@ -3075,6 +3075,7 @@ def job_view(state: dict[str, Any], job: dict[str, Any], today: date | None = No
     # When each open pay app should be paid, and what became of its emails (domain/paydate.py, delivery.py).
     add_pay_predictions(state, job, out)
     prompt_pay.add_view(state, job, out, today)   # Georgia prompt pay dates
+    waiver_signed_view(state, job, out)   # whether to ask about a lien waiver (gawaivers.py)
     add_invoice_emails(state, job, out)
     return out
 

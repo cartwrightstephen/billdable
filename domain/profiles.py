@@ -84,7 +84,7 @@ NAME_MAX = 40
 JOB_ACTION_PERMS: dict[str, str | None] = {
     "send": "send_payapps", "submit-another-way": "send_payapps",   # the same step without the email (domain/another_way.py)
     "waiver-answer": "send_payapps",   # Is this a lien waiver? answered by someone who can send (JOB_ACTION_ALSO: on a retainage request, ask_retainage)
-    "waiver": "send_waivers",
+    "waiver": "send_waivers", "waiver-signed": "send_payapps",   # whether one was signed, and its date (domain/gawaivers.py)
     "waiver-not-needed": "send_waivers",   # the way out of sending one (B2 of the Oct 30 review)
     "retainage": "ask_retainage",
     "match-payment": "record_payments",
@@ -128,7 +128,7 @@ JOB_ACTION_PERMS: dict[str, str | None] = {
 
 # A second permission that takes the action too: whoever asks for retainage answers the questions on
 # its request; the domain refuses it for anything that is not one (domain.Answerer).
-JOB_ACTION_ALSO: dict[str, str] = {"waiver-answer": "ask_retainage", "prompt-pay-dates": "manage_jobs"}
+JOB_ACTION_ALSO: dict[str, str] = {"waiver-answer": "ask_retainage", "waiver-signed": "send_waivers", "prompt-pay-dates": "manage_jobs"}
 
 
 # The job record kinds whose files take "sensitive_docs" to open (H2): wages and workers' names,

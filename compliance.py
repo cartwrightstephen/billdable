@@ -497,11 +497,17 @@ def job_liens(state: dict[str, Any], job: dict[str, Any], today: date) -> dict[s
            "waiver_note": rules.get("waiver_note", "") if rules else ""}
     if not rules:
         return out
-    out["deadlines"] = liens.deadlines(rules, inputs, today, remind_days(state)[0], owed=owed, work_done=out["work_done"])
     if code == "GA":
         from domain import ga_waiver_clocks
-        out["waiver_clocks"] = [{"what": c["what"], "went": c["went"], "sent_on": c["sent_on"].isoformat(), "takes_effect": c["takes_effect"].isoformat()}
-                                for c in ga_waiver_clocks(state, job) if c.get("takes_effect")]
+        clocks = ga_waiver_clocks(state, job)
+        out["waiver_clocks"] = [{"what": c["what"], "went": c["went"], "date_known": c["date_known"], "pulled_back": c["pulled_back"],
+                                 **{k: c[k].isoformat() for k in ("sent_on", "takes_effect", "file_by")}} for c in clocks]
+        # The first waiver out rules the affidavit's row, unless an earlier date is typed or it is filed.
+        first_out = min((c["sent_on"] for c in clocks), default=None)
+        typed = liens._day(inputs["waiver_signed_on"])
+        if first_out and not inputs["done"].get("affidavit_nonpayment") and (not typed or first_out < typed):
+            inputs["waiver_signed_on"], out["waiver_from"] = first_out.isoformat(), "payapp"
+    out["deadlines"] = liens.deadlines(rules, inputs, today, remind_days(state)[0], owed=owed, work_done=out["work_done"])
     return out
 
 
@@ -597,6 +603,8 @@ def reminder_items(state: dict[str, Any], today: date, jobs: dict[str, dict[str,
     for job in jobs.values():
         picture = job_liens(state, job, today)
         for row in picture["deadlines"]:
+            if row["key"] == "affidavit_nonpayment" and picture.get("waiver_from"):
+                continue   # the To Do and the daily email carry a pay app's own waiver (domain/gawaivers.py)
             # An optional step (the preliminary notice) shows on the page but doesn't nag.
             if row["status"] != "due_soon" or row["optional"] or (row["key"] == "lien_claim" and not picture["owed"]):
                 continue

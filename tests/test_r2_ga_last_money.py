@@ -229,7 +229,8 @@ class AffidavitReminder(unittest.TestCase):
                          ("affidavit", "Affidavit of nonpayment", "amber", "send_waivers", self.inv["id"]))
         self.assertEqual(row["text"], f"{self.inv['number']}: the lien waiver sent {day_words(self.sent)} takes effect "
                                       f"{day_words(self.effect)} unless you file an affidavit of nonpayment. Payment hasn't come in.")
-        self.assertEqual(row["note"], "File it in the property's county; copy to the owner within 7 days")
+        self.assertTrue(row["note"].startswith("File it in the property's county; copy to the owner within 7 days"), row["note"])
+        self.assertIn("Sooner if the date on the waiver is earlier", row["note"])
         self.assertEqual(row["due"], "", "due today on the To Do, so This week shows it")
         self.assertEqual(rows(self.state, 79)[0]["tone"], "amber")
         urgent = rows(self.state, 80)[0]
@@ -238,20 +239,21 @@ class AffidavitReminder(unittest.TestCase):
         self.assertEqual(rows(self.state, 89)[0]["kind"], "affidavit")
 
     def test_then_a_note_that_it_is_in_effect_for_a_week(self):
-        note = rows(self.state, 90)
+        self.assertEqual(rows(self.state, 90)[0]["kind"], "affidavit", "day 90 is still there to file in")
+        note = rows(self.state, 91)
         self.assertEqual([r["kind"] for r in note], ["waiver_in_effect"])
         self.assertEqual(note[0]["text"], f"{self.inv['number']}: the lien waiver sent {day_words(self.sent)} is now in effect "
                                           f"({day_words(self.effect)}). Payment hasn't come in.")
-        self.assertEqual(rows(self.state, 96)[0]["kind"], "waiver_in_effect")
-        self.assertEqual(rows(self.state, 97), [])
+        self.assertEqual(rows(self.state, 97)[0]["kind"], "waiver_in_effect")
+        self.assertEqual(rows(self.state, 98), [])
 
     def test_the_daily_email_lists_it_and_the_note_once(self):
         subject, body = domain.daily_digest(self.state, "https://app.example", at(60))
         self.assertIn("1 lien waiver near its 90 days, unpaid", subject)
         self.assertIn("Affidavit of nonpayment. " + rows(self.state, 60)[0]["text"], body)
         self.assertIn(f"https://app.example/jobs/{self.job['id']}", body)
-        self.assertIn("1 lien waiver now in effect, unpaid", domain.daily_digest(self.state, "", at(90))[0])
-        for later in (91, 95):
+        self.assertIn("1 lien waiver now in effect, unpaid", domain.daily_digest(self.state, "", at(91))[0])
+        for later in (92, 96):
             digest = domain.daily_digest(self.state, "", at(later))
             self.assertNotIn("now in effect", digest[0] if digest else "", later)
 

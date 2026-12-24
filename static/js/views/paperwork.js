@@ -6,11 +6,12 @@ import { RECORD_KINDS, isBlocked, coBlockers, WAIVER_KINDS, waiverKindLabel, wai
 import { US_STATES } from "../validate.js";
 import { pathFor } from "../routes.js";
 import { askConfirm } from "../dom.js";
-import { draftValue, clearForm } from "../forms.js";
+import { draftValue, clearForm, formValues } from "../forms.js";
 import { termText } from "../terms.js";
 import { state, me, currentJobId, currentDetailId, formOpen, onSessionEnd } from "../state.js";
 import { may, can, perms, render, toast, post, load, backButton, emptyState, nav, fileLink, mayOpenFile } from "../app-core.js";
 import { docusignWaiver } from "./docusign.js";
+import { waiverSaidFields, waiverSaidBody, waiverSignedCardHtml, lastSaid } from "./waiversigned.js";
 
 const DRAFT = ["draft", "awaiting_approval"];
 // What was typed in a reason box, kept when the page is drawn again under it (a signature just saved).
@@ -453,7 +454,7 @@ function packetItemsHtml(j, inv, packet, isCloseout, pick = null) {
       ${formOpen["skip-" + p.id] ? `<div class="form-inline" data-form-key="skip-${p.id}"><input id="skip-reason-${p.id}" data-field="reason" value="${typedReason(`skip-${p.id}`)}" placeholder="Why (optional)" aria-label="Why it isn't needed (optional)" class="grow">
         <button class="btn small" data-action="packet-skip" data-id="${j.id}" data-item="${p.id}">On this job</button>
         ${can("company") ? `<button class="btn small secondary" data-action="packet-skip" data-id="${j.id}" data-item="${p.id}" data-whole-client="1">For this whole client</button>` : ""}</div>` : ""}
-      ${formOpen["resolve-" + p.id] ? `<div class="form-inline" data-form-key="resolve-${p.id}"><input id="resolve-reason-${p.id}" data-field="reason" value="${typedReason(`resolve-${p.id}`)}" placeholder="Why it can go without a checked file" aria-label="Why it can go without a checked file" class="grow"><button class="btn small" data-action="resolve" data-id="${j.id}" data-item="${p.id}">Save override</button></div>` : ""}` : ""}
+      ${formOpen["resolve-" + p.id] ? `<div class="form-inline" data-form-key="resolve-${p.id}"><input id="resolve-reason-${p.id}" data-field="reason" value="${typedReason(`resolve-${p.id}`)}" placeholder="Why it can go without a checked file" aria-label="Why it can go without a checked file" class="grow"><button class="btn small" data-action="resolve" data-id="${j.id}" data-item="${p.id}">Save override</button>${j.waiver_georgia && waiver ? `<div class="form-grid waiver-said-grid">${waiverSaidFields(`resolve-${p.id}`, lastSaid(inv || (isCloseout ? j : null)), { kind: p.waiver_kind })}</div>` : ""}</div>` : ""}` : ""}
       ${waiver && !skipped ? `<details class="waiver-details"><summary>What the signed waiver must show</summary>${waiverChecklistHtml(j, waiver, inv)}${waiverFormHtml(j, waiver, inv ? inv.id : isCloseout ? "retainage" : "", filledFormOffered(inv))}</details>` : ""}
     </div>`;
   }).join("")}`;
@@ -578,7 +579,7 @@ export const views = {
         <h2>Required items</h2>
         ${packetItemsHtml(j, inv, packet, isCloseout)}
       </div>
-      ${isCloseout ? waiverQuestionHtml(j, j.closeout_waiver_questions, true) : ""}
+      ${isCloseout ? waiverQuestionHtml(j, j.closeout_waiver_questions, true) + waiverSignedCardHtml(j, null) : ""}
       ${periodHtml(j, inv, packet, canRemove, isCloseout)}
       ${!isCloseout && cosBlocking.length ? `<div class="card also-blocking" role="note">
         <h2>Also blocking send</h2>
@@ -594,7 +595,8 @@ export const actions = {
   "resolve": async (el, id) => {
     const box = document.getElementById(`resolve-reason-${el.dataset.item}`);
     const reason = (box?.value || "").trim();   // a blank one is refused under the button
-    const r = await post(`/api/jobs/${id}/resolve/${el.dataset.item}`, { reason });
+    const said = waiverSaidBody(formValues(`resolve-${el.dataset.item}`));   // on a Georgia lien waiver: was one signed
+    const r = await post(`/api/jobs/${id}/resolve/${el.dataset.item}`, { reason, ...said }, reason && "waiver_answer" in said ? { formKey: `resolve-${el.dataset.item}` } : {});
     if (r && r.ok) { clearForm(`resolve-${el.dataset.item}`); formOpen[`resolve-${el.dataset.item}`] = false; render(); }
   },
   // A flagged document's confirm is its own step, and says what didn't match (Decision 6).

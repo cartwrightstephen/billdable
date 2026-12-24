@@ -21,6 +21,7 @@ import { sendConfirmText } from "../payapp-text.js";
 import { complianceSendWarningHtml } from "./compliance.js";   // the soft gate: an expired COI the client needs (compliance stream)
 import { sendWaysHtml, submittedHtml, figuresHtml, proofListHtml } from "./another-way.js";   // submitted through a portal, on paper...
 import { clientTakes, proofsOf, reviseText, submittedText, wentText, withdrawText } from "../submitted.js";
+import { waiverSignedCardHtml } from "./waiversigned.js";
 import { promptPayPayAppHtml, promptPayReviseText, promptPayTypedHtml } from "./promptpay.js";
 import { importedNoteHtml, storedBackupHtml, payappRetainageHtml } from "./job-payapp-core.js";
 
@@ -83,6 +84,7 @@ function pullBackHtml(j, i) {
   if (!formOpen[key]) return `<button class="btn small secondary danger-text" data-action="toggle-form" data-form="${key}" aria-expanded="false">${termText("Pull back this pay app…")}</button>`;
   return `<div class="pull-back" data-form-key="${key}"><h3>Pull back ${i.number}</h3>
     <p class="sub">${termText("For a pay app that went out with a mistake.")} ${withdrawText(i, (what) => `${j.payer.name || "The client"} is emailed that ${what} is withdrawn.`)} You can then bill again.</p>
+    ${i.waiver_out ? `<p class="notice" role="note">A signed lien waiver went with it. Pulling it back doesn't undo the waiver: ask for it back in writing, then say so on this page.</p>` : ""}
     ${formErrorLine(key)}<div class="form-row">
       ${field({ form: key, name: "reason", id: `voidsent-reason-${i.id}`, label: "Why pull it back", required: true, placeholder: "Wrong quantity on line 3", wide: true })}
       <button class="btn small danger" data-action="void-sent" data-id="${j.id}" data-inv="${i.id}">Pull back ${i.number}</button>
@@ -358,6 +360,7 @@ export const views = {
         ${inv.status === "partial" && inv.remaining_cents > 0 && !formOpen[`shortpay-${inv.id}`] && may("accept-short-pay") ? `<p class="sub short-pay-row">Paid short, and the rest won't come? <button class="btn small secondary" ${shortPayAttrs(j, inv)}>${shortPayLabel(inv)}</button></p>` : ""}
         ${inv.status === "partial" ? shortPayCardHtml(j, inv) : ""}
       </div>` : ""}
+      ${waiverSignedCardHtml(j, inv)}
       ${promptPayPayAppHtml(j, inv)}
       ${emailsHtml(inv)}
       ${numbersHtml(j, inv)}
