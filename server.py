@@ -4841,7 +4841,7 @@ def _resolve(h, st, j, i, c):
 def _pull_back(h, st, j, i, c):
     """Pull back emails the client, unless every version was submitted another way. It asks whether a
     waiver was signed where nobody has said (domain/gawaivers.py)."""
-    if domain.check_waiver_signed(c.body, h._viewer_today()):
+    if c.body.get("waiver_answer") and domain.check_waiver_signed(c.body, h._viewer_today()):
         domain.set_waiver_signed(st, j, i, c.body, c.actor, h._viewer_today())
     inv = next((x for job in st.get("jobs", []) if job["id"] == j for x in job.get("invoices", []) if x["id"] == i), {})
     if domain.emailed_version(inv):
