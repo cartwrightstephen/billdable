@@ -565,6 +565,12 @@
   {"q": "I already sent the pay app myself", "seed": "another-way", "demo": "another-way"},
   {"q": "Copy the figures into a portal", "seed": "another-way", "demo": "another-way"},
   {"q": "GCPay", "seed": "another-way", "demo": "another-way"},
-  {"q": "Textura", "seed": "another-way", "demo": "another-way"}
+  {"q": "Textura", "seed": "another-way", "demo": "another-way"},
+  {"q": "What is the Georgia Prompt Pay Act?", "seed": "prompt-pay", "demo": "prompt-pay"},
+  {"q": "When does the GC have to pay me in Georgia?", "seed": "prompt-pay", "demo": "prompt-pay"},
+  {"q": "Can I charge interest on a late pay app?", "seed": "prompt-pay", "demo": "prompt-pay"},
+  {"q": "Where do I enter when the GC was paid?", "seed": "prompt-pay", "demo": "prompt-pay"},
+  {"q": "How is late interest worked out?", "seed": "prompt-pay", "demo": "prompt-pay"},
+  {"q": "How do I print the late interest line on my pay apps?", "seed": "prompt-pay-notice", "demo": "prompt-pay-notice"}
  ]
 }

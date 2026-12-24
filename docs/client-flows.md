@@ -547,6 +547,33 @@ Conversations: everything that happens on a job goes through **New job record** 
 **Where it could still be simpler:**
 - The confirm says who it goes to but not what the email says; the Outbox shows the text once it has gone.
 
+### 9a. When payment is due in Georgia, and the interest
+
+**Goal:** know when the client has to pay under Georgia's Prompt Pay Act, how late they are, and what the interest might be, without anyone guessing. The rules and what nobody could verify: docs/georgia-prompt-pay.md.
+
+```mermaid
+flowchart TD
+    A["A Georgia pay app goes out"] --> B{"Job's answers complete?"}
+    B -->|"No"| B1["Pay app page, 'Georgia prompt pay': 'Answer on the job page' opens the job's card: who hired you, the property, the owner, the contract's days, rate and pay-when-paid"]
+    B1 --> C
+    B -->|"Left out of the Act"| B2["'No prompt pay dates' and why; no figures"]
+    B -->|"Yes"| C{"Who hired you?"}
+    C -->|"A contractor or another sub"| D["'Clock not started: enter when they were paid'"]
+    C -->|"The owner"| D2["'Clock not started: enter when they received it'; 'Same day it was sent' fills the box to check"]
+    D --> E["'When was (client) paid?', 'How do you know?', 'How much was for your work (optional)'; a day before the pay app went also needs the tick that the money was for this work; 'Save'"]
+    D2 --> E2["'When did (client) receive it?'; 'Save'"]
+    E --> F["Payment due, Days late, Interest (an estimate, $0 without the notice), 'What this rests on', the not-legal-advice note"]
+    E2 --> F
+    F -->|"All they were paid is passed on, or the rest is held back"| N["'Nothing past due' and why; no row, no reminder"]
+    F -->|"Really late"| G["One Dashboard row for the job, 'Past due': 'See the dates' or 'Dismiss'; in the daily email once"]
+    F --> H["'Copy a polite reminder': copied, never sent"]
+    F -->|"A payment comes in"| I["Record a payment says 'Accepting a payment on PA-x may end your right to interest on it.' and never stops it"]
+```
+
+Code: `prompt_pay.picture` and `facts` (prompt_pay.py), put on each job and pay app by `prompt_pay.add_view` from `domain.job_view`; the cards `promptPayPayAppHtml` and `promptPayJobHtml` (static/js/views/promptpay.js); `POST /api/jobs/<id>/prompt-pay` (**Edit job details**) and `/prompt-pay-dates/<invoice>` (**Record payments** or **Edit job details**); the Dashboard row `prompt_pay.dashboard_rows`. The notice line is **Print the interest notice on Georgia pay apps** in Settings, Company (off, awaiting attorney-approved wording); `prompt_pay.keep_notice` keeps what was printed as a pay app goes, so one already sent never changes.
+
+**Taps from start to done:** 3 for a job answered already (Enter the date, how you know, Save).
+
 ---
 
 ## 10. Record a payment
@@ -744,6 +771,7 @@ flowchart TD
     D -->|"'Not billed' or 'Not billed yet'"| K["Tap 'Draft pay app' or 'Progress pay app'"]
     D -->|"'Closeout', 'Retainage', 'Before you finish' or 'Ready to finish'"| RF["Tap 'Open closeout documents', 'Ask for retainage', 'Record retainage paid', 'Open job' or 'Finish job': the job's Next step"]
     D -->|"'Follow up'"| J["Tap 'Send follow-up', or 'Note a conversation' (New job record)"]
+    D -->|"'Past due' (Georgia prompt pay, by the dates entered)"| PP["Tap 'See the dates' (section 9a), or 'Dismiss'"]
     D -->|"'No job record' (none yesterday on a job being worked)"| NR["Tap 'New job record', or 'Dismiss for today'"]
     D -->|"'Change order' (signed, no work recorded)"| CW["Tap 'New job record': its change order work open; red when the pay app is due within 3 days. Or 'Dismiss'"]
     D -->|"'Approved'"| J2["No button: waiting for the date the client gave"]
@@ -760,6 +788,7 @@ flowchart TD
     L --> M
     RF --> M
     RM --> M
+    PP --> M
     M -->|"Yes"| C
     M -->|"No"| N["'Nothing is waiting on you.'"]
 ```

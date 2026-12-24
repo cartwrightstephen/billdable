@@ -27,7 +27,8 @@ REVISABLE = {"sent", "approved"}
 SENT_FIELDS = ("sent_at", "sent_on", "approved_by", "due_on", "received_at", "received_by", "approved_at", "approved_by_payer",
                "expected_payment_on", "approvals", "approvals_frozen_at", "contract_at_send", "payer_token",
                "last_follow_up_at", "conditional_waiver_kind", "unconditional_override",
-               "submitted")
+               "submitted",
+               "prompt_pay", "prompt_pay_notice")   # its prompt pay dates and notice are the version's that went
 
 
 def revise_sent_pay_app(state: dict[str, Any], job_id: str, invoice_id: str, reason: str, actor: str = "owner",

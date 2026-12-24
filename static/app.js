@@ -20,6 +20,7 @@ import { updateProgressPreview, prefillPaymentAmount } from "./js/views/job.js";
 import { sovDraft, updateSovTotals } from "./js/views/job-sov.js";
 import { qboStatus, loadQboStatus, paymentImport } from "./js/views/payments.js";
 import { setOutboxJobFilter } from "./js/views/communications.js";
+import { updateAcceptingImport } from "./js/views/promptpay.js";
 import { loadReminders } from "./js/views/automations.js";
 import { waiverTypeChanged } from "./js/views/closeout.js";
 import { newInboxCount, loadImportSettings, guessPasteSource } from "./js/views/inbox.js";
@@ -359,6 +360,7 @@ function listenForActions() {
     }
     if (e.target.dataset && e.target.dataset.qboRow !== undefined && paymentImport && paymentImport.rows[+e.target.dataset.qboRow]) {
       paymentImport.rows[+e.target.dataset.qboRow].ticked = e.target.checked;
+      updateAcceptingImport(paymentImport.rows);   // in place: a redraw would lose the focus on the box
     }
   });
   // A details' toggle doesn't bubble; catch it on the way down.

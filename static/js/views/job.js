@@ -19,6 +19,7 @@ import { sovCardHtml, progressDone } from "./job-sov.js";
 import { recordCardHtml } from "./job-record.js";
 import { retainageReceivedHtml } from "./takeoff.js";
 import { moneyCardHtml } from "./job-money.js";
+import { promptPayJobHtml, acceptingHtml, acceptingLine } from "./promptpay.js";
 import { playbookMissingHtml, jobPaperworkHtml } from "./job-paperwork.js";
 import { earlierCardHtml, earlierLinkHtml, lineRetainageHtml, releaseCardHtml } from "./job-payapp-core.js";
 
@@ -266,6 +267,8 @@ export function prefillPaymentAmount(invoiceId) {
   const inv = j && j.invoices.find(i => unesc(i.id) === invoiceId);
   const box = document.getElementById("match-amt");
   if (!inv || !box) return;
+  const line = document.getElementById("match-accept");
+  if (line) line.textContent = unesc(acceptingLine(inv));
   box.value = dollarsText(inv.remaining_cents ?? inv.amount_cents);
   (formDraft.match ||= {}).amount_cents = box.value;
 }
@@ -398,6 +401,7 @@ export const views = {
         ${field({ form: "match", name: "received_on", id: "match-date", label: "Date received", type: "date", value: todayIso(), attrs: `max="${todayIso()}"` })}
         ${field({ form: "match", name: "reference", id: "match-ref", label: "Check or reference no. (optional)", placeholder: "CHK 2207" })}
         <button class="btn small" data-action="match" data-id="${j.id}">Record</button></div>
+        ${acceptingHtml(openForPay.find(i => unesc(i.id) === draftValue("match", "invoice_id", "")) || openForPay[0])}
         ${shortPayable(j).length && may("accept-short-pay") ? `<p class="sub short-pay-row">Paid short, and the rest won't come? ${shortPayButtons(j)}</p>` : ""}` : `<p class="sub">No sent pay app is waiting for payment.</p>`}</div>` : ""}
       ${shortPayable(j).map(i => shortPayCardHtml(j, i)).join("")}
       ${formOpen.retcredit ? `<div class="card form-card" data-form-key="retcredit"><h2>Take a signed credit off the retainage</h2>${formErrorLine("retcredit")}<p class="sub">No money is recorded as received. If this finishes the job, the final lien waiver comes due.</p><div class="form-row">
@@ -441,6 +445,7 @@ export const views = {
       ${releaseCardHtml(j)}
       ${sovCardHtml(j, foldOpen("job-sov"))}
       ${lineRetainageHtml(j)}
+      ${promptPayJobHtml(j)}
       ${jobPaperworkHtml(j, foldOpen("job-docs"))}
       ${recordCardHtml(j, foldOpen("job-records"))}
       ${jobHistoryHtml(j)}

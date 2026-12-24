@@ -44,10 +44,11 @@ const ACTIONS = {
   co_info: (r) => `data-action="open-co" data-job="${r.job_id}" data-co="${r.co_id}"`,
   // What the job records should have (Nov 26): New job record on that job, with the change order's work open.
   no_record: (r) => `data-action="daily-for-job" data-id="${r.job_id}"`,
+  prompt_pay: (r) => `data-action="open-payapp" data-job="${r.job_id}" data-inv="${r.invoice_id}" data-focus="#prompt-pay-card"`,
   co_no_work: (r) => `data-action="daily-co-work" data-id="${r.job_id}" data-co="${r.co_id}"`,
 };
 // A reminder that can be put away for the day (domain.dismiss_row).
-const DISMISSABLE = ["no_record", "co_no_work"];
+const DISMISSABLE = ["no_record", "co_no_work", "prompt_pay"];
 const OPENS_JOB = ["ready", "sign", "waiver", "due_soon", "new_job", "closeout", "retainage", "finish", "finish_held", "retainage_wait"];
 
 // The server's rows (already HTML-escaped on arrival, like the rest of state), most urgent first.

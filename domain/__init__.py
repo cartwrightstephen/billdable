@@ -23,6 +23,7 @@ from typing import Any
 import delivery
 import doc_check
 import payapp_pdf
+import prompt_pay
 import sov
 import trial
 from domain.trail import AUDIT_FIELDS, _audit_hash, audit, check_audit, seal_audit  # noqa: F401  (re-exported)
@@ -1592,6 +1593,8 @@ def review_stamp(state: dict[str, Any], job: dict[str, Any], invoice: dict[str, 
     """What Review & send showed: the pay app, its amount and the files going. Sent back with
     Approve & send, so a change made since (in another session) asks for a fresh look."""
     what = [invoice["id"], str(invoice["amount_cents"]), *_packet_file_ids(state, job, invoice)]
+    if notice := prompt_pay.notice_text(state, job, invoice):   # the setting changed since: its PDF says more, or less
+        what.append(notice)
     return hashlib.sha256("|".join(what).encode()).hexdigest()[:16]
 
 
@@ -1700,6 +1703,7 @@ def approve_and_send(
         return job
     # The signatures go with it as they are now; nothing after this changes them (Stephen, 18 Nov).
     freeze_approvals(state, job, invoice)
+    prompt_pay.keep_notice(state, job, invoice, utcnow())   # the interest notice its PDF carries, as it goes
     invoice["status"] = "sent"
     invoice["sent_at"] = went.pop("sent_at") if went else utcnow()
     # The sender's own day (today, the page's date): the date printed on the pay app, and the day
@@ -3031,6 +3035,7 @@ def job_view(state: dict[str, Any], job: dict[str, Any], today: date | None = No
         out["recent_contact"], out["contact_total"] = contact_log(state, job["id"])
     # When each open pay app should be paid, and what became of its emails (domain/paydate.py, delivery.py).
     add_pay_predictions(state, job, out)
+    prompt_pay.add_view(state, job, out, today)   # Georgia prompt pay dates
     add_invoice_emails(state, job, out)
     return out
 
@@ -3402,6 +3407,7 @@ def light_snapshot(state: dict[str, Any], now: datetime | None = None, perms: li
     out["paperwork_catalog"] = deepcopy(PAPERWORK_CATALOG)
     out["audit_chain"] = check_audit(state)
     out["trial"] = trial.status(state)
+    out["prompt_pay_words"] = prompt_pay.words()
     out["totals"] = {**_totals(full), "closed_collected_cents": closed_collected}
     if perms is not None and "sensitive_docs" not in perms:
         out = profiles.hide_sensitive_text(out, state)   # payroll's text too (H2)
@@ -3651,6 +3657,9 @@ def today_rows(state: dict[str, Any], now: datetime | None = None, today: date |
         # a note that it took effect (Georgia waivers, Nov 18; domain/gawaivers.py).
         for row in affidavit_rows(state, job, today):
             add(row.pop("rank"), row.pop("kind"), job, row.pop("label"), row.pop("tone"), row.pop("text"), "", perm=AFFIDAVIT_PERM, **row)
+        for row in prompt_pay.dashboard_rows(state, job, today):   # a pay app late by the dates entered, one row a job
+            add(row.pop("rank"), row.pop("kind"), job, row.pop("label"), row.pop("tone"), row.pop("text"), "See the dates",
+                f"/money/pay-app/{job['id']}/{row['invoice_id']}", perm=prompt_pay.ROW_PERM, **row)
         # A pay app sent and unpaid past the payer's follow-up window is its own row. One follow-up
         # names every unpaid pay app; after a logged conversation the row waits for the date
         # noted (R4-06).
@@ -3747,19 +3756,22 @@ def cos_without_work(state: dict[str, Any], job: dict[str, Any]) -> list[dict[st
     return out
 
 
-def dismiss_row(state: dict[str, Any], job_id: str, key: str, actor: str = "owner") -> dict[str, Any]:
+def dismiss_row(state: dict[str, Any], job_id: str, key: str, actor: str = "owner", today: date | None = None) -> dict[str, Any]:
     """Dismiss a Dashboard row that only reminds (no job record that day, a change order with no
     work): kept by its key, so the same row for another day comes back. Old ones are let go."""
     job = _job(state, job_id)
     kind = str(key or "").split(":")[0]
-    if kind not in {"no_record", "co_no_work"} or not str(key).startswith(f"{kind}:{job_id}:"):
+    if kind not in {"no_record", "co_no_work", prompt_pay.KIND} or not str(key).startswith(f"{kind}:{job_id}:"):
         raise GateError("That reminder can't be dismissed.")
     kept = state.setdefault("dismissed_rows", {})
     cutoff = (datetime.now(timezone.utc) - timedelta(days=60)).isoformat()
-    for k in [k for k, v in kept.items() if str((v or {}).get("at") or "") < cutoff]:
+    # A pay app past due stays past due, so its dismissal is kept while its job is open.
+    live = tuple(f"{prompt_pay.KIND}:{j['id']}:" for j in state.get("jobs", []) if not j.get("closed"))
+    for k in [k for k, v in kept.items() if str((v or {}).get("at") or "") < cutoff and not k.startswith(live)]:
         kept.pop(k, None)
-    kept[str(key)[:120]] = {"by": actor, "at": utcnow()}
-    audit(state, job_id, "row_dismissed", f"{actor} dismissed the reminder on {job['name']}: " + ("no job record that day." if kind == "no_record" else "change order with no work recorded."), actor)
+    kept[str(key)[:120]] = {"by": actor, "at": utcnow(),
+                            **({"covers": prompt_pay.covers(state, job, today or datetime.now(timezone.utc).date())} if kind == prompt_pay.KIND else {})}
+    audit(state, job_id, "row_dismissed", f"{actor} dismissed the reminder on {job['name']}: " + ("no job record that day." if kind == "no_record" else "a pay app past due." if kind == prompt_pay.KIND else "change order with no work recorded."), actor)
     return job
 
 
@@ -3773,6 +3785,7 @@ DIGEST_NOUNS = {
     "finish": ("job ready to finish", "jobs ready to finish"), "finish_held": ("job held up before finishing", "jobs held up before finishing"),
     "co_info": ("change order to price", "change orders to price"),
     "affidavit": ("lien waiver near its 90 days, unpaid", "lien waivers near their 90 days, unpaid"),
+    "prompt_pay": ("job with a pay app past due", "jobs with a pay app past due"),
     "waiver_in_effect": ("lien waiver now in effect, unpaid", "lien waivers now in effect, unpaid"),
 }
 # Finishing is never urgent: these rows stay on the Dashboard, and the email names them once a week.
@@ -4452,10 +4465,11 @@ COMPANY_RULES = {"name": "name", "phone": "phone", "license": "licence", "street
 BILLING_STYLES = {"pay_apps", "draws"}
 # On/off company settings on Settings, Company, with their default: owners get the daily "due
 # today" email (R4-10). Who may send is a permission now (S6, domain/profiles.py), not a switch.
-COMPANY_SWITCHES = {"daily_email": True, "open_tracking": False}
+COMPANY_SWITCHES = {"daily_email": True, "open_tracking": False, prompt_pay.NOTICE_SETTING: False}
 # Open tracking (delivery.py) is off unless an owner turns it on: it tells us when a client's
 # mail program loaded an image, which they didn't ask to share.
-SWITCH_WORDS = {"daily_email": "daily email of what's due", "open_tracking": "track when emails are opened"}
+SWITCH_WORDS = {"daily_email": "daily email of what's due", "open_tracking": "track when emails are opened",
+                prompt_pay.NOTICE_SETTING: "print the interest notice on Georgia pay apps"}
 
 
 def payer_timing(state: dict[str, Any]) -> dict[str, tuple[float, int]]:

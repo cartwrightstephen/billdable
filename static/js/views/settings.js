@@ -226,6 +226,8 @@ function companySwitchesHtml(owner) {
         "Each morning owners get one email listing what's due today, with a link to each. Nothing is sent on a day with nothing due.")}
       ${box("open_tracking", on("open_tracking", co.open_tracking === true), "Track when emails are opened",
         "Off unless you turn it on. Each address on an email gets its own copy with a tiny image; when their mail program loads it, the Outbox says Opened. Some mail programs load images for privacy or block them, so Opened can show early or never. Delivered and bounced show either way.")}
+      ${box("ga_interest_notice", on("ga_interest_notice", co.ga_interest_notice === true), "Print the interest notice on Georgia pay apps",
+        `Awaiting attorney-approved wording: ask your attorney before you turn it on. Georgia's Prompt Pay Act gives interest on a late payment only when a notice went with the pay app. It prints this line on Georgia pay apps sent from then on: "${(state.prompt_pay_words || {}).notice_line || ""}"`)}
       ${owner ? "" : `<p class="sub">Your profile doesn't include changing these.</p>`}
     </div>`;
 }
