@@ -49,6 +49,7 @@ async function ask() {
 // answer doesn't have that one in it, so the page asks again. What may follow the save is post's (app-core.js).
 async function save(path, body, opts, how = post) {
   const n = ++sent, anchor = opts && opts.anchor || tapped(), here = stillOn(), r = await how(path, body, { ...opts, ownRefusal: true });
+  if (r && r.status === 409 && !r.data.first_saved) loadedFor = null;   // it may be what someone else saved: "Open the page again" reads it again
   if (r && r.status === 409 && r.mine && !r.asked) {
     // A try before this one was saved: the page is read again first, as drawing it would take the reason away.
     if (r.data.first_saved) { await loadCompliance(true); if (opts && opts.first && here()) { opts.first(); render(); } }
@@ -345,8 +346,14 @@ export function lienBody(typed, was) {
 }
 async function saveLiens(el) {
   const key = `lien-${unesc(el.dataset.job)}`;
-  // Its first try was saved: the waiver in the box is in, so the box and "another waiver" start over. Other dates typed stay.
-  const first = () => { for (const k of ["waiver_signed_on", "waiver_another"]) if (formDraft[key]) delete formDraft[key][k]; shown.delete(key); };
+  // Its first try was saved. When the waiver in the box is what it saved, the box and "another waiver" start over. A waiver
+  // typed since is not in, and stays typed with its tick, as the other dates do: one too many shows, one lost doesn't.
+  const before = (shown.get(key) || {}).waiver_signed_on;
+  const first = () => {
+    const now = unesc(savedOf(el).waiver_signed_on || ""), typed = formDraft[key] || {};
+    if (now !== before && typed.waiver_signed_on === now) for (const k of ["waiver_signed_on", "waiver_another"]) delete typed[k];
+    shown.delete(key);
+  };
   const body = lienBody(formValues(key), shown.get(key)), r = await save(liensAt(el), body, { formKey: key, anchor: el, first }, postUnlessWaiverOut);
   // What was typed here while it was going is over the person's own save, which they know of: not one made elsewhere.
   const was = r && r.ok && shown.get(key);

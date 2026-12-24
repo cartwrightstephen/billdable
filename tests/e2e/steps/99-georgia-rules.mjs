@@ -340,6 +340,35 @@ export default async function ({ BASE, step, browser, errors, signedInPage, sign
     await saveDates(card);
     await p.waitForFunction(async ([id, on]) => (await (await fetch("/api/compliance")).json()).jobs.find((x) => x.job_id === id).saved.noc_filed_on === on, [j.id, day(90)]);
     assert.deepEqual(await clocks(p, j.id), [day(60), day(30), day(25)]);
+    // A lost save of another box, then a waiver typed: it isn't in, so it stays typed, with its tick, and is saved next.
+    await box(card, "last_furnished_on").fill(day(40));
+    await lose(() => saveDates(card));
+    await box(card, "waiver_signed_on").fill(day(10));
+    await box(card, "waiver_another").check();
+    await saveDates(card);
+    await card.locator(".action-error", { hasText: "Your first try was saved" }).waitFor();
+    assert.equal(await box(card, "waiver_signed_on").inputValue(), day(10));
+    assert.equal(await box(card, "waiver_another").isChecked(), true);
+    await saveDates(card);
+    await p.waitForFunction(async (id) => (await (await fetch("/api/compliance")).json()).jobs.find((x) => x.job_id === id).waiver_clocks.length === 4, j.id);
+    assert.deepEqual(await clocks(p, j.id), [day(60), day(30), day(25), day(10)]);
+    // Its date lost, then put right before the second try: the right one stays typed and corrects it.
+    await box(card, "waiver_signed_on").fill(day(9));
+    await lose(() => saveDates(card));
+    await box(card, "waiver_signed_on").fill(day(8));
+    await saveDates(card);
+    await card.locator(".action-error", { hasText: "Your first try was saved" }).waitFor();
+    assert.equal(await box(card, "waiver_signed_on").inputValue(), day(8));
+    await saveDates(card);
+    await p.waitForFunction(async ([id, on]) => (await (await fetch("/api/compliance")).json()).jobs.find((x) => x.job_id === id).saved.waiver_signed_on === on, [j.id, day(8)]);
+    assert.deepEqual(await clocks(p, j.id), [day(60), day(30), day(25), day(8)]);
+    // A box changed elsewhere is refused; going to another page of the app and back shows what is saved.
+    ok(await api(p, `/api/compliance/liens/${j.id}`, { contest_received_on: day(6) }));
+    await box(card, "contest_received_on").fill(day(5));
+    await saveDates(card);
+    await card.locator(".field-error", { hasText: "Open the page again" }).waitFor();
+    await p.evaluate(async () => { const { nav } = await import("/js/app-core.js"); nav("dashboard"); nav("compliance"); });
+    await p.waitForFunction(([sel, on]) => (document.querySelector(sel) || {}).value === on, [`#lien-${j.id}-contest`, day(6)]);
     await p.context().close();
   });
 

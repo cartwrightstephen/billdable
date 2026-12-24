@@ -258,9 +258,12 @@ def _versions(state: dict[str, Any], job: dict[str, Any], inv: dict[str, Any]) -
 
 def _once_a_waiver(job: dict[str, Any], packet: list[dict[str, Any]]) -> set[str]:
     """For what went before its waivers were kept on it: the files of records that are, or were said to be,
-    waivers and are on no item of the packet any more. One on another item now is that item's, not a waiver that went."""
-    from domain import _was_waiver, waiver_answer
-    on = {a.get("record_id") for item in packet for a in item.get("attachments") or []}
+    waivers and are on no other item of the packet: one there now is that item's (a sub's waiver as backup), not a waiver
+    that went. One on a waiver item counts also while it waits for another look (_going leaves it out of what goes next).
+    The old data doesn't say which item a file went on, so a sub's waiver taken off its item since counts too: a day too
+    many, which a person can end, rather than one lost."""
+    from domain import _was_waiver, is_waiver_item, waiver_answer
+    on = {a.get("record_id") for item in packet if not is_waiver_item(item) for a in item.get("attachments") or []}
     return {f for r in job.get("records", []) if r["id"] not in on and (_was_waiver(r) or waiver_answer(r) in {"conditional", "unconditional"}) for f in r.get("file_ids") or []}
 
 

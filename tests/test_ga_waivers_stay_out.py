@@ -272,6 +272,29 @@ class PayApps(unittest.TestCase):
         domain.detach_packet_item(state, job["id"], "pk-w", "Owner")
         self.assertEqual(starts(state, job), day, "Remove")
 
+    def test_one_waiting_for_another_look_on_its_waiver_item_is_still_with_the_client(self):
+        """Its amount corrected after Revise, or a second waiver put beside it with no answer yet: not confirmed for
+        what goes next, and what went before is out all the same, also once the draft is deleted."""
+        state, job, inv, rec = self.revised_before()
+        day = starts(state, job)
+        domain.change_payapp_attachments(state, job["id"], inv["id"], "remove_record", rec["id"])
+        on = {"record_id": rec["id"], "name": rec["label"]}
+        inv["packet"].append({"id": "pk-w", "key": "conditional_waiver", "label": "Conditional waiver", "present": True, "required": False, "attachments": [on]})
+        for mark in ({"unconfirmed": True}, {"unconfirmed": True, "unconfirmed_reason": "The amount changed."}):
+            on.update(mark)
+            self.assertEqual(domain._going(inv["packet"][-1]), [])
+            self.assertEqual(starts(state, job), day)
+        domain.void_draft(state, job["id"], "Owner")
+        self.assertEqual(starts(state, job), day, "Delete draft")
+
+    def test_a_retainage_request_sent_before_keeps_a_waiver_waiting_for_another_look(self):
+        state, job = retainage_job()
+        ask(state, job, "2026-09-08", True)
+        self.assertEqual(starts(state, job), ["2026-09-08"])
+        for a in waiver_item(job)["attachments"]:
+            a["unconfirmed"] = True
+        self.assertEqual(starts(state, job), ["2026-09-08"])
+
     def test_a_revised_draft_made_again_keeps_the_waiver_and_what_was_said_once(self):
         from test_r2_ga_last_money import pay_app_with_waiver
         state, job, inv = pay_app_with_waiver()
