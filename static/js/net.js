@@ -48,8 +48,8 @@ export async function postJson(path, body, { form = "" } = {}) {
     const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", ...dayHeader(), ...(send ? send.headers : {}) }, body: json });
     const data = answers(await readJson(res), number);
     if (send && res.ok) send.saved();
-    else if (send && data.first_saved) send.done();
-    else if (send && res.status < 500) send.known();
+    else if (send && data.first_saved) send.first();
+    else if (send && res.status < 500 && !data.still_saving) send.known(res.status === 409);
     return { ok: res.ok, status: res.status, data, res };
   } catch (_) {
     setNetBanner(true);
@@ -90,7 +90,7 @@ export async function sendFile(path, body, name, type = "", { form = "", signal 
     // A file added to the Inbox or a job takes no other's place: one whose answer was lost, added again after it, is still that one.
     if (send && res.ok && !path.startsWith("/api/import/file")) send.saved();
     else if (send && (res.ok || data.first_saved)) send.done();
-    else if (send && res.status < 500) send.known();
+    else if (send && res.status < 500 && !data.still_saving) send.known(res.status === 409);
     setNetBanner(false);
     return { ok: res.ok, status: res.status, data, res, unsure: noAnswer(res, data) };
   } catch (_) {

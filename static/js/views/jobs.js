@@ -9,9 +9,8 @@ import { checkFields, US_STATES } from "../validate.js";
 import { readJson, sendFile } from "../net.js";
 import { localDay } from "../tasks.js";
 import { state, me, formOpen, teamData, setTeamData, onSessionEnd } from "../state.js";
-import { putBackSends } from "../sends.js";
-import { keepsForm, mayKeep, startTyped, isLive, isArriving, typedFor, pickedUp, lostSave } from "../typed.js";
-import { typedLineHtml, typedWaitingHtml, lostNote } from "../typedline.js";
+import { keepsForm, mayKeep, startTyped, isLive, isArriving, typedFor, pickedUp, putBackSafely, mapOf, textOf } from "../typed.js";
+import { typedLineHtml, typedWaitingHtml, typedGoneHtml, mayRecordAgain } from "../typedline.js";
 import { nav, can, emptyState, listPage, listWaiting, post, toast, render, load, clearJobDetails, moreDetails } from "../app-core.js";
 
 // Who pays you, as the older pages had it: Owner or GC. Client type (J2) is the finer word.
@@ -470,10 +469,14 @@ function newJobTyped() {
 function pickUpNewJob() {
   if (isLive("newjob")) return;
   const entry = typedFor("newjob", NEW_JOB);
-  if (entry) putBackSends("newjob", entry.sends || []);
   if (!entry || formDraft.newjob) { startTyped("newjob", NEW_JOB, entry); return; }   // back from the Client playbook: it is all still here
+  const blank = () => { delete formDraft.newjob; delete keptNames.newjob; keptJobName = ""; njSovRows = 3; };
+  if (!putBackSafely("newjob", entry, () => fillNewJob(entry), blank)) startTyped("newjob", NEW_JOB);
+}
+function fillNewJob(entry) {
   const d = entry.data, notes = [];
-  const fields = formDraft.newjob = mayKeep("newjob", d.fields);
+  [d.keptName, d.keptJob, d.contract ? mapOf(d.contract).name : ""].forEach(textOf);
+  const fields = formDraft.newjob = mayKeep("newjob", mapOf(d.fields));
   njSovRows = Math.min(50, Math.max(3, Math.floor(d.rows) || 3));
   if (d.keptName) keptNames.newjob = d.keptName;
   keptJobName = d.keptJob || "";
@@ -487,13 +490,12 @@ function pickUpNewJob() {
   }
   const c = d.contract;
   if (c) notes.push(`${c.name ? `Add the contract again: ${esc(c.name)}.` : "Paste the contract's text again if you want it in the job records."}${c.lines ? ` Its schedule of values (${c.lines} line${c.lines === 1 ? "" : "s"}) comes with it.` : ""}`);
-  const lost = lostSave(entry);
-  if (lost) notes.unshift(lostNote(lost, "Open jobs"));
-  startTyped("newjob", NEW_JOB, entry, { at: entry.at, sends: entry.sends, notes, left: d.note ? [NOTES_AGAIN] : [], contract: c });
+  startTyped("newjob", NEW_JOB, entry, { at: entry.at, notes, left: d.note ? [NOTES_AGAIN] : [], contract: c });
 }
 
 keepsForm("newjob", {
   pack: newJobTyped,
+  saves: (path) => path === "/api/jobs",
   open: () => { formOpen.newjob = true; render(); document.getElementById("nj-name")?.focus(); },
   startOver: () => { contractRead = null; delete keptNames.newjob; keptJobName = firstMade = ""; njSovRows = 3; clearForm("newjob"); },
 });
@@ -531,7 +533,7 @@ export const views = {
           ${open.length || formOpen.newjob ? `<button class="btn" data-action="toggle-form" data-form="newjob">${formOpen.newjob ? "Cancel" : "New job"}</button>` : ""}
         </div>
       </div>
-      ${waiting ? typedWaitingHtml(waiting, waiting.data.fields?.name ? `a new job, ${esc(waiting.data.fields.name)}, that isn't saved` : "a new job that isn't saved") : ""}
+      ${waiting ? typedWaitingHtml(waiting, waiting.data.fields?.name ? `a new job, ${esc(String(waiting.data.fields.name))},` : "a new job") : formOpen.newjob ? "" : typedGoneHtml("newjob")}
       ${formOpen.newjob ? `
         <div class="card" data-form-key="newjob">
           <h2>New job</h2>
@@ -680,7 +682,7 @@ export const actions = {
     if (sovRead && !byTotal && !errors.contract_cents && amount.cents !== sovRead.total_cents) {
       errors.contract_cents = `The schedule of values from the contract adds up to ${money(read.sov.total_cents)}. Change the amount, tick Use the schedule total as the contract amount, or untick the schedule.`;
     }
-    if (refuseForm("newjob", errors)) return;
+    if (refuseForm("newjob", errors) || !(await mayRecordAgain("newjob"))) return;
     const earlier = !!v.has_earlier;   // started mid-project (Nov 27)
     const r = await post("/api/jobs", {
       sov_lines: sovRead ? sovRead.lines : newJobSovLines(v),

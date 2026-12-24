@@ -7,7 +7,7 @@ import { me, setMe, clearSession, pendingPath, setCheckEmail, setAccount, mailRe
 import { setIdleSignOut } from "../idle.js";
 import { render, load, post, applyLocation, DEMO_COMPANY_ID, boot, toast, nav, can } from "../app-core.js";
 import { setAiVisible, helperLog } from "./helper.js";
-import { typedLabels, forgetTyped } from "../typed.js";
+import { typedLabels, typedUnsure, forgetTyped } from "../typed.js";
 import { photosKept, forgetPhotosKept } from "../daypage.js";
 import { askConfirm } from "../dom.js";
 
@@ -273,10 +273,10 @@ async function startSession(user) {
   if (me && me.two_step_setup_due && authMode !== "signup") { setTwoStepPrompt(true); nav("account"); }
 }
 
-export function logoutQuestion(unsaved) {
+export function logoutQuestion(unsaved, unsure = false) {
   const list = [...new Set(unsaved)];
   const named = list.length > 3 ? [...list.slice(0, 3), "more"] : list;
-  return `You have typed work that isn't saved: ${named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}` : named[0]}. Logging out clears it from this device.`;
+  return `You have typed work that ${unsure ? "may not be saved" : "isn't saved"}: ${named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}` : named[0]}. Logging out clears it from this device.`;
 }
 
 // note: why, when the page signed out by itself (G2's idle sign-out); shown on Sign in.
@@ -286,7 +286,7 @@ async function logout(note = "") {
   // iPad (typed.js). Signed out for being idle, it stays for the same person to pick up.
   if (!note) {
     const unsaved = [...typedLabels(), ...(photosKept() ? ["a photo of a page"] : [])];
-    if (unsaved.length && !(await askConfirm(logoutQuestion(unsaved), "Log out", true))) return;
+    if (unsaved.length && !(await askConfirm(logoutQuestion(unsaved, typedUnsure()), "Log out", true))) return;
     forgetTyped();
     forgetPhotosKept();
   }

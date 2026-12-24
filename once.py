@@ -22,6 +22,11 @@ HEADER = "X-Duracash-Request"
 KEY = "recent_requests"          # in the state: {user id: [{id, sum, at, reply}]}, oldest first
 KEEP = 30                        # saves kept for each person
 KEEP_HOURS = 24
+# A job record and a new job are also kept, half typed, on the person's device for 14 days (static/js/typed.js),
+# with the id of a save whose answer was lost. Those ids are known for longer than that, and other saves
+# don't push them out: the page says "it won't be recorded twice" on the strength of it.
+KEEP_TYPED = 1000
+KEEP_TYPED_HOURS = 24 * 15
 REPLIES = 5                      # of those, the newest that keep what the handler added to its answer
 REPLY_CHARS = 8000               # an answer larger than this isn't kept: the save itself still is
 WAIT_SECONDS = 20                # how long a repeat waits for the first one, still running
@@ -34,6 +39,8 @@ ANSWERS = {"over_ok", "looked_at"}
 # Never summed: the sum is kept in the company's state and its backups, and one of a password, made
 # this fast, would let anyone holding those guess it past the account's own slow hash (Reset asks for one).
 SECRETS = {"password"}
+# Nor the day the page was on when it sent: the same record sent again after midnight is a repeat.
+PAGE_DAY = {"today"}
 
 
 def request_id(headers) -> str:
@@ -45,13 +52,14 @@ def request_id(headers) -> str:
 def digest(path: str, what) -> str:
     """What was asked, so an id that comes back with something else is told apart from a repeat."""
     if isinstance(what, dict):
-        what = {k: v for k, v in what.items() if k not in ANSWERS | SECRETS}
+        what = {k: v for k, v in what.items() if k not in ANSWERS | SECRETS | PAGE_DAY}
     return hashlib.sha256(json.dumps([path, what], sort_keys=True).encode()).hexdigest()[:32]
 
 
 def _recent(state: dict, user_id: str) -> list:
-    since = (datetime.now(timezone.utc) - timedelta(hours=KEEP_HOURS)).isoformat(timespec="seconds")
-    return [e for e in (state.get(KEY) or {}).get(user_id) or [] if e["at"] >= since]
+    now = datetime.now(timezone.utc)
+    since, typed = ((now - timedelta(hours=h)).isoformat(timespec="seconds") for h in (KEEP_HOURS, KEEP_TYPED_HOURS))
+    return [e for e in (state.get(KEY) or {}).get(user_id) or [] if e["at"] >= (typed if e.get("typed") else since)]
 
 
 def find(state: dict, user_id: str, rid: str) -> dict | None:
@@ -59,17 +67,19 @@ def find(state: dict, user_id: str, rid: str) -> dict | None:
     return next((e for e in _recent(state, user_id) if e["id"] == rid), None)
 
 
-def keep(state: dict, user_id: str, rid: str, summed: str, reply: dict | None = None) -> None:
+def keep(state: dict, user_id: str, rid: str, summed: str, reply: dict | None = None, typed: bool = False) -> None:
     """Keep that this save went through, in the state about to be saved. reply: what the handler
-    added to its answer, given again to a repeat."""
-    entry = {"id": rid, "sum": summed, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    added to its answer, given again to a repeat. typed: a form the device keeps half typed."""
+    entry = {"id": rid, "sum": summed, "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), **({"typed": True} if typed else {})}
     if reply:
         if len(json.dumps(reply)) <= REPLY_CHARS:
             entry["reply"] = reply
         else:
             entry["reply_left_out"] = True
     everyone = {uid: kept for uid in (state.get(KEY) or {}) if (kept := _recent(state, uid))}
-    mine = [e for e in everyone.get(user_id) or [] if e["id"] != rid][-(KEEP - 1):] + [entry]   # one that ran again (a failed email) is there once
+    mine = [e for e in everyone.get(user_id) or [] if e["id"] != rid] + [entry]   # one that ran again (a failed email) is there once
+    stay = {id(e) for kind, most in ((False, KEEP), (True, KEEP_TYPED)) for e in [e for e in mine if bool(e.get("typed")) is kind][-most:]}
+    mine = [e for e in mine if id(e) in stay]
     for old in mine[:-REPLIES]:
         if old.pop("reply", None):
             old["reply_left_out"] = True

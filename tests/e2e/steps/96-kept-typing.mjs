@@ -13,7 +13,7 @@ export default async function ({ browser, BASE, step, errors }) {
     return [r.status, await r.json()];
   }, [path, body]);
   const ok = async (path, body, on) => { const [status, got] = await api(path, body, on); assert.equal(status, 200, JSON.stringify(got).slice(0, 300)); return got; };
-  const kept = (on = p) => on.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith("duracash-typed")).map(k => JSON.parse(localStorage.getItem(k))));
+  const kept = (on = p) => on.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith("duracash-typed:")).map(k => JSON.parse(localStorage.getItem(k))));
   const settled = (on = p) => on.waitForLoadState("networkidle");
   const dialog = () => p.locator("dialog.confirm-dialog");
   const line = (form = "daily") => p.locator(`#typed-line-${form}`);
@@ -110,7 +110,7 @@ export default async function ({ browser, BASE, step, errors }) {
   });
 
   await step("The schedule changed since: a quantity whose line is gone is left to copy, one that moved on is marked Check, and nothing lands on another line", async () => {
-    await p.waitForFunction(() => Object.keys(localStorage).some(k => k.startsWith("duracash-typed")));
+    await p.waitForFunction(() => Object.keys(localStorage).some(k => k.startsWith("duracash-typed:")));
     await ok(`/api/jobs/${jobId}/sov-progress`, { done: { [lines[1]]: "0.25" } });
     await ok(`/api/jobs/${jobId}/sov`, { lines: [{ id: lines[1], item: "2", description: "Panel", unit: "LS", quantity: "1", rate: "1000" }, { item: "1", description: "Rough-in wiring", unit: "ea", quantity: "100", rate: "50" }], op_pct: "0" });
     await p.reload();
@@ -228,13 +228,13 @@ export default async function ({ browser, BASE, step, errors }) {
     await p.locator('[data-action="sov-save-contract"]').click();
     await dialog().getByRole("button", { name: "Change the contract" }).click();
     await p.locator(".sov-edit").waitFor({ state: "detached" });
-    await p.waitForFunction(() => Object.keys(localStorage).filter(k => k.startsWith("duracash-typed")).length === 1);
+    await p.waitForFunction(() => Object.keys(localStorage).filter(k => k.startsWith("duracash-typed:")).length === 1);
     assert.equal(await p.locator(".typed-line").count(), 0);
     // Edited again; meanwhile someone changes the same line and takes another off.
     await p.locator('[data-action="sov-start"]').click();
     await p.fill('[data-sov-row="0"][data-sov-field="quantity"]', "120");
     await p.fill('[data-sov-row="1"][data-sov-field="rate"]', "110");
-    await p.waitForFunction(() => Object.keys(localStorage).filter(k => k.startsWith("duracash-typed")).length === 2);
+    await p.waitForFunction(() => Object.keys(localStorage).filter(k => k.startsWith("duracash-typed:")).length === 2);
     const saved = (await ok(`/api/jobs/${otherId}`)).job.sov.lines;
     await ok(`/api/jobs/${otherId}/sov`, { lines: [{ id: saved[0].id, description: "Decking", unit: "SF", quantity: "90", rate: "40" }, { id: saved[2].id, description: "Stairs", unit: "LS", quantity: "1", rate: "0.01" }], op_pct: "", update_contract: true });
     await p.reload();
@@ -265,6 +265,159 @@ export default async function ({ browser, BASE, step, errors }) {
     await settled();
     assert.equal(await p.inputValue("#daily-notes"), "Second tab");
     await two.close();
+  });
+
+  const save = () => p.getByRole("button", { name: "Save job record" }).click();
+  const losing = async (glob, fn) => {   // the server saves it, and its answer never comes
+    await p.route(glob, async (r) => { await r.fetch(); await r.abort(); });
+    await fn();
+    await p.getByText("Couldn't confirm that it saved.").first().waitFor();
+    await p.unroute(glob);
+  };
+  const records = async (words) => (await ok("/api/state")).daily_records.filter(r => r.notes.startsWith(words));
+  const clearRecord = async () => { await openRecord(); if (await line().count()) { await line().getByRole("button", { name: "Start over" }).click(); await dialog().getByRole("button", { name: "Start over" }).click(); await line().waitFor({ state: "detached" }); } };
+
+  await step("A lost answer overnight: nothing changed, saved once and its quantity counted once; changed, refused, said at once and after a reload, and asked about", async () => {
+    await clearRecord();
+    await openRecord(otherId);
+    const [deck] = (await ok(`/api/jobs/${otherId}`)).job.sov.lines;
+    await p.fill("#daily-notes", "Overnight decking");
+    await p.fill(`#daily-qty-${deck.id}`, "12");
+    await losing("**/daily-record", save);
+    await p.clock.setSystemTime(Date.now() + 15 * 60 * 60 * 1000);
+    await p.reload();
+    await line().getByText("Save again: it won't be recorded twice.").waitFor();
+    await settled();
+    await save();
+    await p.locator(".saved-result").waitFor();
+    assert.equal((await records("Overnight")).length, 1);
+    assert.equal((await ok(`/api/jobs/${otherId}`)).job.sov.lines[0].done_milli, 12000);
+    await p.clock.setSystemTime(Date.now());
+    await openRecord(otherId);
+    await p.fill("#daily-notes", "Changed later");
+    await losing("**/daily-record", save);
+    await p.reload();
+    await line().waitFor();
+    await settled();
+    await p.fill("#daily-notes", "Changed later, with a word more");
+    await save();
+    await line().getByText("Your first try was saved. Check the job's records before you save this again.").waitFor();
+    await p.reload();
+    await line().getByText("Your first try was saved. Check the job's records before you save this again.").waitFor();
+    await settled();
+    await shot("record-first-saved");
+    await save();
+    await dialog().getByText("An earlier save of this is in already. Check the job's records first. Save this as well?").waitFor();
+    await dialog().getByRole("button", { name: "Cancel" }).click();
+    assert.equal((await records("Changed")).length, 1);
+    await clearRecord();
+  });
+
+  await step("One record in two tabs: saved in one, the other says so without a reload, and its Save makes no second record", async () => {
+    await openRecord();
+    await p.fill("#daily-notes", "Poured footing");
+    await p.waitForFunction(() => Object.values(localStorage).some(v => v.includes("Poured footing")));
+    const two = await ctx.newPage();
+    two.on("pageerror", (e) => errors.push(e.message));
+    await two.goto(BASE + "/jobs/daily");
+    await two.locator("#typed-line-daily").waitFor();
+    await settled(two);
+    await save();
+    await p.locator(".saved-result").waitFor();
+    await two.getByText("This was saved in another tab. Check the job's records before you change it and save again.").waitFor();
+    assert.equal(await two.getByText("Nothing is saved yet").count(), 0);
+    assert.equal(await two.inputValue("#daily-notes"), "Poured footing");
+    await two.getByRole("button", { name: "Save job record" }).click();
+    await two.getByText("This was already saved. It wasn't recorded twice.").waitFor();
+    assert.equal((await records("Poured")).length, 1);
+    await two.close();
+  });
+
+  await step("A payroll file that went up before the save failed is still a payroll after a reload, and its name isn't kept", async () => {
+    await openRecord();
+    await p.locator('[data-action="daily-chip"][data-kind="other"]').click();
+    await p.selectOption("#daily-other-kind-0", "payroll");
+    await p.fill("#daily-other-note-0", "Ben 41 an hour");
+    await p.setInputFiles("#daily-other_0-files", { name: "Payroll Ben Ortiz.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4 x") });
+    await p.getByText("Payroll Ben Ortiz.pdf").waitFor();
+    await p.route("**/daily-record", (r) => r.abort());
+    await save();
+    await p.getByText("Couldn't confirm that it saved.").first().waitFor();
+    await p.unroute("**/daily-record");
+    assert.doesNotMatch(JSON.stringify(await kept()), /Ortiz|41 an hour/);
+    await p.reload();
+    await line().waitFor();
+    await settled();
+    assert.equal(await p.inputValue("#daily-other-kind-0"), "payroll");
+    await p.getByText("A file, already uploaded").waitFor();
+    await save();
+    await p.locator(".saved-result").waitFor();
+    assert.deepEqual((await ok(`/api/jobs/${jobId}`)).job.records.filter(r => r.kind === "payroll").length, 1);
+  });
+
+  await step("A schedule save whose answer was lost, item boxes blank: it is in, once, and nothing says otherwise", async () => {
+    const st = await ok("/api/jobs", { ...jobBody("Cedar Den") });
+    const id = st.jobs.find(j => j.name === "Cedar Den").id;
+    const start = async () => { await p.goto(`${BASE}/jobs/${id}`); await p.locator("#sov-card").waitFor(); await settled(); if (await p.locator("details#sov-card:not([open])").count()) await p.locator("#sov-card > summary").click(); await p.locator('[data-action="sov-start"]').first().click(); };
+    const row = async (n, what, rate) => { await p.fill(`.sov-desc[data-sov-row="${n}"]`, what); await p.fill(`[data-sov-row="${n}"][data-sov-field="rate"]`, rate); };
+    await start();
+    await row(0, "Framing", "4000"); await row(1, "Trim", "2000");
+    await losing("**/sov", () => p.locator('[data-action="sov-save"]').click());
+    await p.reload();
+    await p.locator("#sov-card").waitFor();
+    await settled();
+    assert.equal(await p.locator(".typed-line").count(), 0);
+    await start();
+    await p.locator('[data-action="sov-add"]').click();
+    await row(2, "Paint", "1000");
+    await losing("**/sov", async () => { await p.locator('[data-action="sov-save-contract"]').click(); await dialog().getByRole("button", { name: "Change the contract" }).click(); });
+    await p.reload();
+    await p.locator("#sov-card").waitFor();
+    await settled();
+    assert.equal(await p.locator(".typed-line").count(), 0);
+    const j = (await ok(`/api/jobs/${id}`)).job;
+    assert.deepEqual([j.sov.lines.map(l => l.description), j.contract_cents], [["Framing", "Trim", "Paint"], 700000]);
+  });
+
+  await step("A G703 read, then a reload: its billed work is still offered after the save and after another reload, and the same file again is asked about", async () => {
+    const st = await ok("/api/jobs", { ...jobBody("Clinic Wiring"), contract_cents: 10000000 });
+    const id = st.jobs.find(j => j.name === "Clinic Wiring").id;
+    const G703 = `ITEM NO.,DESCRIPTION OF WORK,SCHEDULED VALUE,FROM PREVIOUS APPLICATION,THIS PERIOD,MATERIALS PRESENTLY STORED,TOTAL COMPLETED AND STORED TO DATE,%,BALANCE TO FINISH,RETAINAGE
+1,Mobilization,"$30,000.00","9,000.00","6,000.00",-,"15,000.00",50%,"15,000.00","1,500.00"
+2,Rough-in wiring,"60,000.00","12,000.00",-,-,"12,000.00",20%,"48,000.00","1,200.00"
+3,Trim out,"10,000.00",-,-,-,-,0%,"10,000.00",-
+,GRAND TOTAL,"$100,000.00","21,000.00","6,000.00",-,"27,000.00",27%,"73,000.00","2,700.00"
+`;
+    const choose = async () => { const [c] = await Promise.all([p.waitForEvent("filechooser"), p.locator('[data-action="sov-choose-file"]').click()]); await c.setFiles({ name: "G703 no 3.csv", mimeType: "text/csv", buffer: Buffer.from(G703) }); };
+    await p.goto(`${BASE}/jobs/${id}`);
+    await p.locator('#sov-card [data-action="sov-start"]').first().click();
+    await choose();
+    await p.locator("#sov-read-said").waitFor();
+    await p.reload();
+    await line("sov").getByText("G703 no 3.csv: $27,000.00 already billed. Once the schedule is saved, you can carry it to Earlier pay apps.").waitFor();
+    await settled();
+    await shot("schedule-from-file");
+    await choose();
+    await dialog().getByText("G703 no 3.csv was already read, and gave 3 lines below.").waitFor();
+    await dialog().getByRole("button", { name: "Cancel" }).click();
+    await p.locator('[data-action="sov-save"]').click();
+    await p.locator("#sov-offer").getByText("Carry it to Earlier pay apps").waitFor();
+    await p.reload();
+    await p.locator("#sov-offer").getByRole("button", { name: "Carry the total to date, $27,000.00" }).waitFor();
+    await p.locator('[data-action="sov-offer-close"]').click();
+    await p.locator("#sov-offer").waitFor({ state: "detached" });
+  });
+
+  await step("Something odd on the device is dropped, that is said, and the page is drawn", async () => {
+    await openRecord();
+    await p.fill("#daily-notes", "Second tab");
+    await p.waitForFunction(() => Object.values(localStorage).some(v => v.includes("Second tab")));
+    await p.goto(BASE + "/privacy");
+    await p.evaluate(() => { for (const k of Object.keys(localStorage).filter(k => k.startsWith("duracash-typed:"))) { const e = JSON.parse(localStorage.getItem(k)); if (e.data.fields.notes === "Second tab") { e.data.words.picks = 5; localStorage.setItem(k, JSON.stringify(e)); } } });
+    await p.goto(BASE + "/jobs/daily");
+    await p.getByText("What you typed here before couldn't be brought back on this device.").waitFor();
+    await settled();
+    await p.fill("#daily-notes", "Second tab");
   });
 
   await step("Log out says what isn't saved, and clears it from the device; the one who typed it finds an empty form", async () => {

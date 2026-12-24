@@ -9,10 +9,10 @@ import { termText } from "../terms.js";
 import { state, formOpen, onSessionEnd, currentView, currentJobId } from "../state.js";
 import { perms, post, toast, render, nav } from "../app-core.js";
 import { qtyImportForJob } from "./data.js";
-import { takeRead, sheetHtml, columnsParam, offerFrom, offerHtml, carryFrom, carryBlocked, readBefore, MAX_SHEET_FILE } from "../sovfile.js";
+import { takeRead, sheetHtml, columnsParam, offerFrom, offerHtml, carryFrom, carryBlocked, readBefore, billedOn, MAX_SHEET_FILE } from "../sovfile.js";
 import { carryEarlier } from "./job-payapp-core.js";
-import { keepsForm, mayKeep, startTyped, saveTyped, dropTyped, isLive, isArriving, typedFor, pickedUp } from "../typed.js";
-import { typedLineHtml, typedWaitingHtml, looseHtml } from "../typedline.js";
+import { keepsForm, plain, startTyped, saveTyped, dropTyped, isLive, isArriving, typedFor, pickedUp, putBackSafely, texts, rowsOf, mapOf, textOf, lostState, typedSent, keepAside, dropAside } from "../typed.js";
+import { typedLineHtml, typedWaitingHtml, typedGoneHtml, looseHtml } from "../typedline.js";
 import { scheduleAgainst, sameSchedule } from "../typedsov.js";
 
 
@@ -22,7 +22,8 @@ let sovCorrecting = null; // the line whose field total is being corrected: { jo
 let sovReadingName = "";  // and what is being read
 let sovReading = null;    // the draft a paste or a file is being read for: a second read waits for the first
 let sovOffer = null;      // what the sheet just saved shows as billed, to carry to Earlier pay apps (sovfile.js)
-onSessionEnd(() => { sovDraft = null; sovCorrecting = null; sovReading = null; sovOffer = null; });
+let sovCarried = "";      // the job whose offer was taken up, and its Earlier pay apps not saved yet
+onSessionEnd(() => { sovDraft = null; sovCorrecting = null; sovReading = null; sovOffer = null; sovCarried = ""; });
 
 function sovStartEdit(j) {
   saveTyped();   // another job's schedule still open: it is kept as it stands
@@ -196,7 +197,7 @@ export function sovSummary(v) {
 
 // open: unfolded (a phone starts it folded). It is open, as a plain card, while it is being edited
 // or a field total corrected.
-export function sovCardHtml(j, open = true) { return typedSovHtml(j) + sovCard(j, open); }
+export function sovCardHtml(j, open = true) { const typed = typedSovHtml(j); pickUpOffer(j); return typed + sovCard(j, open); }
 function sovCard(j, open) {
   const v = j.sov_view || {};
   if (sovDraft && sovDraft.jobId === j.id) {
@@ -312,10 +313,12 @@ async function sovSave(jobId, updateContract) {
   if (lost.length && !(await askConfirm(`These lines are being replaced, and what is recorded on them is discarded: ${lost.map(l => `${unesc(l.description)} ${unesc(lineQty(l, l.done_milli))} (${money(l.to_date_cents)})`).join("; ")}.`, "Replace the lines", true))) return;
   const draftBefore = (j.sov_view || {}).open_draft;
   const draft = sovDraft;   // Cancel, or another job's schedule, may come before the answer
+  typedSent("sov", "sent");
   const r = await post(`/api/jobs/${jobId}/sov`, { lines, op_pct: draft.op_pct, update_contract: !!updateContract });
+  if (sovDraft === draft) typedSent("sov", r && r.ok ? "saved" : !r || r.data.first_saved || r.data.still_saving ? "lost" : r.status === 409 ? "sure" : r.status < 500 ? "no" : "lost");
   if (r && r.ok) {
     const saved = state.jobs.find(x => x.id === jobId);
-    sovOffer = saved ? offerFrom(draft, sent, saved) : null;
+    setOffer(jobId, saved ? offerFrom(draft, sent, saved) : null);
     if (sovDraft === draft) sovDraft = null;
     render();
     if (sovOffer) focusAfterDraw(() => document.getElementById("sov-offer"));
@@ -441,13 +444,14 @@ export const actions = {
     const s = sovDraft.sheet;
     return sovRead(s.source, { sheet: s.data.sheet ?? "", columns: columnsParam(s.data.columns, s.choice) });
   },
-  "sov-offer-close": () => { sovOffer = null; render(); },
+  "sov-offer-close": () => { if (sovOffer) setOffer(sovOffer.jobId, null); render(); },
   "sov-carry": (el) => {
     const j = sovOffer && state.jobs.find(x => x.id === sovOffer.jobId);
     const blocked = !j ? "" : carryBlocked(j);
     if (blocked) { toast(blocked); render(); return; }   // the offer stays for when it can be
     const carry = carryFrom(sovOffer, el.dataset.which);
-    sovOffer = null;
+    sovOffer = null;   // still on the device until the earlier pay apps are saved, so a reload before that offers it again
+    sovCarried = carry.jobId;
     carryEarlier(carry);
   },
   "sov-cancel": () => { sovDraft = null; render(); },
@@ -489,35 +493,87 @@ function sovTyped() {
   const d = sovDraft;
   if (!d || !d.base) return null;
   const box = document.getElementById("sov-paste");
-  const paste = String((box && box.value) || unreadPaste()).slice(0, 60_000);
+  const text = (box && box.value) || unreadPaste();
   const before = pickedUp("sov") || {};
-  if (sameSchedule(d, d.base, true) && !paste.trim() && !(before.loose || []).length) return null;
+  if (sameSchedule(d, d.base, true) && !text.trim() && !(before.loose || []).length) return null;
   const j = state.jobs.find(x => x.id === d.jobId);
   return {
     label: `the schedule of values${j ? ` for ${unesc(j.name)}` : ""}`,
-    data: { lines: d.lines.map(l => mayKeep("sov", l)), op_pct: String(d.op_pct || ""), paste, base: d.base, warnings: (d.warnings || []).slice(0, 20).map(String),
-      file: (d.sheet && d.sheet.source && d.sheet.source.name) || before.file || "", loose: before.loose || [] },
+    // The draft whole, whatever a read put on it and its lines, so nothing that goes together is parted
+    // (which read a line came from, the reads' billed figures and count). Not the file, nor what was last
+    // said of it (sheet): its first figures are the file's own.
+    data: { ...plain({ ...d, jobId: "", sheet: null, paste: "" }), paste: text.slice(0, 60_000), cut: text.length > 60_000, loose: before.loose || [],
+      file: (d.sheet && d.sheet.source && d.sheet.source.name) || before.file || "" },
   };
 }
-const againstNow = (entry, j) => scheduleAgainst({ ...entry.data, lines: entry.data.lines || [] }, sovAsTyped(j), !!(j.sov_view || {}).editable && !j.closed);
+const againstNow = (entry, j) => {
+  const d = entry.data;
+  [d.op_pct, d.paste, d.file].forEach(textOf);
+  [d.warnings, d.loose].forEach(texts);
+  const boxes = (l) => ["id", "item", "description", "quantity", "unit", "rate"].forEach(k => textOf(l[k]));
+  rowsOf(d.lines).forEach(boxes);
+  rowsOf(mapOf(d.base).lines).forEach(boxes);
+  textOf(d.base.op_pct);
+  rowsOf(d.kept).forEach(k => { textOf(k.name); if (k.billed) mapOf(k.billed); });
+  if (d.reads !== undefined && !Number.isInteger(d.reads)) textOf(d.reads);
+  return scheduleAgainst({ ...d, lines: rowsOf(d.lines), tried: lostState(entry) }, sovAsTyped(j), !!(j.sov_view || {}).editable && !j.closed);
+};
 
 const clearKept = (entry) => { startTyped("sov", entry.slot, entry); dropTyped("sov"); };
 
+// It is the schedule now: the save whose answer was lost went in. What its file showed as billed is offered all the same.
+function keptIsSaved(entry, j) {
+  const sent = entry.data.lines.filter(l => [l.description, l.quantity, l.rate].some(x => String(x || "").trim()));
+  clearKept(entry);
+  if (billedOn(entry.data)) setOffer(j.id, offerFrom({ ...entry.data, jobId: j.id }, sent, j));
+}
+
+// The offer to carry billed work is kept too (typed.js keepAside): it is made once, right after the save.
+function setOffer(jobId, offer) {
+  sovOffer = offer;
+  const j = state.jobs.find(x => x.id === jobId);
+  if (offer) keepAside("sovoffer", unesc(jobId), `billed work on ${j ? unesc(j.name) : "a job"} not entered yet`, offer);
+  else dropAside("sovoffer", unesc(jobId));
+}
+function pickUpOffer(j) {
+  const slot = unesc(j.id), entry = typedFor("sovoffer", slot);
+  if (!entry) return;
+  if ((j.earlier_payapps || {}).count) { dropAside("sovoffer", slot); if (sovCarried === j.id) sovCarried = ""; return; }   // entered since
+  if (sovOffer || sovCarried === j.id) return;
+  putBackSafely("sovoffer", entry, () => {
+    const offer = { ...entry.data, jobId: j.id };
+    textOf(offer.name);
+    const ids = new Set(((j.sov_view || {}).lines || []).map(l => unesc(l.id)));
+    if (!textOf(offer.problem) && !rowsOf(offer.lines).every(l => ids.has(l.id))) offer.problem = "The schedule was changed since, so its billed figures no longer fit the lines.";
+    offerHtml(offer, true);
+    if (!offer.problem) carryFrom(offer, "to_date");
+    sovOffer = offer;
+  }, () => { sovOffer = null; });
+}
+
 // The editor has just been opened on this job's saved schedule: what was typed in it before comes back.
 function pickUpSov(j) {
-  const slot = unesc(j.id), entry = typedFor("sov", slot);
-  const r = entry && againstNow(entry, j);
-  if (r && r.status === "saved") clearKept(entry);
-  if (!r || r.status === "saved") { startTyped("sov", slot); return; }
-  const d = entry.data;
+  const slot = unesc(j.id), entry = typedFor("sov", slot), blank = sovDraft;
+  if (!entry || !putBackSafely("sov", entry, () => fillSov(j, slot, entry), () => { sovDraft = { ...blank, lines: blank.base.lines.length ? blank.base.lines.map(l => ({ ...l })) : [blankSovLine()], op_pct: blank.base.op_pct }; })) startTyped("sov", slot);
+}
+function fillSov(j, slot, entry) {
+  const r = againstNow(entry, j), d = entry.data;
+  if (r.status === "saved") { keptIsSaved(entry, j); startTyped("sov", slot); return; }
   if (r.status !== "fixed") {
-    sovDraft.lines = r.lines.length ? r.lines.map(l => ({ ...blankSovLine(), ...l })) : [blankSovLine()];
-    sovDraft.op_pct = r.op_pct;
-    sovDraft.warnings = (d.warnings || []).map(String);
-    if (d.paste) sovDraft.paste = { text: String(d.paste), lines: sovDraft.lines };
+    const { jobId, base, lines, sheet, paste, cut, loose, file, ...rest } = d;
+    sovDraft = { ...sovDraft, ...rest, warnings: texts(d.warnings), op_pct: r.op_pct, lines: r.lines.length ? r.lines.map(l => ({ ...blankSovLine(), ...l })) : [blankSovLine()] };
+    if (d.paste) sovDraft.paste = { text: d.paste, lines: sovDraft.lines };
+    billedOn(sovDraft);
   }
-  const file = d.file ? [`The lines read from ${esc(d.file)} are here. The file itself isn't kept on this device.`] : [];
-  startTyped("sov", slot, entry, { at: entry.at, notes: [...r.notes, ...file], loose: r.loose, file: d.file });
+  // Which files the lines are from, and one that was chosen and gave none yet (which sheet, which columns?).
+  const read = [...new Set((r.status === "fixed" ? [] : rowsOf(d.kept)).filter(k => k.file && sovDraft.lines.some(l => l.from === k.id)).map(k => k.name))];
+  const b = r.status === "fixed" ? null : billedOn(sovDraft);
+  const notes = [...r.notes,
+    ...(read.length ? [`The lines read from ${read.map(esc).join(" and ")} are here. The file itself isn't kept on this device.`] : []),
+    ...(d.file && !read.includes(d.file) ? [`No lines from ${esc(d.file)} are here. Choose the file again.`] : []),
+    ...(b ? [b.problem ? `${esc(b.name)} shows work already billed, but it can't be carried to Earlier pay apps. ${esc(b.problem)}` : `${esc(b.name)}: ${money(b.to_date_cents || b.previous_cents)} already billed. Once the schedule is saved, you can carry it to Earlier pay apps.`] : []),
+    ...(d.cut ? ["The end of the rows you pasted was too long to keep. Paste them again."] : [])];
+  startTyped("sov", slot, entry, { at: entry.at, notes, loose: r.loose, file: d.file });
 }
 
 // Above the schedule's card, when what was typed isn't in the editor.
@@ -526,18 +582,18 @@ function typedSovHtml(j) {
   if (sovDraft && sovDraft.jobId === j.id) { if (!isLive("sov", slot)) startTyped("sov", slot, typedFor("sov", slot)); return ""; }
   if (isLive("sov", slot)) dropTyped("sov");   // the editor was closed: saved, or cancelled
   const entry = typedFor("sov", slot);
-  if (!entry) return "";
-  const r = againstNow(entry, j);
-  if (r.status === "saved") { clearKept(entry); return ""; }   // a save whose answer was lost: it is in
+  let r = null;
+  if (!entry || !putBackSafely("sov", entry, () => { r = againstNow(entry, j); }, () => {})) return typedGoneHtml("sov", slot) + typedGoneHtml("sovoffer", slot);
+  if (r.status === "saved") { keptIsSaved(entry, j); return ""; }   // a save whose answer was lost: it is in
   if (r.status === "fixed") {
     const can = (j.sov_view || {}).editable && !j.closed;
-    return `<div class="typed-line waiting"><p>You typed changes to this schedule that weren't saved. ${can ? r.notes.join(" ") : "It can't be changed now."}</p>
+    return `<div class="typed-line waiting"><p>You typed changes to this schedule. ${can ? r.notes.join(" ") : `${lostState(entry) ? "The last save had no answer, so check whether they are in." : "They weren't saved."} It can't be changed now.`}</p>
       ${looseHtml("sov-fixed", r.loose, "This is what you typed. Copy what you need:")}
       <button type="button" class="btn small secondary" data-action="typed-clear" data-id="${j.id}">Clear it</button></div>`;
   }
   // The page opened again after a reload or a sign-in: the editor opens as it was.
   if (isArriving() && !sovDraft) { sovStartEdit(j); return ""; }
-  return typedWaitingHtml(entry, "changes to this schedule of values that aren't saved");
+  return typedWaitingHtml(entry, "changes to this schedule of values", "aren't");
 }
 
 keepsForm("sov", {

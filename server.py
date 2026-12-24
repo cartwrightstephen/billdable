@@ -1229,7 +1229,8 @@ class Handler(BaseHTTPRequestHandler):
             if unsent:   # it went through, and its email failed on the way: sending it is what is asked
                 run = lambda: self._retry_email(user, company_id, unsent)
             if mine and (not sent or unsent):
-                self._saving = {"user": user["id"], "id": rid, "sum": summed, "reply": dict((sent or {}).get("reply") or {})}
+                self._saving = {"user": user["id"], "id": rid, "sum": summed, "reply": dict((sent or {}).get("reply") or {}),
+                                "typed": route.handler == "_m_create_job" or self.path.split("?")[0].endswith("/daily-record")}
                 try:
                     run()
                 finally:
@@ -1238,7 +1239,7 @@ class Handler(BaseHTTPRequestHandler):
             if route.access == "user":   # an upload's body is still on its way
                 self._drain(self._body_length())
             if not mine:
-                self._json(409, {"error": once.STILL_SAVING})
+                self._json(409, {"error": once.STILL_SAVING, "still_saving": True})
             elif sent["sum"] != summed:
                 # The job the first try made, so the page can go on with it (its contract file).
                 made = (sent.get("reply") or {}).get("job_id") if route.handler == "_m_create_job" else None
@@ -1257,7 +1258,7 @@ class Handler(BaseHTTPRequestHandler):
         reply: what a repeat is told, as _add_to_reply."""
         self._add_to_reply(**reply)
         if self._saving:
-            once.keep(state, self._saving["user"], self._saving["id"], self._saving["sum"], self._saving["reply"])
+            once.keep(state, self._saving["user"], self._saving["id"], self._saving["sum"], self._saving["reply"], typed=self._saving["typed"])
             self._saving = None   # one save per request
 
     def _add_to_reply(self, **extra) -> None:

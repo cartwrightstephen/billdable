@@ -12,7 +12,7 @@ import { localDay } from "../tasks.js";
 import { recordFiles, saidHtml, sayDraftChange } from "./job-record.js";
 import { teamUsers } from "./jobs.js";
 import { checkFields } from "../validate.js";
-import { sendFile } from "../net.js";
+import { sendFile, ALREADY } from "../net.js";
 import { draftValue, clearForm, markClass, markHtml, formMarks, field, moneyField, formValues, formErrors, formDraft, refuseForm } from "../forms.js";
 import { termText } from "../terms.js";
 import { blankWords, dayWordsHtml, fillIn, pickLine, saidToSave, wordsFilling, wordsPicksHtml, answerJob } from "../daywords.js";
@@ -20,6 +20,7 @@ import { askPageAgain, dropPages, fillPage, forgetPages, mayDropPages, pagesAgai
 import { state, onSessionEnd, currentView, teamData } from "../state.js";
 import { post, toast, render, emptyState, nav, setState, HIDDEN_TEXT_WORDS } from "../app-core.js";
 import { pickUpDay, typedDayHtml } from "../typedday.js";
+import { mayRecordAgain } from "../typedline.js";
 import { focusAfterDraw, askConfirm } from "../dom.js";
 
 // The New job record form starts on the job last used on this device (R2-07).
@@ -102,7 +103,7 @@ function fileList(key) {
   const done = daily.uploaded.filter(u => u.key === key);
   const kept = (daily.editing && daily.editing.files[key]) || [];
   if (!list.length && !done.length && !kept.length) return "";
-  return `<ul class="daily-files">${kept.map(name => `<li>✓ ${esc(name)}</li>`).join("")}${done.map(u => `<li>✓ ${esc(u.name)}</li>`).join("")}${list.map((f, n) => `<li>${esc(f.name)}
+  return `<ul class="daily-files">${kept.map(name => `<li>✓ ${esc(name)}</li>`).join("")}${done.map(u => `<li>✓ ${esc(u.name || "A file, already uploaded")}</li>`).join("")}${list.map((f, n) => `<li>${esc(f.name)}
     <button class="linkish" data-action="daily-file-remove" data-kind="${key}" data-n="${n}" aria-label="Remove ${esc(f.name)}">Remove</button></li>`).join("")}</ul>`;
 }
 
@@ -485,7 +486,7 @@ async function uploadDailyFiles(jobId, v) {
       if (unsure) { toast(`Not saved: can't reach Duracash. What you typed and your files are still here. Save again when you're back online.`); return false; }
       if (!ok) { toast(`Not saved: ${data.error || `${f.name} didn't upload.`} What you typed and your files are still here. Save again to retry.`); return false; }
       // The answer names the record this upload made: someone else's upload is never taken for it.
-      (data.uploaded_record_ids || []).forEach(id => daily.uploaded.push({ key, name: f.name, record_id: id }));
+      (data.uploaded_record_ids || []).forEach(id => daily.uploaded.push({ key, name: f.name, record_id: id, kind: uploadKind(key, v) }));
       daily.files[key].shift();
       if (Array.isArray(data.jobs)) setState(data);
     }
@@ -829,8 +830,11 @@ async function saveRecord() {
     const picked = pages.length || daily.uploaded.length || Object.values(daily.files).some(list => list.length);
     if (ed && !ed.recordId && !notes.trim()) { refuseForm("daily", { notes: "Enter the diary entry." }); return; }
     if (!notes.trim() && !picked && !recordEntries(v, [], ed, users).length) { toast("Write the diary entry, or add a document."); refuseForm("daily", { notes: "Write the diary entry, or add a document." }); return; }
+    if (!ed && !(await mayRecordAgain("daily"))) return;
     // Remembered before saving: the save redraws the page, which picks the job last used.
     rememberDailyJob(job);
+    // The day it says is part of what is saved: set now, so the same record sent again tomorrow, or after a reload, is the same one.
+    if (!ed && v.date) (formDraft.daily ||= {}).date ||= v.date;
     setSending(true);
     if (!(await uploadDailyFiles(job, v))) { render(); return; }
     const j = state.jobs.find(x => x.id === job);
@@ -872,7 +876,8 @@ async function saveRecord() {
       render();
       // The record is kept even when its quantities couldn't be added (B5): say so plainly.
       const stayed = (r.data.not_added || []).length;
-      if (blocked) toast(`Saved. The quantities were not added to the schedule of values: ${unesc(last.quantities_not_applied)}`);
+      if (r.data.repeated) toast(ALREADY);
+      else if (blocked) toast(`Saved. The quantities were not added to the schedule of values: ${unesc(last.quantities_not_applied)}`);
       else if (gone) toast(`Job record saved to ${unesc(name)}, without the photo of the page: it had waited longer than a day. Add it again with Edit.`);
       else if (stayed) toast(`Job record saved to ${unesc(name)}. ${stayed === 1 ? "One file" : `${stayed} files`} stayed on the job records as they were: someone else's, or filed already.`);
       else toast(`Job record saved to ${unesc(name)}.${added}`);

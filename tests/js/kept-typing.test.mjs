@@ -8,7 +8,7 @@ import { installFakeDom } from "./fakedom.mjs";
 const dom = installFakeDom();
 // What an older visit left is swept as the page loads, on the sign-in page too.
 const day = 24 * 60 * 60 * 1000;
-const old = (n) => JSON.stringify({ v: 1, user: "u9", company: "co-9", form: "newjob", slot: "newjob", at: Date.now() - n * day, by: "x", label: "a new job", data: { fields: { name: "Old" } }, sends: [] });
+const old = (n) => JSON.stringify({ v: 2, user: `u${n === 15 ? 9 : 8}`, company: "co-9", form: "newjob", slot: "newjob", at: Date.now() - n * day, by: "x", label: "a new job", data: { fields: { name: "Old" } }, sends: [], rid: "a".repeat(32), tried: 0, first: "" });
 localStorage.setItem("duracash-typed:u9:co-9:newjob:newjob", old(15));
 localStorage.setItem("duracash-typed:u8:co-9:newjob:newjob", old(13));
 localStorage.setItem("duracash-typed:u7:co-9:newjob:newjob", "not json");
@@ -24,13 +24,15 @@ const { daily, resetDaily } = await import("../../static/js/views/daily.js");
 const { logoutQuestion } = await import("../../static/js/views/auth.js");
 const reg = await import("../../static/js/views/index.js");
 
-const all = () => Object.fromEntries(Array.from({ length: localStorage.length }, (_, n) => localStorage.key(n)).filter(k => k.startsWith("duracash-typed")).map(k => [k, JSON.parse(localStorage.getItem(k))]));
+const all = () => Object.fromEntries(Array.from({ length: localStorage.length }, (_, n) => localStorage.key(n)).filter(k => k.startsWith("duracash-typed:")).map(k => [k, JSON.parse(localStorage.getItem(k))]));
 const entries = () => Object.values(all());
-const swept = Object.keys(all());
+const swept = Object.keys(all()), sweptOdd = all()["duracash-typed:u7:co-9:newjob:newjob"];
 const clear = () => { for (const k of Object.keys(all())) localStorage.removeItem(k); };
 
 test("what is older than 14 days, or can't be read, is gone as soon as the page loads", () => {
-  assert.deepEqual(swept, ["duracash-typed:u8:co-9:newjob:newjob"]);
+  assert.deepEqual(swept, ["duracash-typed:u8:co-9:newjob:newjob", "duracash-typed:u7:co-9:newjob:newjob"]);
+  assert.equal(sweptOdd.gone, "broken", "of the odd one only the word that it can't be read stays, for the one who typed it");
+  assert.equal(sweptOdd.data, undefined);
 });
 
 const line = (id, description, more = {}) => ({ id, item: "", description, unit: "ea", qty_milli: 100_000, rate_cents: 1000, done_milli: 0, ...more });
@@ -153,7 +155,8 @@ test("after 14 days it isn't offered; the total has a cap and the oldest goes fi
     const k = Object.keys(all()).find(x => x.endsWith(`:${id}`));
     localStorage.setItem(k, JSON.stringify({ ...all()[k], at: Date.now() - (10 - n) * 1000 }));
   }
-  assert.deepEqual(entries().map(x => x.slot).sort(), ["b", "c", "d"]);
+  assert.deepEqual(entries().filter(x => x.data).map(x => x.slot).sort(), ["b", "c", "d"]);
+  assert.match(draw(), /isn't on this device any more: there was no more room for it/);
   assert.ok(JSON.stringify(entries()).length <= typed.MAX_ALL + 100);
   type("daily", { notes: "y".repeat(typed.MAX_ONE + 1) });
   assert.equal(entries().find(x => x.slot === "d").data.fields.notes, big);
@@ -214,16 +217,16 @@ test("a save whose answer was lost keeps its one-time id through a reload, and a
   const seen = [];
   dom.answers = [(p, init) => { if (p === path) { seen.push(init.headers[sends.SEND_HEADER]); return "offline"; } return undefined; }];
   await core.post(path, body, { formKey: "daily" });
-  assert.equal(entries()[0].sends[0].lost, true);
+  assert.ok(entries()[0].tried > 1);
   signIn(); assert.equal(sends.sendsOf("daily").length, 0);
   const html = draw();
   assert.match(html, /The last save had no answer, so it may be saved already\. Save again: it won't be recorded twice\./);
   dom.answers = [(p, init) => { if (p === path) { seen.push(init.headers[sends.SEND_HEADER]); return { status: 409, body: { error: "No.", fields: {} } }; } return undefined; }];
   await core.post(path, body, { formKey: "daily" });
   assert.equal(seen[0], seen[1]);
-  assert.equal(entries()[0].sends[0].lost, false, "refused: known not to be saved");
-  // More than a day later the server has forgotten the id: only looking can tell.
-  assert.equal(typed.lostSave({ sends: [{ path, lost: true, at: Date.now() - 24 * 60 * 60 * 1000 }] }), "look");
+  assert.equal(entries()[0].tried, 0, "refused: known not to be saved");
+  // More than 14 days later, or with a clock set back, only looking can tell.
+  assert.deepEqual([1, 13, 15, -1].map(d => typed.lostState({ tried: Date.now() - d * day })), ["again", "again", "look", "look"]);
   // The answer comes after the person has moved on.
   dom.answers = [async (p) => { if (p !== path) return undefined; core.nav("payapps"); return { status: 200, body: company([job("j1", "Oak Street", LINES)]) }; }];
   await core.post(path, body, { formKey: "daily" });
@@ -312,7 +315,7 @@ test("a schedule that can't be changed any more, or was set up by someone else, 
   assert.equal(scheduleAgainst(typedRows, { lines: [], op_pct: "" }).status, "same");
   const r = scheduleAgainst(typedRows, now);
   assert.deepEqual([r.status, r.loose.at(-1)], ["fixed", "\tWire\t100\tea\t50"]);
-  assert.match(r.notes[0], /Someone set up this schedule/);
+  assert.match(r.notes[0], /This schedule was set up since you typed yours/);
   assert.equal(scheduleAgainst({ ...typedRows, base: now }, now, false).status, "fixed");
   // What couldn't be placed the first time is still there after another reload.
   assert.equal(scheduleAgainst({ ...now, base: now, loose: ["\tWire\t100\tea\t50"] }, now).status, "same");

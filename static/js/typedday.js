@@ -13,8 +13,8 @@ import { blankWords } from "./daywords.js";
 import { pagesFilled } from "./daypage.js";
 import { teamUsers } from "./views/jobs.js";
 import { daily, resetDaily, rememberDailyJob, lumpSum, OTHER_PERSON, SECTIONS, RECORD_SECTIONS } from "./views/daily.js";
-import { keepsForm, mayKeep, startTyped, isLive, isOpening, liveSlot, newSlot, typedList, pickedUp, lostSave } from "./typed.js";
-import { typedLineHtml, typedWaitingHtml, looseHtml, lostNote } from "./typedline.js";
+import { keepsForm, mayKeep, startTyped, isLive, isOpening, liveSlot, newSlot, typedList, pickedUp, putBackSafely, texts, rowsOf, mapOf, textOf } from "./typed.js";
+import { typedLineHtml, typedWaitingHtml, looseHtml } from "./typedline.js";
 
 // Other documents: the kinds whose words may stay on the device. Certified payroll, lien waivers and
 // contracts are the papers the server shows only to some (H2); one of those is typed again.
@@ -30,13 +30,18 @@ const jobOf = (id) => state.jobs.find(j => unesc(j.id) === id);
 const linesOf = (j) => Object.fromEntries((((j && j.sov_view) || {}).lines || []).map(l => [unesc(l.id), l]));
 const files = new Map();   // slot -> the files picked on a form left since, for as long as the page is open
 onSessionEnd(() => files.clear());
+let typedOn = { slot: "", day: "" };   // the day the record on the page was begun: a page left open past midnight doesn't move it
 
 function pack() {
   const draft = formDraft.daily || {};
   const isPrivate = (n) => { const k = draft[`other_kind_${n}`]; return !!k && !OTHER_KEPT.has(k); };
   const row = (name) => (/^other_(kind|label|note)_(\d+)$/.exec(name) || [])[2];
-  const fields = Object.fromEntries(Object.entries(mayKeep("daily", draft)).filter(([name]) => row(name) === undefined || !isPrivate(row(name))));
-  if (!Object.entries(fields).some(([k, v]) => !NOT_WORK.test(k) && typed(v)) && !daily.uploaded.length) return null;
+  // A file of that kind already on the job: the row keeps its Kind, nothing else, so Save doesn't file it as a note.
+  const hidden = (u) => (u.kind && !OTHER_KEPT.has(u.kind)) || (u.key.startsWith("other_") && isPrivate(u.key.slice(6)));
+  const keepsKind = (name) => name.startsWith("other_kind_") && daily.uploaded.some(u => u.key === `other_${row(name)}`);
+  const fields = Object.fromEntries(Object.entries(mayKeep("daily", draft)).filter(([name]) => row(name) === undefined || !isPrivate(row(name)) || keepsKind(name)));
+  if (!Object.entries(fields).some(([k, v]) => !NOT_WORK.test(k) && typed(v)) && !daily.uploaded.length) { typedOn = { slot: "", day: "" }; return null; }
+  if (!typedOn.day || typedOn.slot !== liveSlot("daily")) typedOn = { slot: liveSlot("daily"), day: localDay(new Date()) };
   const before = pickedUp("daily") || {};
   const j = jobOf(unesc(daily.on));
   const lines = linesOf(j), users = teamUsers();
@@ -55,9 +60,9 @@ function pack() {
   return {
     label: `a job record${j ? ` for ${unesc(j.name)}` : ""}`,
     data: {
-      job: unesc(daily.on), jobName: j ? unesc(j.name) : "", today: localDay(new Date()),
+      job: unesc(daily.on), jobName: j ? unesc(j.name) : "", today: typedOn.day,
       fields, marks: Object.fromEntries(Object.entries(formMarks.daily || {}).filter(([name]) => name in fields)),
-      checked: [...daily.checked], open: [...daily.open], rows: { ...daily.rows }, uploaded: daily.uploaded,
+      checked: [...daily.checked], open: [...daily.open], rows: { ...daily.rows }, uploaded: daily.uploaded.map(({ key, name, record_id, ...u }) => ({ key, record_id, name: hidden({ key, ...u }) ? "" : String(name || ""), ...(u.kind ? { kind: u.kind } : {}) })),
       files: [...new Set([...names, ...(before.filesLeft ? before.filesLeft() : [])])].slice(0, 50),
       words: { said: w.said, picks: w.picks, page: w.page, fixes: w.fixes, fresh: w.fresh },
       base, loose: before.loose || [],
@@ -112,12 +117,31 @@ export function dayAgainst(d, j, { today = localDay(new Date()), users = [] } = 
   if (!fields.date && d.today) fields.date = d.today;
   if (fields.date && d.today && d.today !== today) notes.push(`The date is ${fmtDate(fields.date)}. Change it if the record is for another day.`);
   const known = new Set(Object.keys(lines));
-  const picks = ((d.words || {}).picks || []).map(p => ({ ...p, candidates: (p.candidates || []).filter(c => known.has(c.line_id)) })).filter(p => p.candidates.length);
+  const picks = rowsOf(mapOf(d.words).picks).map(p => ({ ...p, candidates: rowsOf(p.candidates).filter(c => known.has(c.line_id)) })).filter(p => p.candidates.length);
   return { fields, marks, notes, loose, picks, open };
 }
 
+// Whether the entry can be put back at all: a wrong type throws (typed.js putBackSafely).
+function shape(d) {
+  [d.job, d.jobName, d.today].forEach(textOf);
+  [d.checked, d.open, d.files, d.loose].forEach(texts);
+  [d.fields, d.rows, d.words, d.base].forEach(mapOf);
+  if (Object.entries(d.marks || {}).some(([k, m]) => !mayKeep("daily", { [k]: "x" })[k] || mapOf(m) !== m)) mapOf(null);
+  for (const u of rowsOf(d.uploaded)) [u.key || null, u.record_id || null, u.name, u.kind].forEach(textOf);
+  const base = mapOf(d.base);
+  Object.values(mapOf(base.lines)).forEach(l => { mapOf(l); [l.what, l.unit].forEach(textOf); });
+  [base.cos, base.crew].forEach(m => Object.values(mapOf(m)).forEach(textOf));
+  const blank = blankWords(), w = mapOf(d.words);
+  for (const [k, v] of Object.entries(w)) if (v !== null && blank[k] !== null && blank[k] !== undefined && (typeof v !== typeof blank[k] || Array.isArray(v) !== Array.isArray(blank[k]))) mapOf(null);
+  texts(w.said);
+  rowsOf(w.picks).forEach(p => rowsOf(p.candidates));
+}
 function putBack(entry) {
+  return putBackSafely("daily", entry, () => fill(entry), () => { resetDaily(); delete formDraft.daily; delete formMarks.daily; });
+}
+function fill(entry) {
   const d = entry.data;
+  shape(d);
   const j = jobOf(d.job);
   const users = teamUsers();
   const now = dayAgainst(d, j, { users });
@@ -136,12 +160,18 @@ function putBack(entry) {
   // A finished job stays the one last used, so the page leaves the job to be picked (daily.js "gone").
   rememberDailyJob(d.job);
   daily.on = esc(d.job);
-  if (now.open) putBackSends("daily", entry.sends || []);
-  const lost = lostSave(entry);
-  if (lost) now.notes.unshift(lostNote(now.open ? lost : "look", now.open ? "the job's records" : `${esc(d.jobName || "the job")}'s records`));
-  const here = () => new Set([...Object.values(daily.files).flat().map(f => f.name), ...daily.uploaded.map(u => u.name)]);
+  typedOn = { slot: entry.slot, day: d.today || localDay(new Date()) };
+  if (now.open) putBackSends("daily", entry.sends);
+  // The rows of a file already up keep the kind it went up as.
+  for (const u of daily.uploaded) if (u.kind && /^other_\d+$/.test(u.key)) formDraft.daily[`other_kind_${u.key.slice(6)}`] ||= u.kind;
+  const up = daily.uploaded.length, maybe = entry.sends.some(s => s.lost);
+  if (maybe) now.notes.unshift("A file you added may be in the job's records already. Check there before you add it again.");
+  const here = () => new Set([...Object.values(daily.files).flat().map(f => f.name), ...daily.uploaded.map(u => u.name)].filter(Boolean));
   startTyped("daily", entry.slot, entry, {
-    at: entry.at, sends: entry.sends, notes: now.notes, loose: now.loose, left: d.left ? [TYPED_AGAIN] : [],
+    at: entry.at, notes: now.notes,
+    where: now.open ? "" : `${esc(d.jobName || "the job")}'s records`,
+    none: () => (daily.uploaded.length ? `Only ${daily.uploaded.length === 1 ? "the file" : `the ${daily.uploaded.length} files`} already uploaded ${daily.uploaded.length === 1 ? "is" : "are"} saved.` : up || maybe ? "The job record isn't saved yet." : ""),
+    loose: now.loose, left: d.left ? [TYPED_AGAIN] : [],
     filesLeft: () => { const have = here(); return (d.files || []).filter(n => !have.has(n)); },
     crew: users.length ? null : d,
   });
@@ -165,8 +195,7 @@ export function pickUpDay(last, openJobs) {
     files.set(before, daily.files);
     Object.assign(daily, { checked: new Set(), open: new Set(), photosDone: new Set(), rows: { co: 1, crew: 1 }, files: {}, uploaded: [] });
   } else if (hit && hit.slot === before) files.set(before, daily.files);
-  if (hit) putBack(hit);
-  else startTyped("daily", newSlot());
+  if (!hit || !putBack(hit)) startTyped("daily", newSlot());
   daily.slot = liveSlot("daily");
 }
 
@@ -174,16 +203,18 @@ export function typedDayHtml() {
   // With no job open there is no form to put it in: the words can still be read and copied.
   const words = state.jobs.some(j => !j.closed) ? [] : Object.entries(formDraft.daily || {}).filter(([k, v]) => WORDS.test(k) && typed(v)).map(([, v]) => v);
   const waiting = typedList("daily").filter(e => !isLive("daily", e.slot)).slice(0, 3);
-  return typedLineHtml("daily") + looseHtml("daily-words", words, "This is what you typed. Copy what you need:") + waiting.map(e => typedWaitingHtml(e, `a job record${e.data.jobName ? ` for ${esc(e.data.jobName)}` : ""} that isn't saved`)).join("");
+  return typedLineHtml("daily") + looseHtml("daily-words", words, "This is what you typed. Copy what you need:") + waiting.map(e => typedWaitingHtml(e, `a job record${e.data.jobName ? ` for ${esc(String(e.data.jobName))}` : ""}`)).join("");
 }
 
 keepsForm("daily", {
   pack,
+  moved: (slot) => { daily.slot = typedOn.slot = slot; },
+  saves: (path) => /^\/api\/jobs\/[^/]+\/daily-record$/.test(path),   // the job may be changed after a lost answer: still that save
   // The one on the page, if anything is typed in it, is kept as it is and waits its turn.
   open: (entry) => {
-    rememberDailyJob(entry.data.job);
+    rememberDailyJob(String(entry.data.job || ""));
     nav("daily");
-    if (!isLive("daily", entry.slot)) { clearLeft(); putBack(entry); daily.slot = entry.slot; render(); }
+    if (!isLive("daily", entry.slot)) { clearLeft(); if (!putBack(entry)) startTyped("daily", newSlot()); daily.slot = liveSlot("daily"); render(); }
   },
   startOver: () => { resetDaily(); clearForm("daily"); },
 });

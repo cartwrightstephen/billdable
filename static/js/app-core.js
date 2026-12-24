@@ -351,7 +351,7 @@ export async function post(path, body = {}, opts = {}) {
   const emailsBefore = state ? state.email_log_total || 0 : 0;
   jobDetails = {};
   // A question asked before the real save (check_only) saves nothing, so it takes no id.
-  const send = body.check_only ? { headers: {}, over() {}, known() {}, done() {}, saved() {} }
+  const send = body.check_only ? { headers: {}, over() {}, known() {}, first() {}, done() {}, saved() {} }
     : sendOf(path, opts.formKey ? { form: opts.formKey } : { what: anchor && anchor.dataset ? { ...anchor.dataset } : { ...body, password: undefined } });
   const number = askNumber();
   let res;
@@ -371,13 +371,14 @@ export async function post(path, body = {}, opts = {}) {
   send.over();
   if (noAnswer(res, data)) { unsure(); return; }
   setNetBanner(false);
-  if (res.status < 500 && !res.ok) send.known();
+  // Only a 409 comes from trying the save itself: a try before it, under the same id, isn't in either.
+  if (res.status < 500 && !res.ok && !data.first_saved && !data.still_saving) send.known(res.status === 409);
   if (res.status === 401) {
     signedOut(data);
     return;
   }
   if (res.status === 409 && data.first_saved) {   // changed after a save with no answer, which did save
-    send.done();
+    send.first();
     await load();   // the first version shows before they decide about this one
   }
   if (res.status === 409) {
