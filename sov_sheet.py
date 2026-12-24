@@ -1054,7 +1054,7 @@ def _price_of(events: list[dict[str, Any]], cols: dict[str, list[int]], names: l
     it can't be told or ""), by the total under it. A total that fits is put as the row's own value, so
     it is checked like any other."""
     c = cols["rate"][0]
-    bare = not given and bool(_BARE.fullmatch(_bare_words(names[c])))
+    bare = not given and bool(_BARE.fullmatch(_bare_words(names[c]))) and not _for_one(names[c])
     column = _letter_list([c], names)
     extended = plain = 0
     fits = whole = other = False

@@ -894,6 +894,7 @@ class FifthLookTests(unittest.TestCase):
             out = self.read(*rows)
             self.assertTrue(out.get("ask") or out["total_cents"] == 910_000 and "price of one" in self.said(out), (name, out))
             self.assertTrue(self.read(*([r[0], r[1], r[4]] for r in rows)).get("ask"), (name, "with no quantity it can't be told"))
+            self.assertTrue(self.read(*rows, ["", "Total", "", "", 105]).get("ask"), (name, "a total of the prices alone"))
         for name in ("Contract Amount (per Agreement)", "Scheduled Value"):
             out = self.read(["Item", "Description", "Qty", "Unit", name], ["1", "Pipe", 100, "LF", 8500], ["2", "Curb", 30, "LF", 600])
             self.assertEqual(out["total_cents"], 910_000, name)
