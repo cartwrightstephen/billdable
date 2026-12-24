@@ -30,6 +30,7 @@ export function boot(checkLink) { return page.boot(checkLink); }
 
 let actionEl = null;      // the button whose action is running: a refusal is shown under it
 export function setActionEl(el) { actionEl = el; }
+export const tapped = () => actionEl;
 
 // Run a tapped button's action: ACTIONS[name](el, el.dataset.id, event). While it is still
 // waiting on the server, another tap on the same button (same action and data) does nothing, so
@@ -486,6 +487,13 @@ function unsure(what = "") {
 // A refusal the caller held back (opts.ownRefusal) and now shows, as post() would have.
 export function showRefused(data, anchor = actionEl) { showRefusal(anchor, data || {}); }
 
+// A button drawn again since it was tapped: the one with the same data (data-seen aside, which each save moves on), else
+// the one for the same record and job. Never another job's, or another row's of the same job.
+export function sameButton(was, now) {
+  const alike = (b, keys) => keys.every(k => (b.dataset[k] || "") === (was.dataset[k] || ""));
+  return now.find(b => alike(b, Object.keys(was.dataset).filter(k => k !== "seen"))) || now.find(b => alike(b, ["id", "job", "key", "waiver", "record"])) || null;
+}
+
 // Why an action was refused, in a card right under the button that was tapped (or the row or
 // bar it sits in), scrolled into view, with a link to the page that fixes it when the server
 // names one. Without a button on the page it falls back to a toast.
@@ -495,8 +503,7 @@ function showRefusal(anchor, data) {
   const lines = (Array.isArray(data.blockers) ? data.blockers : []).map(String).filter(b => b && b !== message);
   const link = refusalLink(data.action);
   if (anchor && !anchor.isConnected && anchor.dataset && anchor.dataset.action) {
-    const sel = `[data-action="${CSS.escape(anchor.dataset.action)}"]${anchor.dataset.id ? `[data-id="${CSS.escape(anchor.dataset.id)}"]` : ""}`;
-    anchor = document.querySelector(sel);
+    anchor = sameButton(anchor, [...document.querySelectorAll(`[data-action="${CSS.escape(anchor.dataset.action)}"]`)]);
   }
   if (!anchor || !anchor.isConnected) {
     toast([message, ...lines].join(" "), refusalToastAction(link, nav));

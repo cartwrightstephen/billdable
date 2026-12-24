@@ -9,23 +9,26 @@
 import { esc, unesc, escDeep, fmtDate } from "../format.js";
 import { askConfirm } from "../dom.js";
 import { postUnlessWaiverOut } from "./waiversigned.js";
-import { field, formErrorLine, formValues, clearForm, tickBox, keptFileInput, chosenFile, stillOn, draftValue } from "../forms.js";
+import { field, formErrorLine, formValues, clearForm, formDraft, tickBox, keptFileInput, chosenFile, stillOn, draftValue } from "../forms.js";
 import { readJson, sendFile, setNetBanner, ALREADY } from "../net.js";
-import { state, me, currentView, onSessionEnd } from "../state.js";
-import { post, runAction, render, toast, can, moreDetails, dayHeader, TRY_AGAIN } from "../app-core.js";
+import { state, me, currentView, formOpen, onSessionEnd } from "../state.js";
+import { post, runAction, render, toast, can, moreDetails, dayHeader, tapped, showRefused, TRY_AGAIN } from "../app-core.js";
 
 let data = null;        // GET /api/compliance, escaped (escDeep)
 let loadedFor = null;   // the state it was asked for: a change answers with a new state, so it is asked again
-let asking = false;
+let asking = null;      // the one on its way
 let sent = 0, had = 0;  // the saves made here, numbered as they were tapped, and the last one whose answer is in data
 let failedAt = 0;       // when it last couldn't be loaded, 0 once it was: the page offers Try again
 
-onSessionEnd(() => { data = null; loadedFor = null; failedAt = 0; });
+onSessionEnd(() => { data = null; loadedFor = null; failedAt = 0; shown.clear(); });
 const RETRY_MS = 2000;   // a redraw this soon after a failure doesn't ask again; coming back to the page does
 
 export async function loadCompliance(force = false) {
-  if (asking || !me || (!force && (loadedFor === state || Date.now() - failedAt < RETRY_MS))) return;
-  asking = true;
+  if (!me || (!force && (asking || loadedFor === state || Date.now() - failedAt < RETRY_MS))) return;
+  if (asking) { await asking; if (loadedFor === state) return; }   // it may have been asked before the change
+  await (asking = ask());
+}
+async function ask() {
   let ok = false;
   const asked = state;
   try {
@@ -38,14 +41,19 @@ export async function loadCompliance(force = false) {
       if (currentView === "compliance" || currentView === "payapp-detail") render();
     }
   } catch (_) { setNetBanner(true); }
-  finally { asking = false; }
+  finally { asking = null; }
   if (!ok) { failedAt = Date.now(); if (currentView === "compliance") render(); }
 }
 
 // Every change made here: its answer carries the page's data (took). One that comes after a later change's
 // answer doesn't have that one in it, so the page asks again. What may follow the save is post's (app-core.js).
 async function save(path, body, opts, how = post) {
-  const n = ++sent, r = await how(path, body, opts);
+  const n = ++sent, anchor = opts && opts.anchor || tapped(), here = stillOn(), r = await how(path, body, { ...opts, ownRefusal: true });
+  if (r && r.status === 409 && r.mine && !r.asked) {
+    // A try before this one was saved: the page is read again first, as drawing it would take the reason away.
+    if (r.data.first_saved) { await loadCompliance(true); if (opts && opts.first && here()) { opts.first(); render(); } }
+    if (here() && !(opts && opts.formKey && Object.keys(r.data.fields || {}).length)) showRefused(r.data, anchor);
+  }
   if (!r || !r.ok) return r;
   if (n > had) { had = n; took(r.data); render(); } else await loadCompliance(true);
   return r;
@@ -89,9 +97,18 @@ function jobOptions(blank) {
 // A DBE certification: 49 CFR 26.111 has every firm rechecked, so the paper on file doesn't settle it.
 function checkHtml(d, edit) {
   const f = `cdoc-check-${d.id}`;
-  return `<div class="sub">Every DBE firm is being rechecked (49 CFR 26.111). Certifiers are due to finish by Dec 24, 2026, and some may have more time. Ask yours whether the recheck is done and the firm is still certified.</div>
-    ${edit ? `<div class="compliance-check" data-form-key="${f}">${field({ form: f, name: "checked_on", id: `${f}-on`, label: "Day the certifier confirmed it", type: "date" })}
-      <button class="btn small secondary" data-action="compliance-doc-checked" data-id="${d.id}">Still certified</button></div>` : ""}`;
+  return `${d.checked_on ? "" : `<div class="sub">Every DBE firm is being rechecked (49 CFR 26.111). Certifiers are due to finish by Dec 24, 2026, and some may have more time. Ask yours whether the recheck is done and the firm is still certified.</div>`}
+    ${edit ? `<div class="compliance-check" data-form-key="${f}">${field({ form: f, name: "checked_on", id: `${f}-on`, label: "Day the certifier confirmed it", type: "date", value: unesc(d.checked_on || "") })}
+      <button class="btn small secondary" data-action="compliance-doc-checked" data-id="${d.id}">${d.checked_on ? "Save" : "Still certified"}</button>${d.checked_on ? `
+      <button class="btn small secondary" data-action="toggle-form" data-form="${f}">Cancel</button>` : ""}</div>` : ""}`;
+}
+
+// Once it is confirmed: the day, by whom, and the way to correct it or take it back.
+function checkedHtml(d, edit) {
+  const f = `cdoc-check-${d.id}`, holder = `the check of ${d.type_label}${d.issuer ? `, ${d.issuer}` : ""}`;
+  return `<div class="sub">Confirmed with the certifier ${fmtDate(d.checked_on)}${d.checked_by ? `, ${d.checked_by}` : ""}</div>${!edit ? "" : formOpen[f] ? checkHtml(d, edit)
+    : `<div class="form-inline" data-form-key="undo-${f}"><button class="btn small secondary" data-action="toggle-form" data-form="${f}" aria-label="Change ${holder}">Change</button>
+      <button class="btn small secondary" data-action="compliance-doc-unchecked" data-id="${d.id}" aria-label="Undo ${holder}">Undo</button></div>`}`;
 }
 
 function docRow(d, edit) {
@@ -105,7 +122,7 @@ function docRow(d, edit) {
     <td><strong>${d.type_label}</strong>${d.sensitive ? ` <span class="pill">Private</span>` : ""}${d.payer ? `<div class="sub">For ${d.payer}${d.additional_insured ? ", additional insured" : ""}</div>` : ""}${who ? `<div class="sub">${who}</div>` : ""}${d.number ? `<div class="sub">No. ${d.number}</div>` : ""}</td>
     <td>${d.effective_on ? fmtDate(d.effective_on) : "—"}</td>
     <td>${d.expires_on ? fmtDate(d.expires_on) : "—"}</td>
-    <td>${pill(DOC_PILL, d.status, d.status === "expiring" ? days : "")}${d.checked_on ? `<div class="sub">Confirmed with the certifier ${fmtDate(d.checked_on)}${d.checked_by ? `, ${d.checked_by}` : ""}</div>` : ""}${d.status === "needs_check" ? checkHtml(d, edit) : ""}</td>
+    <td>${pill(DOC_PILL, d.status, d.status === "expiring" ? days : "")}${d.checked_on ? checkedHtml(d, edit) : ""}${d.status === "needs_check" ? checkHtml(d, edit) : ""}</td>
     <td>${fileLink}${edit ? `<div class="compliance-upload" data-form-key="cfile-${d.id}">${keptFileInput({ name: "file", id: `cdoc-file-${d.id}`, attrs: `aria-label="File for ${d.type_label}" accept=".pdf,.png,.jpg,.jpeg,.heic,.doc,.docx"` })}
       <button class="btn small secondary" data-action="compliance-upload" data-id="${d.id}">${d.file_id ? "Replace file" : "Upload file"}</button>
       <button class="btn small secondary" data-action="compliance-delete-doc" data-id="${d.id}">Delete</button></div>` : ""}</td>
@@ -246,10 +263,22 @@ function laterWorkHtml(j, edit) {
     ${e ? `<p><strong>Before the later visit, the lien was to be filed by ${fmtDate(e.file_by)}</strong> (last work ${fmtDate(e.last_on)}). File by that day if you can.</p>` : ""}</div>`;
 }
 
+// What each box of a job's form was showing when something was typed in it, and which save of the answers that was
+// (turn). Kept while anything is typed: the page is drawn again with newer answers (another row saved, one lost), and a
+// save says what the person was looking at, so the same tap again is the same save.
+const shown = new Map();
+const BOXES = ["state", "tier", "owner", "first_furnished_on", "last_furnished_on", "noc_filed_on", "contest_received_on", "waiver_signed_on"];
+function noteShown(f, saved) {
+  const was = shown.get(f), typed = formDraft[f] || {}, now = { turn: was && Object.keys(typed).length ? was.turn : saved.turn || 0 };
+  for (const k of BOXES) now[k] = was && typed[k] != null ? was[k] : unesc(saved[k] || "");
+  shown.set(f, now);
+}
+
 export function jobLienCard(j, edit) {
   const f = `lien-${j.job_id}`;
   const i = j.inputs || {};
   const saved = j.saved || {};
+  noteShown(f, saved);
   const dueSoon = (j.deadlines || []).filter(r => r.status === "due_soon").length;
   const lastWords = { saved: "typed in", job_record: "the latest job record", work_done: "the day the work was marked done" }[j.last_from] || "";
   const form = edit ? `<div data-form-key="${f}">${formErrorLine(f)}<div class="form-grid">
@@ -305,18 +334,24 @@ export function waiverBox(typed, shown) {
 
 // seen: which save of these answers the page was showing, so the same tap after they changed is another save, not the
 // one before sent again (sends.js).
+const checksOf = (el) => (data.docs || []).find(d => d.id === el.dataset.id)?.checks || 0;   // how many times it was confirmed or taken back
 const savedOf = (el) => (data.jobs || []).find(x => x.job_id === unesc(el.dataset.job))?.saved || {};
 const liensAt = (el) => `/api/compliance/liens/${encodeURIComponent(unesc(el.dataset.job))}`;
-// Save dates: the form's boxes, whole.
+// Save dates: only the boxes that were changed, each with what it was showing (was), so nothing someone else saved
+// since goes blank, and the server can refuse a box changed on both sides (compliance.py _merge).
+export function lienBody(typed, was) {
+  const changed = BOXES.filter(k => k !== "waiver_signed_on" && k in typed && typed[k] !== was[k]), pick = (from) => Object.fromEntries(changed.map(k => [k, from[k]]));
+  return { seen: was.turn, ...pick(typed), was: pick(was), ...waiverBox(typed, was.waiver_signed_on) };
+}
 function saveLiens(el) {
-  const key = `lien-${unesc(el.dataset.job)}`, saved = savedOf(el), typed = formValues(key);
-  const body = { seen: saved.turn || 0 };
-  for (const k of ["state", "tier", "owner", "first_furnished_on", "last_furnished_on", "noc_filed_on", "contest_received_on"]) body[k] = k in typed ? typed[k] : unesc(saved[k] || "");
-  return save(liensAt(el), { ...body, ...waiverBox(typed, unesc(saved.waiver_signed_on || "")) }, { formKey: key }, postUnlessWaiverOut);
+  const key = `lien-${unesc(el.dataset.job)}`;
+  // Its first try was saved: the waiver in the box is in, so the box and "another waiver" start over. Other dates typed stay.
+  const first = () => { for (const k of ["waiver_signed_on", "waiver_another"]) if (formDraft[key]) delete formDraft[key][k]; shown.delete(key); };
+  return save(liensAt(el), lienBody(formValues(key), shown.get(key)), { formKey: key, anchor: el, first }, postUnlessWaiverOut);
 }
 // One row's button, or one step of the bond checklist: only that goes (row: the server keeps all else as it is saved),
 // so what is typed in the boxes below stays typed, and two rows marked one after the other are both kept.
-const saveRow = (el, change) => save(liensAt(el), { row: true, seen: savedOf(el).turn || 0, ...change }, { formKey: el.closest("[data-form-key]").dataset.formKey });
+const saveRow = (el, change) => save(liensAt(el), { row: true, seen: savedOf(el).turn || 0, ...change }, { anchor: el, formKey: el.closest("[data-form-key]").dataset.formKey });
 const mark = (el, change) => saveRow(el, el.dataset.waiver ? { affidavit: { waiver: unesc(el.dataset.waiver), ...change } } : { mark: { key: unesc(el.dataset.key), ...change } });
 
 // A step ticked on the bond checklist. A change, not a data-action: that click is taken over, and the tick with it.
@@ -379,8 +414,9 @@ export const actions = {
   },
   "compliance-doc-checked": async (el) => {
     const f = `cdoc-check-${el.dataset.id}`;
-    await save(`/api/compliance/docs/${encodeURIComponent(unesc(el.dataset.id))}/checked`, formValues(f), { formKey: f });
+    await save(`/api/compliance/docs/${encodeURIComponent(unesc(el.dataset.id))}/checked`, { ...formValues(f), seen: checksOf(el) }, { formKey: f, close: f, anchor: el });
   },
+  "compliance-doc-unchecked": (el) => save(`/api/compliance/docs/${encodeURIComponent(unesc(el.dataset.id))}/checked`, { undo: true, seen: checksOf(el) }, { anchor: el, formKey: `undo-cdoc-check-${el.dataset.id}` }),
   "compliance-lien-save": (el) => saveLiens(el),
   "compliance-later-work": (el) => saveRow(el, { later_work: { [unesc(el.dataset.record)]: el.dataset.as } }),
   "compliance-waiver-ended": (el) => mark(el, { ended: !el.dataset.back }),

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 
 const PW = "smoke test password";
 const NAMES = ["Oak Kitchen", "Birch Porch", "Cedar Den", "Dune Loft"];   // the last one holds retainage
-const ONCE = ["sign", "send", "pullback", "revise", "nowaiver", "waiverreplaced", "waiverreturned", "affidavit", "affidavitundo", "lienrow", "bond", "dbecheck"];   // done once: there is no second one to type
+const ONCE = ["sign", "send", "pullback", "revise", "nowaiver", "waiverreplaced", "waiverreturned", "affidavit", "affidavitundo", "lienrow", "bond", "dbecheck", "dbeundo"];   // done once: there is no second one to type
 const today = () => new Date().toLocaleDateString("en-CA");
 
 export async function savesSteps({ browser, BASE, step: plain, errors }, names) {
@@ -136,6 +136,9 @@ export async function savesSteps({ browser, BASE, step: plain, errors }, names) 
       dbecheck: { at: ["compliance"], once: true, path: "/api/compliance/docs", fill: (n) => ({ checked_on: date(n) }), save: '[data-action="compliance-doc-checked"]',
         ready: async function () { doc = (await ok("/api/compliance/docs", { type: "dbe", issuer: `Certifier ${Date.now()}`, expires_on: "2027-06-30" })).doc_id; this.key = `cdoc-check-${doc}`; },
         count: async (n) => +((await ok("/api/compliance")).docs.find(d => d.id === doc).checked_on === date(n)) },
+      dbeundo: { at: ["compliance"], once: true, path: "/api/compliance/docs", fill: () => ({}), save: '[data-action="compliance-doc-unchecked"]',
+        ready: async function () { doc = (await ok("/api/compliance/docs", { type: "dbe", issuer: `Certifier ${Date.now()}`, expires_on: "2027-06-30" })).doc_id; await ok(`/api/compliance/docs/${doc}/checked`, { checked_on: date(1) }); this.key = `undo-cdoc-check-${doc}`; },
+        count: async () => +!(await ok("/api/compliance")).docs.find(d => d.id === doc).checked_on },
     };
   }
   table = {

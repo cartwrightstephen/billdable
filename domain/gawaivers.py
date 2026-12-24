@@ -222,6 +222,9 @@ def _versions(state: dict[str, Any], job: dict[str, Any], inv: dict[str, Any]) -
     """Each version that went: {n, day, went, starts: [(day, words)] for the waiver files it carried, files, at}."""
     from domain import went_words
     now = _waiver_files(job, inv.get("packet") or [], inv.get("extra_record_ids"), inv.get("excluded_file_ids"))
+    # One that went before what went was kept: any waiver of the job its email carried, wherever that is now.
+    # Not the draft as it is: a waiver taken off it, left out or replaced since is still with the client.
+    unkept = _waiver_files(job, inv.get("packet") or [], inv.get("extra_record_ids")) | _once_a_waiver(job, inv.get("packet") or [])
     revs, emails = inv.get("revisions") or [], _emails(state, job, "pay_app", inv)
     nth = {e.get("id"): i for i, e in enumerate(emails)}
 
@@ -233,15 +236,18 @@ def _versions(state: dict[str, Any], job: dict[str, Any], inv: dict[str, Any]) -
                 return n
         return len(revs) + 1
 
+    def files_of(v: dict[str, Any], went: dict[str, Any]) -> set[str]:
+        files = set(v["waiver_file_ids"]) if "waiver_file_ids" in v else now if v is inv else unkept
+        return files | (_kept(went) if "waivers" in went else unkept)
+
     out = []
     for n, v in enumerate(_gone(inv), 1):
-        files = set(v["waiver_file_ids"]) if "waiver_file_ids" in v else now
-        mine = [e for i, e in enumerate(emails) if version_of(i, e) == n and _went(e, files | _kept(e))]
-        carried = {f for e in mine for f in (files | _kept(e)) & set(e.get("attachments") or [])}
+        mine = [e for i, e in enumerate(emails) if version_of(i, e) == n and _went(e, files_of(v, e))]
+        carried = {f for e in mine for f in files_of(v, e) & set(e.get("attachments") or [])}
         starts, at = [(_sent_day(e), "sent") for e in mine], [str(e.get("at") or "") for e in mine]
         by_hand = v.get("submitted") or {}
-        if (files | _kept(by_hand)) & set(by_hand.get("file_ids") or []):
-            carried |= (files | _kept(by_hand)) & set(by_hand["file_ids"])
+        if files_of(v, by_hand) & set(by_hand.get("file_ids") or []):
+            carried |= files_of(v, by_hand) & set(by_hand["file_ids"])
             starts.append((_day(by_hand["on"]), went_words(v)))
             at.append(str(by_hand.get("at") or ""))
         starts += _signed_here(job, carried) + [s for w in (*mine, by_hand) for s in _kept_signed(w)]
@@ -251,34 +257,52 @@ def _versions(state: dict[str, Any], job: dict[str, Any], inv: dict[str, Any]) -
 
 
 def _once_a_waiver(job: dict[str, Any], packet: list[dict[str, Any]]) -> set[str]:
-    """For a request that went before its waivers were kept on it: the files of records that are, or were said
-    to be, waivers and are on no closeout item any more. One on another item now is that item's, not the final waiver."""
+    """For what went before its waivers were kept on it: the files of records that are, or were said to be,
+    waivers and are on no item of the packet any more. One on another item now is that item's, not a waiver that went."""
     from domain import _was_waiver, waiver_answer
     on = {a.get("record_id") for item in packet for a in item.get("attachments") or []}
     return {f for r in job.get("records", []) if r["id"] not in on and (_was_waiver(r) or waiver_answer(r) in {"conditional", "unconditional"}) for f in r.get("file_ids") or []}
 
 
 def _requests(state: dict[str, Any], job: dict[str, Any]) -> list[dict[str, Any]]:
-    """Each retainage request that carried the final waiver, first to last, as _versions; paid: the sum it
-    asked for has come in since."""
+    """Each retainage request that carried the final waiver, first to last, as _versions; asked: the sum it was
+    for, and base: the retainage in and credited when it went (_covered); again: the request it was sent again from."""
     from domain import _retainage_packet
     now = _waiver_files(job, _retainage_packet(job))
     before = now | _once_a_waiver(job, _retainage_packet(job))
-    out = []
-    for e in _emails(state, job, "retainage"):
+    out, total = [], _retainage_in(job)
+    emails = _emails(state, job, "retainage")
+    by_id = {e.get("id"): e for e in emails}
+    for e in emails:
         kept = e.get("waivers")
         files = _kept(e) | now if kept else before
         if not _went(e, files):
             continue
         carried = files & set(e.get("attachments") or [])
         asked = int(e.get("retainage_asked_cents") or job.get("retainage_asked_cents") or 0)
-        came, credited = _retainage_in(job, "" if kept else str(e["at"]))
-        if kept:
-            came, credited = came - int(kept.get("came") or 0), credited - int(kept.get("credited") or 0)
+        first = e
+        while first.get("resend_of") in by_id and by_id[first["resend_of"]] is not first:
+            first = by_id[first["resend_of"]]
+        since = _retainage_in(job, str(first.get("at") or ""))
+        base = (int(kept.get("came") or 0), int(kept.get("credited") or 0)) if kept else (total[0] - since[0], total[1] - since[1])
         out.append({"n": len(out) + 1, "id": f"e:{e.get('id')}", "day": _sent_day(e), "went": "sent", "files": carried, "at": str(e.get("at") or ""),
                     "starts": [(_sent_day(e), "sent"), *_signed_here(job, carried), *_kept_signed(e)],
-                    "paid": _paid_for(asked, came, credited) if asked else not _to_come(job)})
+                    "asked": asked, "base": base, "again": f"e:{first.get('id')}" if first is not e else ""})
     return out
+
+
+def _covered(job: dict[str, Any], w: dict[str, Any], at: tuple[int, int]) -> bool:
+    """Whether what a retainage waiver (_book) was given for had come in, with the retainage in and credited standing
+    at `at`: for each request the paper went with, the sum it asked for since; for one a person said was signed, what was still to come then."""
+    if w["asks"]:
+        came = at[0] - w["asks"][0][1][0]
+        # A request from before its sum was kept: any money in between means the later one is for other money.
+        return came > 0 and all(_paid_for(asked, came, at[0] - base[0] + at[1] - base[1] - came) for asked, base in w["asks"])
+    rec = w["rec"]
+    if rec.get("answer") != "yes" or not rec.get("held_cents"):
+        return False
+    base = (rec["came"], rec.get("credited", 0)) if "came" in rec else tuple(now - later for now, later in zip(_retainage_in(job), _retainage_in(job, str(rec.get("at") or ""))))
+    return _paid_for(rec["held_cents"], at[0] - base[0], at[1] - base[1])
 
 
 def _from_before(old: dict[str, Any], inv: dict[str, Any] | None, went: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -350,13 +374,14 @@ def _book(state: dict[str, Any], job: dict[str, Any], inv: dict[str, Any] | None
         return [], []   # its waivers are on the draft made in its place (_was)
     went = _versions(state, job, inv) if inv else _requests(state, job)
     recs = _records(job, inv, went)
-    book = [{"id": r["id"], "rec": r, "files": set(), "starts": [], "day": None, "went_words": "", "n": 0, "paid": None} for r in recs]
+    book = [{"id": r["id"], "rec": r, "files": set(), "starts": [], "day": None, "went_words": "", "n": 0, "asks": []} for r in recs]
     by_id = {w["id"]: w for w in book}
 
     def is_same(w: dict[str, Any], v: dict[str, Any], mine: dict[str, Any] | None) -> bool:
         """The waiver this version carried had gone already: the same files, on one still out when it went,
-        and nothing said of another."""
-        if not w["files"] or not v["files"] <= w["files"] or w is mine or (w["rec"].get("ended") and v["n"] > int(w["rec"]["ended"].get("through") or 0)):
+        and nothing said of another. A request after the money it was given for had come in is for other money (its base:
+        what had come in when it went, not what is in now)."""
+        if not w["files"] or not v["files"] <= w["files"] or w is mine or (w["rec"].get("ended") and v["n"] > int(w["rec"]["ended"].get("through") or 0)) or not inv and _covered(job, w, v["base"]):
             return False
         said = (mine or {}).get("rec") or {}
         return said.get("answer") != "yes" or said.get("dated_on", "") in {"", w["rec"].get("dated_on") or ""} and not said.get("ended") and not said.get("filed")
@@ -366,10 +391,12 @@ def _book(state: dict[str, Any], job: dict[str, Any], inv: dict[str, Any] | None
         mine = by_id.get(key)
         if not inv and v["files"] and not mine:   # a request that carried the waiver already said to be signed
             mine = next((w for w in book if w["rec"].get("answer") == "yes" and not w["files"] and not w["rec"].get("replaces")
-                         and (not w["rec"].get("ended") or v["n"] <= int(w["rec"]["ended"].get("through") or 0))), None)
+                         and (not w["rec"].get("ended") or v["n"] <= int(w["rec"]["ended"].get("through") or 0)) and not _covered(job, w, v["base"])), None)
         if v["files"]:
             same = next((w for w in book if is_same(w, v, mine)), None)
             if same:
+                if not inv and not v["again"]:
+                    same["asks"].append((v["asked"], v["base"]))   # out until what it was asked with again has come in too
                 if mine and mine["rec"].get("answer") == "yes":
                     mine["same_as"] = same["id"]
                     same["starts"] += [(d, words) for d, words in ((_day(mine["rec"].get("signed_on")), "signed"),) if d]
@@ -377,10 +404,12 @@ def _book(state: dict[str, Any], job: dict[str, Any], inv: dict[str, Any] | None
         if not mine:
             if not v["files"]:
                 continue
-            mine = {"id": key, "rec": {"id": key, "answer": ""}, "starts": []}
+            mine = {"id": key, "rec": {"id": key, "answer": ""}, "starts": [], "asks": []}
             book.append(mine)
             by_id[key] = mine
-        mine.update(files=v["files"], day=v["day"], went_words=v["went"], n=v["n"], paid=v.get("paid"))
+        mine.update(files=v["files"], day=v["day"], went_words=v["went"], n=v["n"])
+        if not inv:
+            mine["asks"].append((v["asked"], v["base"]))
         mine["starts"] += v["starts"]
     first = went[0] if went else {}
     earlier = _book(state, job, None)[0] if inv and inv.get("retainage_release") else []   # the same paper may have gone with the request
@@ -394,11 +423,9 @@ def _book(state: dict[str, Any], job: dict[str, Any], inv: dict[str, Any] | None
         if inv:
             out = out and _counts(inv) and (w["id"][:1] == "x" or w["n"] > 0)
         else:
-            paid = w["paid"]
-            if paid is None:
-                came, credited = _retainage_in(job, "" if "came" in rec else str(rec.get("at") or ""))
-                paid = _paid_for(rec["held_cents"], came - rec.get("came", 0), credited - rec.get("credited", 0)) if rec.get("held_cents") else not _to_come(job)
-            out = out and not paid
+            known = all(asked for asked, _ in w["asks"]) if w["asks"] else rec.get("held_cents")   # the sum it was given for
+            w["paid"] = _covered(job, w, _retainage_in(job)) if known else not _to_come(job)
+            out = out and not w["paid"]
         if rec.get("answer") == "yes":
             dates = [(d, words) for d, words in ((_day(rec.get("dated_on")), "dated"), (_day(rec.get("signed_on")), "signed")) if d]
             if rec.get("replaces"):
@@ -605,6 +632,11 @@ def waiver_signed_view(state: dict[str, Any], job: dict[str, Any], out: dict[str
         elif book:   # a draft with an answer already, before it goes
             inv["waiver_list"] = listed(book)
     book, _ = _book(state, job, None)
+    # Said before the next request goes: the final waiver on file went with one that was paid.
+    from domain import _retainage_packet
+    files = _waiver_files(job, _retainage_packet(job)) if _to_come(job) > 0 else set()
+    again = next((w for w in reversed(book) if files and files <= w["files"]), None)
+    out["retainage_waiver_again"] = _day_words(again["day"]) if again and again["paid"] and not again["rec"].get("ended") else ""
     out.update(waiver_georgia=True, retainage_waiver_list=listed(book), retainage_waiver_out=any(w["live"] for w in book), retainage_waiver_owed=_to_come(job) > 0)
 
 

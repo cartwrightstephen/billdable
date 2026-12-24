@@ -3,6 +3,7 @@ moment it goes, and only a person's answer, payment in full or a filed affidavit
 done to the job leaves it, or says so first and waits for a yes. The random histories hold every action
 against a small list kept by hand, on a finished job with its retainage held."""
 
+import contextlib
 import copy
 import json
 import random
@@ -22,7 +23,7 @@ import jobowner
 import waiver_form
 from test_accounts import ServerCase
 from test_georgia_rules import D, GA, clock, on_paper, ready, said
-from test_ga_waiver_records import KEY, submit_again, table
+from test_ga_waiver_records import older, submit_again, table, ticking
 from test_r2_ga_last_money import new_job, new_state, retainage_job
 from test_round1_payapp import signed_co
 from waiver_help import signed_waiver
@@ -48,6 +49,22 @@ def ask(state, job, on, legacy=False):
     if legacy:
         mail.pop("waivers", None)   # one sent before what went was kept on it
     return mail
+
+
+@contextlib.contextmanager
+def clock_going():
+    """The server's clock, an hour on for each at(n) and a second on each time it is read: what came first is known."""
+    from datetime import datetime, timezone
+    base, n = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=2), [0, 0]
+
+    def at(hours):
+        n[0], n[1] = hours, 0
+
+    def now():
+        n[1] += 1
+        return (base + timedelta(hours=n[0], seconds=n[1])).isoformat()
+    with mock.patch.object(domain, "utcnow", side_effect=now):
+        yield at
 
 
 def attach(state, job, label="Corrected"):
@@ -156,7 +173,105 @@ class Retainage(unittest.TestCase):
         self.assertEqual(starts(state, job), [])
 
 
+    def more_work(self, state, job):
+        """A $3,000 change order after the retainage was paid: billed and paid, $300 of retainage held for it."""
+        signed_co(state, job, 300_000)
+        domain.draft_invoice(state, job["id"], "Owner")
+        inv = next(i for i in reversed(job["invoices"]) if i["status"] in domain.DRAFT_STATUSES)
+        submit(state, job, inv)
+        domain.match_payment(state, job["id"], inv["amount_cents"], "co", invoice_id=inv["id"])
+
+    def test_the_same_final_waiver_sent_again_after_it_was_paid_has_days_of_its_own(self):
+        for legacy in (False, True):
+            with clock_going() as at:
+                state, job = retainage_job()
+                first = ask(state, job, "2026-09-08", legacy)
+                at(2)
+                domain.record_retainage_payment(state, job["id"], 100_000, "all")
+                at(3)
+                self.assertEqual(starts(state, job), [])
+                # Sent again to someone else once it is paid: the same request, no days.
+                state["email_log"].append({**copy.deepcopy(first), "id": "eml-again", "at": domain.utcnow(), "day": "2026-10-01", "resend_of": first["id"]})
+                self.assertEqual(starts(state, job), [], f"legacy {legacy}: a resend")
+                self.more_work(state, job)
+                self.assertTrue(domain.job_view(state, job)["retainage_waiver_again"], "said before it goes")
+                at(4)
+                ask(state, job, "2026-10-13", legacy)
+                self.assertEqual(starts(state, job), ["2026-10-13"], f"legacy {legacy}")
+                self.assertTrue(domain.job_view(state, job)["retainage_waiver_out"])
+                domain.record_retainage_payment(state, job["id"], 30_000, "rest")
+                self.assertEqual(starts(state, job), [])
+
+    def test_one_said_to_be_signed_and_paid_lends_its_day_to_no_later_request(self):
+        with clock_going() as at:
+            state, job = retainage_job()
+            said(state, job, "retainage", answer="yes", kind="final", dated_on="2026-09-08")
+            at(2)
+            domain.record_retainage_payment(state, job["id"], 100_000, "all")
+            at(3)
+            self.assertEqual(starts(state, job), [])
+            self.more_work(state, job)
+            ask(state, job, "2026-10-13")
+            self.assertEqual(starts(state, job), ["2026-10-13"])
+
+    def test_the_same_waiver_asked_with_for_more_before_it_was_paid_is_out_until_both_are(self):
+        for legacy in (False, True):
+            with clock_going() as at:
+                state, job = retainage_job()
+                ask(state, job, "2026-09-08", legacy)
+                self.assertFalse(domain.job_view(state, job)["retainage_waiver_again"])
+                at(2)
+                self.more_work(state, job)
+                ask(state, job, "2026-10-13", legacy)
+                self.assertEqual(starts(state, job), ["2026-09-08"])
+                at(3)
+                domain.record_retainage_payment(state, job["id"], 100_000, "first")
+                self.assertEqual(starts(state, job), ["2026-09-08"], f"legacy {legacy}: it went for $1,300 too")
+                domain.record_retainage_payment(state, job["id"], 30_000, "rest")
+                self.assertEqual(starts(state, job), [])
+
+
 class PayApps(unittest.TestCase):
+    def revised_before(self):
+        """Revised in the version before this one: nothing kept of the waiver that went with version 1."""
+        from test_r2_ga_last_money import pay_app_with_waiver
+        with clock_going() as at:
+            state, job, inv = pay_app_with_waiver()
+            at(1)
+            domain.revise_sent_pay_app(state, job["id"], inv["id"], "Wrong quantity", "Pat")
+        older(state)
+        self.assertEqual(len(starts(state, job)), 1)
+        return state, job, inv, next(r for r in job["records"] if r["kind"] == "waiver")
+
+    def test_one_revised_before_this_version_keeps_the_waiver_that_went(self):
+        state, job, inv, rec = self.revised_before()
+        day = starts(state, job)
+        domain.change_payapp_attachments(state, job["id"], inv["id"], "exclude_file", rec["file_ids"][0])
+        self.assertEqual(starts(state, job), day, "Leave out")
+        domain.change_payapp_attachments(state, job["id"], inv["id"], "include_file", rec["file_ids"][0])
+        domain.change_payapp_attachments(state, job["id"], inv["id"], "remove_record", rec["id"])
+        self.assertEqual(starts(state, job), day, "Remove")
+        new = signed_waiver(state, job["id"], "conditional_progress", "Waiver B")
+        domain.change_payapp_attachments(state, job["id"], inv["id"], "add_record", new["id"])
+        domain.answer_waiver_question(state, job["id"], new["id"], "conditional", "Owner")
+        self.assertEqual(starts(state, job), day, "replaced, not sent")
+        approve_help.approve_and_send(state, job["id"], "Owner")
+        self.assertEqual([c["ref"] for c in domain.ga_waiver_clocks(state, job)], [f"{inv['id']}:v1", f"{inv['id']}:v2"])
+        older(state)
+        self.assertEqual([c["ref"] for c in domain.ga_waiver_clocks(state, job)], [f"{inv['id']}:v1", f"{inv['id']}:v2"], "all of it by the version before")
+
+    def test_one_on_its_waiver_item_revised_before_keeps_it_too(self):
+        state, job, inv, rec = self.revised_before()
+        day = starts(state, job)
+        domain.change_payapp_attachments(state, job["id"], inv["id"], "remove_record", rec["id"])
+        inv["packet"].append({"id": "pk-w", "key": "conditional_waiver", "label": "Conditional waiver", "present": True, "required": False, "attachments": [{"record_id": rec["id"], "name": rec["label"]}]})
+        self.assertTrue(domain.is_waiver_item(inv["packet"][-1]))
+        self.assertEqual(starts(state, job), day)
+        domain.change_payapp_attachments(state, job["id"], inv["id"], "exclude_file", rec["file_ids"][0])
+        self.assertEqual(starts(state, job), day, "Leave out")
+        domain.detach_packet_item(state, job["id"], "pk-w", "Owner")
+        self.assertEqual(starts(state, job), day, "Remove")
+
     def test_a_revised_draft_made_again_keeps_the_waiver_and_what_was_said_once(self):
         from test_r2_ga_last_money import pay_app_with_waiver
         state, job, inv = pay_app_with_waiver()
@@ -276,6 +391,116 @@ class TypedWaivers(unittest.TestCase):
         self.assertEqual(dates(), ["2026-10-10"])
 
 
+    def test_one_cleared_then_typed_again_leaves_the_others(self):
+        self.state, self.job, _ = on_paper(answer="no")
+        dates = lambda: starts(self.state, self.job, "typed")
+        self.put(waiver_signed_on="2026-10-01", waiver_was="")
+        self.put(waiver_signed_on="2026-10-02", waiver_was="2026-10-01")
+        self.assertEqual(dates(), ["2026-10-02"], "an ordinary correction")
+        self.put(waiver_signed_on="2026-12-05", waiver_was="2026-10-02", waiver_another=True)
+        self.put(waiver_signed_on="", waiver_was="2026-12-05")
+        self.assertEqual(dates(), ["2026-10-02"])
+        self.put(waiver_signed_on="2026-12-07", waiver_was="")
+        self.assertEqual(dates(), ["2026-10-02", "2026-12-07"])
+
+    def test_one_whose_affidavit_was_undone_after_the_box_was_cleared_is_left(self):
+        self.state, self.job, _ = on_paper(answer="no")
+        self.put(waiver_signed_on="2026-10-01", waiver_was="")
+        self.put(row=True, affidavit={"waiver": "typed:t1", "filed_on": "2026-12-02"})
+        self.put(waiver_signed_on="", waiver_was="2026-10-01")
+        self.put(row=True, affidavit={"waiver": "typed:t1", "undo": True})
+        self.put(waiver_signed_on="2026-12-07", waiver_was="")
+        self.assertEqual(starts(self.state, self.job, "typed"), ["2026-10-01", "2026-12-07"])
+
+    def test_another_with_the_same_date_is_asked_about(self):
+        self.state, self.job, _ = on_paper(answer="no")
+        self.put(waiver_signed_on="2026-10-01", waiver_was="")
+        for body in ({"waiver_signed_on": "2026-10-01", "waiver_was": "2026-10-01", "waiver_another": True},):
+            with self.assertRaises(domain.GateError) as e:
+                self.put(**body)
+            self.assertTrue(e.exception.extra["waiver_same"])
+            self.assertIn("Oct 1, 2026", str(e.exception))
+            self.put(**body, waiver_same_ok=True)
+        self.assertEqual(starts(self.state, self.job, "typed"), ["2026-10-01", "2026-10-01"])
+        self.put(row=True, affidavit={"waiver": "typed:t1", "ended": True})
+        self.put(row=True, affidavit={"waiver": "typed:t2", "ended": True})
+        self.put(waiver_signed_on="2026-10-01", waiver_was="2026-10-01", waiver_another=True)   # none like it is out
+
+
+class SaveDates(unittest.TestCase):
+    """Save dates: only the boxes sent change, and one changed on both sides is refused."""
+    ALL = {"state": "GA", "tier": "contractor", "owner": "public", "first_furnished_on": "2026-03-01", "last_furnished_on": "2026-11-01",
+           "noc_filed_on": "2026-03-05", "contest_received_on": "2026-12-01"}
+
+    def setUp(self):
+        self.state, self.job, _ = on_paper(answer="no")
+        self.put(**self.ALL)
+
+    def put(self, **body):
+        compliance.set_job_liens(self.state, self.job["id"], body, "Pat", D("2026-12-24"))
+
+    def now(self):
+        saved = compliance.job_liens(self.state, self.job, D("2026-12-24"))["saved"]
+        return {k: saved.get(k, "") for k in self.ALL}
+
+    def test_a_box_not_sent_stays_as_it_is_saved(self):
+        for key, value in {**self.ALL, "first_furnished_on": "2026-02-01", "owner": "federal", "tier": "lower"}.items():
+            before = self.now()
+            self.put(**{key: value})
+            self.assertEqual(self.now(), {**before, key: value})
+        self.put(noc_filed_on="")
+        self.assertEqual(self.now()["noc_filed_on"], "")
+        self.put(owner="", tier="")
+        self.assertEqual((self.now()["owner"], self.now()["tier"], self.now()["last_furnished_on"]), ("", "", "2026-11-01"))
+
+    def test_the_first_and_last_day_are_checked_against_what_is_saved(self):
+        for body, field in (({"first_furnished_on": "2026-11-02"}, "first_furnished_on"), ({"last_furnished_on": "2026-02-01"}, "last_furnished_on")):
+            with self.assertRaises(domain.GateError) as e:
+                self.put(**body)
+            self.assertEqual(list(e.exception.fields), [field], "beside a box that was changed")
+
+    def test_only_a_box_changed_on_both_sides_is_refused(self):
+        self.put(contest_received_on="2026-12-02", was={"contest_received_on": "2026-12-01"})
+        # From a page opened before that.
+        self.put(noc_filed_on="2026-03-06", was={"noc_filed_on": "2026-03-05"}, seen=1)
+        self.assertEqual((self.now()["contest_received_on"], self.now()["noc_filed_on"]), ("2026-12-02", "2026-03-06"))
+        for key, value, was in (("contest_received_on", "2026-12-03", "2026-12-01"), ("contest_received_on", "", "2026-12-01"), ("owner", "private", ""), ("tier", "owner", "lower")):
+            with self.assertRaises(domain.GateError) as e:
+                self.put(**{key: value, "was": {key: was}})
+            self.assertEqual(list(e.exception.fields), [key])
+        self.put(contest_received_on="2026-12-02", was={"contest_received_on": "2026-12-01"})   # both typed the same
+        self.put(contest_received_on="2026-12-01", was={"contest_received_on": "2026-12-01"})   # not changed there: left
+        self.assertEqual(self.now()["contest_received_on"], "2026-12-02")
+
+    def test_who_hired_you_answered_on_the_job_page_outlasts_another_save(self):
+        self.state["compliance"]["liens"][self.job["id"]]["updated_at"] = "2026-06-01T10:00:00+00:00"
+        jobowner.keep(self.job, hired="lower")   # as the job page's Georgia prompt pay saves it
+        self.job["prompt_pay"]["updated_at"] = "2026-06-02T10:00:00+00:00"
+        for body in ({"row": True, "mark": {"key": "lien_claim", "filed_on": "2026-12-01"}}, {"noc_filed_on": "2026-03-07"}):
+            self.put(**body)
+            self.assertEqual(jobowner.saved_hired(self.state, self.job)[0], "lower")
+
+
+class DbeCheck(unittest.TestCase):
+    def test_a_check_is_changed_and_undone(self):
+        state = new_state()
+        doc = compliance.add_doc(state, {"type": "dbe", "holder": "Us"}, "Pat")
+        put = lambda **body: compliance.confirm_doc(state, doc["id"], body, "Pat", D("2026-12-24"))
+        put(checked_on="2026-12-01")
+        put(checked_on="2026-12-02")
+        self.assertEqual((doc["checked_on"], compliance.needs_check(doc)), ("2026-12-02", False))
+        with self.assertRaises(domain.GateError):
+            put(checked_on="")
+        self.assertEqual(doc["checked_on"], "2026-12-02")
+        put(undo=True)
+        self.assertEqual(([k for k in doc if k.startswith("checked")], compliance.needs_check(doc)), ([], True))
+        self.assertIn("took back", state["audit"][-1]["detail"])
+        with self.assertRaises(domain.GateError):
+            put(undo=True)
+        put(checked_on="2026-12-02")
+        self.assertFalse(compliance.needs_check(doc))
+
+
 class OneRow(unittest.TestCase):
     def test_a_row_changes_only_itself_whatever_the_page_was_showing(self):
         state, job, _ = on_paper(answer="no")
@@ -309,11 +534,13 @@ class Words(unittest.TestCase):
 
 class History:
     """A finished job, its $1,000 of retainage asked for, billed, paid, credited, and all else done to it. The list
-    kept by hand: {app, start, file, live, asked and what had come in and been credited when it went}."""
+    kept by hand: {app, start, file, live, asks: each sum asked for with it, and what had come in and been credited then}."""
     REFUSED = "refused"
 
-    def __init__(self, seed):
+    def __init__(self, seed, old=0):
+        """old: after that many steps the job is as the version before saved it, and goes on from there."""
         self.r = random.Random(seed)
+        self.old, self.box, self.n, self.mails = old, None, 0, {}   # box: the typed waiver in the box; mails: a request's email -> its waiver
         self.state, self.job = retainage_job()
         self.file = {waiver_item(self.job)["attachments"][0]["record_id"]}   # the waivers on the closeout documents
         self.out, self.log, self.day = [], [], D(domain.local_today()) - timedelta(days=70)
@@ -331,13 +558,15 @@ class History:
     def settle(self):
         """Payment in full of what the retainage's waivers were given for ends them; nothing else here does."""
         for w in self.live("retainage"):
-            came, off = self.came - w["came"], self.credit - w["credit"]
-            if came > 0 and came + off >= w["asked"]:
+            if self.covered(w, self.came, self.credit):
                 w["live"] = False
                 w["paid"] = True
 
+    def covered(self, w, came, credit):
+        return came > w["asks"][0][1] and all(came - a + credit - b >= asked for asked, a, b in w["asks"])
+
     def step(self):
-        does = ["ask"] * 3 + ["draft_release", "send_release"] * 4 + ["revise", "short_pay", "take_off", "detach", "attach", "attach", "rename", "revise", "void_release", "delete_draft", "remake_draft",
+        does = (["send_release"] * 8 if self.rel and not self.rel["went"] else ["part_release", "part_release", "short_pay", "short_pay", "pay_release", "revise", "void_release"] * 4 if self.rel else []) + ["ask", "ask", "pay_all", "pay_all", "resend", "resend", "more_work", "more_work", "more_work", "retype", "retype", "clear_typed"] + ["ask"] * 3 + ["draft_release", "send_release"] * 4 + ["revise", "short_pay", "take_off", "detach", "attach", "attach", "rename", "revise", "void_release", "delete_draft", "remake_draft",
                 "pay_release", "part_release", "pay_all", "pay_part", "take_off", "give_credit", "short_pay", "answer", "answer", "finish", "reopen", "leave", "delete", "owner", "client", "hired",
                 "typed", "other_dates", "affidavit"]
         if self.job.get("closed"):
@@ -345,25 +574,73 @@ class History:
         elif not domain.job_money(self.job)["retainage_open_cents"]:
             does += ["finish"] * 8
         what = self.r.choice(does)
-        before, mine = json.dumps(self.state), copy.deepcopy((self.out, self.day, self.rel, self.came, self.credit, self.file))
+        keep = lambda: (self.out, self.day, self.rel, self.came, self.credit, self.file, self.box, self.mails)
+        before, mine = json.dumps(self.state), copy.deepcopy(keep())
         try:
             got = getattr(self, what)()
         except domain.GateError as exc:   # as the server does: a refusal saves nothing
             self.state = json.loads(before)
             self.job = self.state["jobs"][0]
-            self.out, self.day, self.rel, self.came, self.credit, self.file = mine
+            self.out, self.day, self.rel, self.came, self.credit, self.file, self.box, self.mails = mine
             got = f"{self.REFUSED}: {exc}"
         self.log.append((what, got))
         self.settle()
+        self.n += 1
+        if self.n == self.old:
+            older(self.state)
+            self.log.append(("older", ""))
 
     def ask(self):
         self.job["retainage_asked_cents"] = 0
         asked = domain.job_money(self.job)["retainage_open_cents"]
         ask(self.state, self.job, self.later().isoformat())
-        same = [w for w in self.live("retainage") if self.file <= w["file"]]
-        if same:
-            return "the same paper again"
-        self.out.append({"app": "retainage", "id": f"e:{self.state['email_log'][-1]['id']}", "start": self.day, "file": set(self.file), "live": True, "asked": asked, "came": self.came, "credit": self.credit})
+        mail = self.state["email_log"][-1]["id"]
+        for w in self.live("retainage"):
+            if self.file <= w["file"]:
+                w["asks"].append((asked, self.came, self.credit))
+                self.mails[mail] = w
+                self.note(mail, w, w["asks"][-1], self.file)
+                return "the same paper again"
+        again = [w for w in self.out if w["app"] == "retainage" and self.file <= w["file"]]
+        self.mails[mail] = self.request(mail, set(self.file), [(asked, self.came, self.credit)])
+        self.note(mail, self.mails[mail], self.mails[mail]["asks"][0], self.file)
+        return "the same paper after it was paid or ended" if again else "new"
+
+    def request(self, mail, file, asks):
+        self.out.append({"app": "retainage", "id": f"e:{mail}", "start": self.day, "file": file, "live": True, "asks": asks})
+        return self.out[-1]
+
+    def resend(self):
+        """One request sent again, to someone else: nothing new, unless its waiver had been given back."""
+        mail = self.r.choice([e for e in self.state["email_log"] if e["id"] in self.mails] or [None])
+        if not mail:
+            raise domain.GateError("none")
+        self.state["email_log"].append({**copy.deepcopy(mail), "id": f"eml-again{self.n}", "at": domain.utcnow(), "day": self.later().isoformat(), "resend_of": mail["id"]})
+        first, again = self.mails[mail["id"]], f"eml-again{self.n}"
+        self.mails[again] = first
+        asked = next(a for i, a in first["by"] if i == mail["id"])
+        if not first.get("answered"):
+            self.note(again, first, asked, first["went"][mail["id"]])
+            return "nothing new"
+        # The one it carried had come back: the client has it again, on a request still out or as a new one.
+        held = next((w for w in self.out if w["app"] == "retainage" and not w.get("answered") and first["went"][mail["id"]] <= w["file"] and not self.covered(w, *asked[1:])), None)
+        self.mails[again] = held or self.request(again, set(first["went"][mail["id"]]), [asked])
+        self.note(again, self.mails[again], asked, first["went"][mail["id"]])
+        return "with the client again"
+
+    def note(self, mail, w, asked, file):
+        w.setdefault("by", []).append((mail, asked))
+        w.setdefault("went", {})[mail] = set(file)
+
+    def more_work(self):
+        """A change order after the work was done, billed and paid: retainage is held for it, to be asked for."""
+        if self.rel or domain.job_money(self.job)["retainage_open_cents"] > 100_000:
+            raise domain.GateError("not now")
+        signed_co(self.state, self.job, 300_000)
+        domain.draft_invoice(self.state, self.job["id"], "Owner")
+        inv = next(i for i in reversed(self.job["invoices"]) if i["status"] in domain.DRAFT_STATUSES)
+        submit(self.state, self.job, inv)
+        domain.match_payment(self.state, self.job["id"], inv["amount_cents"], f"co{self.n}", invoice_id=inv["id"])
 
     def detach(self):
         domain.detach_packet_item(self.state, self.job["id"], waiver_item(self.job)["id"], "Owner")
@@ -393,8 +670,8 @@ class History:
         carries = self.rel["file"]
         if carries and not [w for w in self.live(inv["id"]) if carries <= w["file"]]:
             # The same paper may have gone with a request: then never a later day than that. Even one given back
-            # in this same second (every step here is in one): which came first isn't known.
-            first = [w["start"] for w in self.out if w["app"] == "retainage" and w["file"] & carries]
+            # in this same second (without `old` every step is in one): which came first isn't known.
+            first = [w["start"] for w in self.out if w["app"] == "retainage" and w["file"] & carries and not (self.old and w.get("answered"))]
             self.out.append({"app": inv["id"], "start": min([self.day, *first]), "file": set(carries), "live": True})
 
     def revise(self):
@@ -471,7 +748,7 @@ class History:
             return "none"
         w = self.r.choice(self.live("retainage"))
         said(self.state, self.job, "retainage", domain.local_today(), id=w["id"], settled=self.r.choice(["returned", "settled"]))
-        w["live"] = False
+        w["live"], w["answered"] = False, True
         return sorted(w["file"])
 
     def finish(self):
@@ -512,8 +789,34 @@ class History:
 
     def typed(self):
         on = self.later()
-        self.liens(waiver_signed_on=on.isoformat(), waiver_was="", waiver_another=True)
-        self.out.append({"app": "typed", "start": on, "file": None, "live": True})
+        self.liens(waiver_signed_on=on.isoformat(), waiver_was="", waiver_another=True, waiver_same_ok=True)
+        self.new_typed(on)
+
+    def new_typed(self, on):
+        self.box = {"app": "typed", "start": on, "file": None, "live": True, "id": f"t{1 + max([int(w['id'][1:]) for w in self.out if w['app'] == 'typed'] or [0])}"}
+        self.out.append(self.box)
+
+    def put_box(self, on):
+        self.liens(waiver_signed_on=on, waiver_was=self.box["start"].isoformat() if self.box else "", waiver_same_ok=True)
+        return self.box if self.box and not self.box.get("done") else None
+
+    def retype(self):
+        """Another date in the box, with nothing said: it corrects the waiver the box was showing, and no other."""
+        on = self.later()
+        if self.box and self.box["start"] == on:
+            return "the same"
+        mine = self.put_box(on.isoformat())
+        if not mine:
+            self.new_typed(on)
+            return "new"
+        mine["start"] = on
+        return "corrected"
+
+    def clear_typed(self):
+        mine = self.put_box("")
+        if mine:
+            self.out.remove(mine)
+        self.box = None
 
     def other_dates(self):
         self.liens(last_furnished_on="2026-12-01", waiver_signed_on="")   # a page opened before any was typed
@@ -521,7 +824,11 @@ class History:
     def affidavit(self):
         clocks = [c for c in domain.ga_waiver_clocks(self.state, self.job) if not c["filed_on"]]
         if clocks:
-            self.liens(affidavit={"waiver": self.r.choice(clocks)["ref"], "skip": True})
+            ref = self.r.choice(clocks)["ref"]
+            self.liens(affidavit={"waiver": ref, "skip": True})
+            for w in self.live("typed"):
+                if ref == f"typed:{w['id']}":
+                    w["done"] = True
 
     def check(self, case, seed):
         self.state = json.loads(json.dumps(self.state))
@@ -536,17 +843,23 @@ class History:
 
 class RandomHistories(unittest.TestCase):
     def test_a_waiver_out_before_an_action_is_out_after_it_unless_it_ended(self):
+        self.run_them(80, lambda now: {"return_value": now})
+
+    def test_the_same_from_data_the_version_before_saved(self):
+        self.run_them(80, lambda now: {"side_effect": ticking(now)}, old=True)
+
+    def run_them(self, seeds, clock, old=False):
         did = set()
-        for seed in range(80):
+        for seed in range(seeds):
             now = domain.utcnow()
-            with mock.patch.object(domain, "utcnow", return_value=now):
-                h = History(seed)
+            with mock.patch.object(domain, "utcnow", **clock(now)):
+                h = History(seed, 2 + seed % 14 if old else 0)
                 for _ in range(25):
                     h.step()
                     h.check(self, seed)
             did |= {what for what, got in h.log if not str(got).startswith(h.REFUSED)}
         self.assertFalse({"ask", "detach", "attach", "send_release", "revise", "void_release", "remake_draft", "pay_release", "pay_all", "take_off", "give_credit", "short_pay",
-                          "answer", "finish", "reopen", "owner", "client", "typed", "other_dates"} - did, "each was done at least once")
+                          "answer", "finish", "reopen", "owner", "client", "typed", "other_dates", "resend", "more_work", "retype", "clear_typed"} - did, "each was done at least once")
 
 
 class OverTheServer(ServerCase):

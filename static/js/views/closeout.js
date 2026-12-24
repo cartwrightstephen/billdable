@@ -12,6 +12,9 @@ import { OWNER_SENDS, emailUnconfirmed, confirmFirstHtml } from "./money.js";
 import { sendsTo } from "./job.js";
 import { waiverChecklistHtml, waiverFormHtml } from "./paperwork.js";
 
+// Georgia: the final waiver on file went with a request that was paid (gawaivers.waiver_signed_view).
+const waiverAgain = (j) => `The final waiver in the closeout documents went with the retainage request of ${j.retainage_waiver_again}, which was paid. If this is for other money, attach a new waiver first.`;
+
 // Ask for retainage from Closeout (M24): only once the job is marked done; an amount box, blank
 // for all of it.
 function retainageAskHtml(j) {
@@ -26,6 +29,7 @@ function retainageAskHtml(j) {
   const owner = perms().owner;
   return `<div class="retainage-ask" data-form-key="${key}">${formErrorLine(key)}
     ${unconditional.length ? `<p class="blocker">An unconditional waiver is in the closeout documents: ${unconditional.map(r => r.label).join(", ")}. It gives up your lien rights before you are paid.${owner ? "" : " Only an owner can ask for retainage with it."}</p>` : ""}
+    ${j.retainage_waiver_again ? `<p class="sub">${waiverAgain(j)}</p>` : ""}
     <div class="form-inline">
     ${moneyField({ form: key, name: "amount_cents", id: `${key}-amt`, label: "Amount ($), blank for all" })}
     ${unconditional.length && owner ? field({ form: key, name: "unconditional_override", id: `${key}-why`, label: "Why it goes with the request" }) : ""}
@@ -277,7 +281,7 @@ export const actions = {
     const part = cents != null && cents < open;
     const why = form ? String(formValues(key).unconditional_override || "").trim() : "";
     if (j && form && (j.closeout_unconditional || []).length && !why) { refuseForm(key, { unconditional_override: "Enter why it goes with the request, or take it off the closeout documents." }); return; }
-    if (j && !(await askConfirm(`Email a request for ${part ? `${money(cents)} of the ${money(open)}` : `the ${money(open)}`} retainage to ${sendsTo(j)}?`, "Send the request", !!why))) return;
+    if (j && !(await askConfirm(`Email a request for ${part ? `${money(cents)} of the ${money(open)}` : `the ${money(open)}`} retainage to ${sendsTo(j)}?${j.retainage_waiver_again ? ` ${unesc(waiverAgain(j))}` : ""}`, "Send the request", !!why))) return;
     const r = await post(`/api/jobs/${id}/retainage`, { ...(cents != null ? { amount_cents: cents } : {}), ...(why ? { unconditional_override: why } : {}) }, form ? { formKey: key } : {});
     // What the closeout documents were read as goes on the page: the question, or the owner's reason.
     if (r && r.data && (r.data.waiver_question || r.data.unconditional_waiver)) { await load(); render(); }

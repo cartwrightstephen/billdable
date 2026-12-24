@@ -8,7 +8,7 @@ import random
 import sys
 import unittest
 import zipfile
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -362,11 +362,36 @@ def safe_day(start):
     return d
 
 
+def ticking(now):
+    """domain.utcnow a thousandth of a second on each time it is read: data from before is told apart by time."""
+    n = [0]
+
+    def read():
+        n[0] += 1
+        return (datetime.fromisoformat(now) + timedelta(milliseconds=n[0])).isoformat(timespec="milliseconds")
+    return read
+
+
+def older(state):
+    """The same company as the version before saved it (dev 5d2c3d4): nothing kept of the waivers that went."""
+    for e in state["email_log"]:
+        e.pop("waivers", None)
+    for inv in [i for j in state["jobs"] for i in j["invoices"]]:
+        for v in [inv, *(inv.get("revisions") or [])]:
+            (v.get("submitted") or {}).pop("waivers", None)
+            if v is not inv:
+                v.pop("waiver_file_ids", None)
+                v.pop("emails", None)
+    return state
+
+
 class History:
     """One job's waivers, done to the app and to a list kept by hand: {start, app: pay app or "typed", live, filed}."""
 
-    def __init__(self, seed):
+    def __init__(self, seed, old=0):
+        """old: after that many steps the job is as the version before saved it, and goes on from there."""
         self.r = random.Random(seed)
+        self.old, self.box = old, None   # box: the typed waiver whose date is in the box
         self.state, self.job, self.inv = self.start()
         self.out, self.log = [], []
         self.went = D("2026-01-01")
@@ -432,9 +457,9 @@ class History:
 
     def step(self):
         app, status = self.inv["id"], self.inv["status"]
-        does = ["typed", "affidavit", "undo", "end_typed", "elsewhere"]
+        does = ["typed", "affidavit", "undo", "end_typed", "elsewhere", "retype", "clear_typed"]
         if status in domain.DRAFT_STATUSES:
-            does += ["send"] * 5 + ["remake"] * 2
+            does += ["send"] * 5 + ["remake"] * 2 + ["leave_out"] * 5 * bool(self.carried)
         elif status in {"sent", "approved"}:
             does += ["revise"] * 3 + ["pull_back", "pay", "part"]
         elif status == "partial":
@@ -445,6 +470,21 @@ class History:
             does += ["next"] * 4
         what = self.r.choice(does)
         self.log.append((what, getattr(self, what)()))
+        if self.old and len(self.log) == self.old:
+            older(self.state)
+            self.log.append(("older", ""))
+
+    def leave_out(self):
+        """Its waivers come off the draft: left out, or taken off. The client still has the ones that went."""
+        gone, inv = [], self.inv
+        for rec in [x for x in self.job["records"] if x["id"] in (inv.get("extra_record_ids") or [])]:
+            how = self.r.choice(["exclude_file", "remove_record"])
+            if how == "exclude_file" and rec["file_ids"][0] in (inv.get("excluded_file_ids") or []):
+                continue
+            domain.change_payapp_attachments(self.state, self.job["id"], inv["id"], how, rec["id"] if how == "remove_record" else rec["file_ids"][0])
+            gone.append(how)
+        self.carried = {}
+        return gone
 
     def remake(self):
         """The draft is made again (the retainage percent changes): another pay app under the same number."""
@@ -537,8 +577,34 @@ class History:
 
     def typed(self):
         on = self.day().isoformat()
-        compliance.set_job_liens(self.state, self.job["id"], {"waiver_signed_on": on, "waiver_another": True}, "Pat")
-        self.add(D(on), "typed", f"t{1 + len([w for w in self.out if w['app'] == 'typed'])}")
+        compliance.set_job_liens(self.state, self.job["id"], {"waiver_signed_on": on, "waiver_another": True, "waiver_same_ok": True}, "Pat")
+        self.new_typed(on)
+
+    def new_typed(self, on):
+        self.box = self.add(D(on), "typed", f"t{1 + max([int(w['id'][1:]) for w in self.out if w['app'] == 'typed'] or [0])}")
+
+    def put_box(self, on):
+        compliance.set_job_liens(self.state, self.job["id"], {"waiver_signed_on": on, "waiver_was": self.box["start"].isoformat() if self.box else "", "waiver_same_ok": True}, "Pat")
+        return self.box if self.box and self.box["live"] and not self.box["filed"] and not self.box["skipped"] else None
+
+    def retype(self):
+        """Another date in the box, with nothing said: it corrects the waiver the box was showing, and no other."""
+        on = self.day().isoformat()
+        if self.box and on == self.box["start"].isoformat():
+            return "the same"
+        mine = self.put_box(on)
+        if not mine:
+            self.new_typed(on)
+            return f"new {on}"
+        mine["start"] = D(on)
+        return f"corrected {mine['id']} {on}"
+
+    def clear_typed(self):
+        mine = self.put_box("")
+        if mine:
+            self.out = [w for w in self.out if w is not mine]
+        self.box = None
+        return mine and mine["id"]
 
     def end_typed(self):
         for w in self.live("typed")[:1]:
@@ -587,11 +653,17 @@ class History:
 
 class RandomHistories(unittest.TestCase):
     def test_every_waiver_still_out_has_a_row_and_a_reminder_and_no_ended_one_does(self):
-        for seed in range(60):
-            # One second for the whole history: the order never comes from the clock.
+        # One second for the whole history: the order never comes from the clock.
+        self.run_them(60, lambda now: {"return_value": now})
+
+    def test_the_same_from_data_the_version_before_saved(self):
+        self.run_them(60, lambda now: {"side_effect": ticking(now)}, old=True)
+
+    def run_them(self, seeds, clock, old=False):
+        for seed in range(seeds):
             now = domain.utcnow()
-            with mock.patch.object(domain, "utcnow", return_value=now):
-                h = History(seed)
+            with mock.patch.object(domain, "utcnow", **clock(now)):
+                h = History(seed, 2 + seed % 9 if old else 0)
                 for _ in range(14):
                     h.step()
                     h.check(self, seed)

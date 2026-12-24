@@ -100,6 +100,44 @@ test("the lien dates send the waiver date only when it was changed, with what th
   assert.deepEqual(waiverBox({ waiver_signed_on: "2026-10-01", waiver_another: "on" }, "2026-10-01"), { waiver_signed_on: "2026-10-01", waiver_was: "2026-10-01", waiver_another: true });
 });
 
+test("Save dates sends only the boxes that were changed, each with what it was showing", async () => {
+  const { lienBody } = await import("../../static/js/views/compliance.js");
+  const was = { turn: 3, state: "GA", tier: "", owner: "public", first_furnished_on: "", last_furnished_on: "2026-11-01", noc_filed_on: "", contest_received_on: "2026-12-01", waiver_signed_on: "2026-10-01" };
+  const same = { ...was, turn: undefined };
+  assert.deepEqual(lienBody({ ...same }, was), { seen: 3, was: {} });
+  assert.deepEqual(lienBody({ ...same, first_furnished_on: "2026-03-01", contest_received_on: "" }, was),
+    { seen: 3, first_furnished_on: "2026-03-01", contest_received_on: "", was: { first_furnished_on: "", contest_received_on: "2026-12-01" } });
+  assert.deepEqual(lienBody({ ...same, waiver_signed_on: "2026-11-22", waiver_another: "on" }, was), { seen: 3, was: {}, waiver_signed_on: "2026-11-22", waiver_was: "2026-10-01", waiver_another: true });
+});
+
+test("a refusal finds the button that was tapped on its own job and row", () => {
+  const b = (dataset) => ({ dataset }), save = (job) => b({ action: "compliance-lien-save", job });
+  assert.equal(core.sameButton(save("j2"), [save("j1"), save("j2")]).dataset.job, "j2");
+  const row = (waiver, more = {}) => b({ action: "compliance-lien-undo", job: "j1", key: "affidavit_nonpayment", waiver, ...more });
+  assert.equal(core.sameButton(row("typed:t2"), [row("typed:t1"), row("typed:t2")]).dataset.waiver, "typed:t2");
+  assert.equal(core.sameButton(row("typed:t2"), [row("typed:t1")]), null, "gone: said in a toast, not on another row");
+  assert.equal(core.sameButton(b({ action: "x", id: "a", seen: "1" }), [b({ action: "x", id: "a", seen: "2" })]).dataset.seen, "2");
+  assert.equal(core.sameButton(b({ action: "x", id: "a", as: "" }), [b({ action: "x", id: "a", as: "contract" })]).dataset.id, "a");
+});
+
+test("a confirmed DBE certification can be changed and undone, by someone who may", async () => {
+  const doc = { id: "d1", type: "dbe", type_label: "DBE certification", status: "current", issuer: "Certifier", checked_on: "2026-12-02", checked_by: "Pat", checks: 1 };
+  const html = await compliance(null, { docs: [doc] });
+  assert.match(html, /Confirmed with the certifier Dec 2, 2026, Pat/);
+  assert.match(html, /data-form="cdoc-check-d1"[^>]*>Change</);
+  assert.match(html, /data-action="compliance-doc-unchecked" data-id="d1"[^>]*>Undo</);
+  page.formOpen["cdoc-check-d1"] = true;
+  const open = await compliance(null, { docs: [doc] });
+  assert.match(open, /data-action="compliance-doc-checked" data-id="d1">Save</);
+  assert.match(open, /value="2026-12-02"/);
+  page.formOpen["cdoc-check-d1"] = false;
+});
+
+test("before a retainage request goes, a final waiver that went with a paid one is named", async () => {
+  const closeout = readFileSync(new URL("../../static/js/views/closeout.js", import.meta.url), "utf8");
+  assert.match(closeout, /went with the retainage request of \$\{j\.retainage_waiver_again\}, which was paid/);
+});
+
 test("accepting a short pay with a waiver out says its days stop showing", async () => {
   const { shortPayCardHtml } = await import("../../static/js/views/job.js");
   const state = await import("../../static/js/state.js");

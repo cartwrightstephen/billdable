@@ -39,17 +39,19 @@ function replacedFields(key, others) {
     ${dateFields(key, {}, "", "the first waiver's date, the safest day").map(html => `<div data-waiver-new${now ? " hidden" : ""}>${html}</div>`).join("")}`;
 }
 
-// A save that would stop the 90 days of a waiver still out showing (the job leaves Georgia, or is deleted;
-// gawaivers.stop_waivers): the server names it, and it goes only with a yes. Asked only of the one who tapped, still
-// on that page; gone on since, post has said by name that it isn't saved.
+// A save the server asks about first: one that would stop the 90 days of a waiver still out showing (the job leaves
+// Georgia, or is deleted; gawaivers.stop_waivers), and another waiver with the date of one still out (compliance.py
+// _keep_typed). It names it, and the save goes only with a yes. Asked only of the one who tapped, still
+// on that page; gone on since, post has said by name that it isn't saved. opts.ownRefusal: the caller shows a refusal.
 export async function postUnlessWaiverOut(path, body, opts = {}, yes = "Save anyway") {
   const r = await post(path, body, { ...opts, ownRefusal: true });
   if (!r || r.status !== 409 || !r.mine) return r;
-  if (!r.data.waivers_stop) { if (!Object.keys(r.data.fields || {}).length || !opts.formKey) showRefused(r.data); return r; }
+  const ask = r.data.waivers_stop ? ["waivers_stop_ok", yes, true] : r.data.waiver_same ? ["waiver_same_ok", "Yes, another waiver", false] : null;
+  if (!ask || body[ask[0]]) { if (!opts.ownRefusal && (!Object.keys(r.data.fields || {}).length || !opts.formKey)) showRefused(r.data); return r; }
   const { what, verb } = nameOf(path, body);
-  if (await askConfirm(about(what, r.data.error), yes, true)) return post(path, { ...body, waivers_stop_ok: true }, opts);
+  if (await askConfirm(about(what, r.data.error), ask[1], ask[2])) return postUnlessWaiverOut(path, { ...body, [ask[0]]: true }, opts, yes);
   toast(notSaved(what, [], verb));
-  return r;
+  return { ...r, asked: true };
 }
 
 // A form's key: kind, whose (the retainage has no id of its own, so its job's), and which waiver.

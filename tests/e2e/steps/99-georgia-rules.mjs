@@ -269,6 +269,104 @@ export default async function ({ BASE, step, browser, errors, signedInPage, sign
     await p.context().close();
   });
 
+  const clocks = async (p, id) => ok(await api(p, "/api/compliance")).jobs.find((x) => x.job_id === id).waiver_clocks.map((c) => c.sent_on).sort();
+  const box = (card, name) => card.locator(`[data-field="${name}"]`), saveDates = (card) => card.locator('[data-action="compliance-lien-save"]').click();
+  await step("Georgia: a second waiver date cleared and typed again leaves the first, and one with the same date is asked about", async () => {
+    const p = await signedInPage({ width: 1024, height: 800 });
+    const j = await job(p, `Typed twice ${Date.now()}`);
+    ok(await api(p, `/api/compliance/liens/${j.id}`, { waiver_signed_on: day(60) }));
+    const card = await openCard(p, j.id);
+    const put = async (on, another) => {
+      const saved = p.waitForResponse((r) => r.url().includes("/api/compliance/liens/"));
+      await box(card, "waiver_signed_on").fill(on);
+      if (another) await box(card, "waiver_another").check();
+      await saveDates(card);
+      return (await saved).status();
+    };
+    assert.equal(await put(day(20), true), 200);
+    await affidavits(card).nth(1).waitFor();
+    assert.equal(await put(""), 200);
+    await p.waitForFunction((id) => document.querySelectorAll(`[data-more="lien-${id}"] tr[data-waiver-row]`).length === 1, j.id);
+    assert.equal(await put(day(18)), 200);
+    await affidavits(card).nth(1).waitFor();
+    assert.deepEqual(await clocks(p, j.id), [day(60), day(18)]);
+    assert.equal(await put(day(18), true), 409);
+    await confirmDialog(p).getByText("same date").waitFor();
+    await confirmDialog(p).locator(".confirm-actions .btn.secondary").click();
+    assert.equal((await clocks(p, j.id)).length, 2);
+    await saveDates(card);
+    await confirmDialog(p).getByRole("button", { name: "Yes, another waiver" }).click();
+    await affidavits(card).nth(2).waitFor();
+    await p.context().close();
+  });
+
+  await step("Georgia: another waiver whose answer was lost is recorded once however often it is saved again, and a refusal stays up", async () => {
+    const first = await signedInPage({ width: 1024, height: 800 });
+    const ctx = await browser.newContext({ viewport: { width: 1024, height: 800 }, serviceWorkers: "block", storageState: await first.context().storageState() });   // so that a step can lose an answer
+    await first.context().close();
+    const p = await ctx.newPage();
+    p.on("pageerror", (e) => errors.push(e.message));
+    await p.goto(`${BASE}/jobs/compliance`);
+    await job(p, `Before it ${Date.now()}`);   // a card before this one, with the same button
+    const j = await job(p, `Lost waiver ${Date.now()}`);
+    ok(await api(p, `/api/compliance/liens/${j.id}`, { waiver_signed_on: day(60) }));
+    const card = await openCard(p, j.id);
+    const lose = async (tap) => {
+      let there; const had = new Promise((go) => { there = go; }), url = "**/api/compliance/liens/**";
+      await p.route(url, async (r) => { await r.fetch(); there(); await r.abort(); });
+      await tap(); await had;
+      await p.getByText("Couldn't confirm that it saved").first().waitFor();
+      await p.unroute(url);
+      await p.waitForTimeout(400);
+    };
+    await box(card, "waiver_signed_on").fill(day(30));
+    await box(card, "waiver_another").check();
+    await lose(() => saveDates(card));
+    await saveDates(card);
+    await p.getByText(/already saved/i).first().waitFor();
+    assert.deepEqual(await clocks(p, j.id), [day(60), day(30)]);
+    // Another date typed before the second try: the first was saved, which is said under this job's button and stays.
+    await box(card, "waiver_signed_on").fill(day(25));
+    await box(card, "waiver_another").check();
+    await lose(() => saveDates(card));
+    await box(card, "noc_filed_on").fill(day(90));
+    await saveDates(card);
+    await card.locator(".action-error", { hasText: "Your first try was saved" }).waitFor();
+    await p.waitForTimeout(1200);
+    assert.equal(await card.locator(".action-error").count(), 1, "still there");
+    assert.equal(await box(card, "waiver_signed_on").inputValue(), day(25), "the box as it is saved");
+    assert.equal(await box(card, "waiver_another").isChecked(), false);
+    assert.equal(await box(card, "noc_filed_on").inputValue(), day(90), "what was typed since stays");
+    await saveDates(card);
+    await p.waitForFunction(async ([id, on]) => (await (await fetch("/api/compliance")).json()).jobs.find((x) => x.job_id === id).saved.noc_filed_on === on, [j.id, day(90)]);
+    assert.deepEqual(await clocks(p, j.id), [day(60), day(30), day(25)]);
+    await p.context().close();
+  });
+
+  await step("Georgia: Save dates from a page opened earlier leaves every box someone else saved, and refuses only one changed on both", async () => {
+    const p = await signedInPage({ width: 1024, height: 800 });
+    const j = await job(p, `Lien boxes ${Date.now()}`);
+    const card = await openCard(p, j.id);
+    ok(await api(p, `/api/compliance/liens/${j.id}`, { last_furnished_on: day(30), contest_received_on: day(5), owner: "public" }));
+    const saved = async () => ok(await api(p, "/api/compliance")).jobs.find((x) => x.job_id === j.id).saved;
+    await box(card, "first_furnished_on").fill(day(80));
+    const answer = () => p.waitForResponse((r) => r.url().includes("/api/compliance/liens/"));
+    let r = answer(); await saveDates(card); assert.equal((await r).status(), 200);
+    let now = await saved();
+    assert.deepEqual([now.first_furnished_on, now.last_furnished_on, now.contest_received_on, now.owner], [day(80), day(30), day(5), "public"]);
+    await card.locator(".lien-bond").waitFor();
+    // Typed here, then saved elsewhere, then a row's button here brings the newer answers: still refused.
+    await box(card, "contest_received_on").fill(day(4));
+    ok(await api(p, `/api/compliance/liens/${j.id}`, { contest_received_on: day(3) }));
+    r = answer(); await card.locator('.lien-bond [data-key="copy"]').check(); await r;
+    assert.equal(await box(card, "contest_received_on").inputValue(), day(4));
+    r = answer(); await saveDates(card); assert.equal((await r).status(), 409);
+    await card.locator(".field-error", { hasText: "changed since the page was opened" }).waitFor();
+    now = await saved();
+    assert.deepEqual([now.contest_received_on, now.owner], [day(3), "public"]);
+    await p.context().close();
+  });
+
   await step("Georgia: pulling back before the waiver question is answered asks it there, and a No can be corrected", async () => {
     const p = await signedInPage({ width: 1024, height: 800 });
     const { id, inv } = await submitted(p, `Pulled first ${Date.now()}`);
@@ -393,6 +491,16 @@ export default async function ({ BASE, step, browser, errors, signedInPage, sign
     await row.locator('[data-action="compliance-doc-checked"]').click();
     await row.getByText("Confirmed with the certifier").waitFor();
     assert.match(await row.innerText(), /Current/);
+    // The day corrected, then taken back, then confirmed again.
+    await row.getByRole("button", { name: /^Change/ }).click();
+    await row.locator('[data-field="checked_on"]').fill(day(1));
+    await row.locator('[data-action="compliance-doc-checked"]').click();
+    await p.waitForFunction(async ([id, on]) => (await (await fetch("/api/compliance")).json()).docs.find((d) => d.id === id).checked_on === on, [doc, day(1)]);
+    await row.getByRole("button", { name: /^Undo/ }).click();
+    await row.getByText("Needs checking").waitFor();
+    await row.locator('[data-field="checked_on"]').fill(day(1));
+    await row.locator('[data-action="compliance-doc-checked"]').click();
+    await row.getByText("Confirmed with the certifier").waitFor();
     ok(await api(p, `/api/compliance/docs/${doc}/delete`, {}));
     await p.context().close();
   });
