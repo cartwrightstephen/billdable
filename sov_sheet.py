@@ -59,7 +59,7 @@ _RATE = {"rate", "unit rate", "unit price", "price", "unit cost", "cost", "each"
          "contract unit price", "bid unit price", "unit value"}
 _AMOUNT = {"amount", "total", "value", "extended", "ext", "line total", "sum", "total amount", "total price", "total cost", "total value", "extended price",
            "extended amount", "extended cost", "extended total", "extension", "item total", "price total"}
-_SCHEDULED = re.compile(r"\b(?:scheduled?|contract|subcontract|sov|bid)\s+(?:value|amount|sum|total|price)\b|^(?:original|revised|adjusted)\s+(?:value|amount)$|^scheduled?$")
+_SCHEDULED = re.compile(r"\b(?:scheduled?|contract|subcontract|sov|bid)\s+(?:value|amount|sum|total|price)\b|^(?:original|revised|adjusted)\s+(?:value|amount)$|^(?:scheduled?|contract)$")
 
 
 # ---------- the cells ----------
@@ -315,7 +315,8 @@ def _pick(table: dict[str, Any], spans: list[range]) -> tuple[dict[str, list[int
         if f in FIELDS or f == "change":
             cols.setdefault(f, []).append(c)
     if "description" in cols:   # "Line item" beside "Description of Work" is the number, not the words
-        cols["description"].sort(key=lambda c: "description" not in _words(names[c]))
+        # and of two others ("Work", "Scope of Work") the one with words on more rows.
+        cols["description"].sort(key=lambda c: ("description" not in _words(names[c]), -sum(1 for _, _, r in table["body"] if c < len(r) and re.search(r"[A-Za-z]{2}", r[c]))))
     elif "item" in cols and not table["given"]:
         words = sum(1 for _, _, r in table["body"] if any(re.search(r"[A-Za-z]{3}", x) for x in _held(r, spans[cols["item"][0]])))
         if words * 2 >= len(table["body"]):
@@ -421,6 +422,8 @@ def _read_table(table: dict[str, Any], file: bool) -> dict[str, Any]:
                     cells = [x for c in cols[f] if (x := _figure(row, spans[c]))]
                     if cells and any(c in crowded and not (c < len(row) and row[c]) for c in cols[f]):
                         raise SovError(f"its figure ({cells[0][:20]}) is in a column with no heading")
+                    if cells and not _figure(row, spans[cols[f][0]]):   # "Total" says the same elsewhere, but here it is on its own
+                        raise SovError(f"its figure ({cells[0][:20]}) isn't under “{names[cols[f][0]]}” but in another column")
                     cell = cells[0] if cells else ""
                     if f == "amount":
                         entry["amount"], off = _money(cell, "Scheduled value")

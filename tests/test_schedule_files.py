@@ -203,6 +203,13 @@ class G703Tests(unittest.TestCase):
         self.assertEqual(out["total_cents"], 150_000)
         rows[1][3:] = [0, 1000]   # the same on every row: either will do
         self.assertEqual(sov_sheet.read_file("a.xlsx", xlsx(rows))["total_cents"], 150_000)
+        self.assertTrue(sov_sheet.read_text("Description\tValue\tContract\n\t\tValue\nTile\t1,200.26\t6,001.32").get("ask"))
+        out = sov_sheet.read_text("Item\tDescription of Work\tScheduled Value\tTotal\n\tDIVISION 1\t\t400\n1\tDemo\t500\t500")
+        self.assertEqual([l["description"] for l in out["lines"]], ["Demo"])
+        self.assertTrue(any("DIVISION 1" in w and "in another column" in w for w in out["warnings"]))
+        # Two columns of words: the one with words on every row is the description.
+        out = sov_sheet.read_text("Work\tItem No\tScope of Work\tScheduled Value\nsee plans\t1\tDemo\t500\n12\t2\tTile\t700")
+        self.assertEqual([l["description"] for l in out["lines"]], ["Demo", "Tile"])
         # Cost beside price, and "Total" beside what is billed.
         self.assertTrue(sov_sheet.read_text("Description\tQty\tUnit cost\tTotal cost\tUnit price\tTotal price\nTile\t10\t5\t50\t8\t80").get("ask"))
         self.assertTrue(sov_sheet.read_text("Description of Work\tPrevious\tThis Period\tTotal\nTile\t10\t5\t15").get("ask"))
@@ -497,7 +504,8 @@ class NeverSilentlyWrongTests(unittest.TestCase):
                 continue
             read += 1
             names = {name: f for name, f in truth}
-            worth = {l["description"]: sov.extend(sov.to_milli(l["quantity"]), sov.to_cents(l["rate"])) for l in out["lines"]}
+            # Words in a column with no heading may follow the description; a figure there never does.
+            worth = {re.sub(r"( see plans)+$", "", l["description"]): sov.extend(sov.to_milli(l["quantity"]), sov.to_cents(l["rate"])) for l in out["lines"]}
             self.assertEqual(len(worth), len(out["lines"]), where)
             for name, cents in worth.items():
                 self.assertIn(name, names, where)   # no subtotal, title or change order comes in as a line
