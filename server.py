@@ -1222,8 +1222,11 @@ class Handler(BaseHTTPRequestHandler):
         with RUNNING.one((company_id, user["id"], rid)) as mine:
             state = company_state(company_id) if mine else None
             sent = once.find(state, user["id"], rid) if mine else None
-            if mine and not sent:
-                self._saving = {"user": user["id"], "id": rid, "sum": summed, "reply": {}}
+            unsent = self._unsent_email(route, m, state, sent) if sent and sent["sum"] == summed else ""
+            if unsent:   # it went through, and its email failed on the way: sending it is what is asked
+                run = lambda: self._retry_email(user, company_id, unsent)
+            if mine and (not sent or unsent):
+                self._saving = {"user": user["id"], "id": rid, "sum": summed, "reply": dict((sent or {}).get("reply") or {})}
                 try:
                     run()
                 finally:
@@ -1238,8 +1241,16 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._json(200, self._said_again(route, m, user, state, sent))
 
-    def _keep_sent(self, state: dict) -> None:
-        """In _mutate, once the change went in: the save's one-time id goes in the same write."""
+    def _unsent_email(self, route: "Route", m: "re.Match", state: dict, sent: dict) -> str:
+        """The email a repeated Send again is about, while it is still to be sent: the one tried
+        again, or the new row made for one address. "" for any other save."""
+        email_id = {"_p_outbox_retry": lambda: m.group(1), "_p_outbox_resend": lambda: (sent.get("reply") or {}).get("resent_id")}.get(route.handler, str)()
+        return next((e["id"] for e in state.get("email_log", []) if email_id and e.get("id") == email_id and outbox.unsent(e)), "")
+
+    def _keep_sent(self, state: dict, **reply) -> None:
+        """In _mutate, once the change went in: the save's one-time id goes in the same write.
+        reply: what a repeat is told, as _add_to_reply."""
+        self._add_to_reply(**reply)
         if self._saving:
             once.keep(state, self._saving["user"], self._saving["id"], self._saving["sum"], self._saving["reply"])
             self._saving = None   # one save per request
@@ -2877,24 +2888,27 @@ class Handler(BaseHTTPRequestHandler):
         # Read pasted rows; nothing is saved until the schedule itself is saved.
         self._json(200, sov.parse_rows(_text(ctx.body, "text", limit=200_000)))
 
-    def _send_again_refused(self, ctx: "Ctx", email_id: str) -> bool:
+    def _send_again_refused(self, user: dict, company_id: str, email_id: str) -> bool:
         """Sending an email again, whole or to one address, takes what sending it took (L1;
         profiles.may_send_again): a pay app, send_payapps; a waiver, send_waivers. Answers 403
         and returns True when refused."""
-        state = company_state(ctx.company_id)
+        state = company_state(company_id)
         entry = next((e for e in state.get("email_log", []) if e.get("id") == email_id), None)
-        if profiles.may_send_again(ctx.user, entry, state):
+        if profiles.may_send_again(user, entry, state):
             return False
         self._json(403, {"error": NO_PERMISSION})
         return True
 
     def _p_outbox_retry(self, m, ctx: "Ctx") -> None:
-        if not self._send_again_refused(ctx, m.group(1)):
-            self._json(*outbox.retry_email(SITE, ctx.company_id, ctx.user, m.group(1), self._rid, saving=self._keep_sent))
+        self._retry_email(ctx.user, ctx.company_id, m.group(1))
+
+    def _retry_email(self, user: dict, company_id: str, email_id: str) -> None:
+        if not self._send_again_refused(user, company_id, email_id):
+            self._json(*outbox.retry_email(SITE, company_id, user, email_id, self._rid, saving=self._keep_sent))
 
     def _p_outbox_resend(self, m, ctx: "Ctx") -> None:
         """Send to this recipient again (Siteline comparison, item 5): one address of an email."""
-        if self._send_again_refused(ctx, m.group(1)):
+        if self._send_again_refused(ctx.user, ctx.company_id, m.group(1)):
             return
         self._json(*outbox.resend_to(SITE, ctx.company_id, ctx.user, m.group(1), _text(ctx.body, "email", limit=254), ctx.actor, self._rid,
                                        saving=self._keep_sent))
