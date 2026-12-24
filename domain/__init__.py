@@ -1784,7 +1784,7 @@ def record_follow_up(
     lead = "Following up" if count == 1 else f"{ORDINALS[count]} follow-up" if count in ORDINALS else f"Follow-up {count}"
     subject = f"{lead}: {numbers} — {job['name']}"
     owed = [(inv, _owed_on(job, inv)) for inv in unpaid]
-    listing = "; ".join(f"{inv['number']} {money(cents)} sent {(inv.get('sent_at') or '')[:10]}" for inv, cents in owed)
+    listing = "; ".join(f"{inv['number']} {money(cents)} sent {sent_day(inv)}" for inv, cents in owed)
     if len(owed) > 1:
         listing += f"; total {money(sum(cents for _, cents in owed))}"
     usual = _int_or(payer.get("usual_approval_days"), 14)
@@ -3528,7 +3528,7 @@ def today_rows(state: dict[str, Any], now: datetime | None = None, today: date |
                 names = f"{_pay_app_list(unpaid)} are unpaid; the oldest" if len(unpaid) > 1 else oldest["number"]
                 since = f", last follow-up {_day_words(oldest['last_follow_up_at'])}" if oldest.get("last_follow_up_at") else ""
                 add(4, "follow_up", job, "Follow up", "copper",
-                    f"{names} was sent {_day_words(oldest.get('sent_at'))}{since}. Emails {payer.get('ap_email') or 'the client'}.",
+                    f"{names} was sent {_day_words(sent_day(oldest))}{since}. Emails {payer.get('ap_email') or 'the client'}.",
                     "Send follow-up", invoice_id=oldest["id"], due=follow.date().isoformat())
             # Approved on the customer's page (R4-08): no follow-up until the day after the date they gave.
             elif promised:
@@ -4742,11 +4742,12 @@ def sign_change_order(
 
 def mark_co_signed(
     state: dict[str, Any], job_id: str, co_id: str, record_id: str, actor: str = "owner",
-    signer_name: Any = None, signed_on: Any = None,
+    signer_name: Any = None, signed_on: Any = None, signed_at: str = "",
 ) -> dict[str, Any]:
     """Approve a change order signed on paper: the job record must hold the signed copy. The
     server also asks who signed it and the date they signed (M9), no later than today; None is
-    for callers from before that (tests, scripts)."""
+    for callers from before that (tests, scripts). signed_at: the UTC time it was signed, when
+    signed_on is only the day of that time (DocuSign), kept for co_started_unsigned."""
     job, co = _pending_co(state, job_id, co_id)
     errors: dict[str, str] = {}
     record = next((r for r in job.get("records", []) if r["id"] == record_id), None)
@@ -4769,6 +4770,8 @@ def mark_co_signed(
         co["signed_evidence"]["signer_name"] = signer
     if day:
         co["signed_evidence"]["signed_on"] = day
+    if signed_at:
+        co["signed_evidence"]["signed_at"] = signed_at
     approve_change_order(state, job_id, co_id, actor)
     if signer:
         co["history"][-1]["note"] = f"signed on paper by {signer}" + (f" on {day}" if day else "")
@@ -4812,15 +4815,28 @@ def co_signed_on(co: dict[str, Any]) -> str:
     return str(co.get("approved_at") or "")[:10] if co.get("status") == "approved" else ""
 
 
+def _co_signed_time(co: dict[str, Any]) -> str:
+    """The UTC time the client signed, where co_signed_on is only the day of that time; "" when
+    somebody typed the day."""
+    if co.get("signature"):
+        return str(co["signature"].get("at") or "")
+    ev = co.get("signed_evidence") or {}
+    if ev.get("signed_at"):
+        return str(ev["signed_at"])
+    return "" if ev.get("signed_on") else str(ev.get("at") or co.get("approved_at") or "")
+
+
 def co_started_unsigned(co: dict[str, Any]) -> bool:
     """Work began before the client signed (M9): pending with a start date, or signed after it.
-    The flag stays once signed, as a record."""
+    The flag stays once signed, as a record. A signature known by its UTC time counts from the
+    earliest day it could have been where they signed (earliest_day): 8:30 pm in Atlanta on the
+    day work started is not after it. changeorders.js coSignedOn goes by the same day."""
     started = co.get("work_started_on")
     if not started:
         return False
     if co.get("status") == "pending":
         return True
-    signed = co_signed_on(co)
+    signed = earliest_day(_co_signed_time(co)) or co_signed_on(co)
     return co.get("status") == "approved" and bool(signed) and signed > started
 
 
@@ -4834,8 +4850,11 @@ def _set_work_started(state: dict[str, Any], job: dict[str, Any], co: dict[str, 
 
 def _note_signed_after_start(state: dict[str, Any], job: dict[str, Any], co: dict[str, Any]) -> None:
     if co_started_unsigned(co):
+        day, at = co_signed_on(co), _co_signed_time(co)
+        if at and earliest_day(at) != day:
+            day += f" at {at[11:16]} UTC"   # could be the evening before where they signed
         audit(state, job["id"], "co_signed_after_start",
-              f"CO {co['number']} was signed {co_signed_on(co)}, after work started {co['work_started_on']}.", "duracash")
+              f"CO {co['number']} was signed {day}, after work started {co['work_started_on']}.", "duracash")
 
 
 def set_co_work_started(state: dict[str, Any], job_id: str, co_id: str, work_started_on: Any, actor: str = "owner") -> dict[str, Any]:
@@ -4917,7 +4936,7 @@ def void_draft(state: dict[str, Any], job_id: str, actor: str = "owner") -> dict
         body = (
             f"{payer.get('approver') or payer['name']},\n\n"
             f"We have withdrawn pay application {draft['number']} for {job['name']} ({money(went['amount_cents'])}), "
-            f"sent {str(went.get('sent_at') or '')[:10]}. Nothing is due on it; please set it aside."
+            f"sent {sent_day(went)}. Nothing is due on it; please set it aside."
             f"\n\nIf a corrected pay app is due, it follows separately."
             f"\n\n{sign_off(state, actor)}"
         )
@@ -5012,7 +5031,7 @@ def void_sent_pay_app(state: dict[str, Any], job_id: str, invoice_id: str, reaso
     body = (
         f"{payer.get('approver') or payer['name']},\n\n"
         f"We have withdrawn pay application {invoice['number']} for {job['name']} ({money(invoice['amount_cents'])}), "
-        f"sent {(invoice.get('sent_at') or '')[:10]}. Nothing is due on it; please set it aside.\n\n"
+        f"sent {sent_day(invoice)}. Nothing is due on it; please set it aside.\n\n"
         f"Why: {reason}\n\nIf a corrected pay app is due, it follows separately."
         f"\n\n{sign_off(state, actor)}"
     )

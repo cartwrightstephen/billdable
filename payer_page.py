@@ -165,7 +165,7 @@ def _previous(job: dict[str, Any], invoice: dict[str, Any]) -> str:
             break
         if inv.get("status") not in domain.BILLED_STATUSES:
             continue
-        rows.append(f'<div class="row"><span>{_e(inv["number"])} · sent {_e(_date(inv.get("sent_at")))}</span>'
+        rows.append(f'<div class="row"><span>{_e(inv["number"])} · sent {_e(_date(domain.sent_day(inv)))}</span>'
                     f'<span>{_e(domain.money(inv["amount_cents"]))} · {_e(STATUS_WORDS.get(inv["status"], inv["status"]))}</span></div>')
     return "".join(rows)
 
@@ -251,8 +251,8 @@ def render(state: dict[str, Any], job: dict[str, Any], invoice: dict[str, Any], 
             + f'<p class="sub">{_e(company)} · {_e(job.get("address", ""))}</p>'
             + f"<h1>{_e(invoice['number'])}: {_e(domain.money(invoice['amount_cents']))}</h1>"
             + f'<p class="sub">{_e(job["name"])} · {_e(STATUS_WORDS.get(invoice.get("status"), invoice.get("status", "")))}'
-            + (f" · sent {_e(_date(invoice.get('sent_at')))}" if invoice.get("sent_at") and invoice.get("status") != "sent"
-               else f" {_e(_date(invoice.get('sent_at')))}" if invoice.get("sent_at") else "") + "</p>"
+            + (f" · sent {_e(_date(domain.sent_day(invoice)))}" if invoice.get("sent_at") and invoice.get("status") != "sent"
+               else f" {_e(_date(domain.sent_day(invoice)))}" if invoice.get("sent_at") else "") + "</p>"
             + received
             + _approval(company, invoice, base, errors if form == "approve" else {})
             + f'<p><a class="btn secondary" href="{_e(base)}/pdf">Open the pay app PDF</a></p>'

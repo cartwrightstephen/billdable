@@ -320,7 +320,7 @@ def invoice_body(state: dict[str, Any], job: dict[str, Any], invoice: dict[str, 
     if not billing:
         raise domain.GateError("Choose the QuickBooks item pay apps are billed on, on the QuickBooks card, first.")
     retainage = (m.get("retainage_item") or {}).get("id")
-    issued = str(invoice.get("sent_at") or invoice.get("created_at") or "")[:10]
+    issued = str(domain.sent_day(invoice) or invoice.get("created_at") or "")[:10]   # the PDF's date
     body = {
         "CustomerRef": {"value": customer_id},
         "DocNumber": invoice["number"][:DOC_NUMBER_MAX],
@@ -455,7 +455,7 @@ def fetch_payments(company_id: str, state: dict[str, Any]) -> list[dict[str, Any
     waiting = open_pushed(state)
     if not waiting:
         return []
-    first = min(str(inv.get("sent_at") or inv.get("created_at") or date.today().isoformat())[:10] for inv in waiting)
+    first = min(str(domain.sent_day(inv) or inv.get("created_at") or date.today().isoformat())[:10] for inv in waiting)
     try:
         since = (date.fromisoformat(first) - timedelta(days=31)).isoformat()
     except ValueError:

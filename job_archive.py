@@ -61,7 +61,7 @@ def summary_text(state: dict[str, Any], job: dict[str, Any]) -> str:
     for inv in job.get("invoices", []):
         if inv.get("status") == "void" and not inv.get("sent_at"):
             continue
-        lines.append(f"  {inv['number']}  {money(inv['amount_cents'])}  {inv.get('status', '')}  sent {_day(inv.get('sent_at'))}")
+        lines.append(f"  {inv['number']}  {money(inv['amount_cents'])}  {inv.get('status', '')}  sent {domain.sent_day(inv) or '-'}")
     lines += ["", "Payments:"]
     lines += [f"  {_day(p.get('matched_at'))}  {money(p['amount_cents'])}  {p.get('reference') or ''}".rstrip()
               for p in job.get("payments", [])] or ["  None"]

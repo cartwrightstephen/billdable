@@ -1,6 +1,6 @@
 // Where a job stands: blocked or not, the one next step, status pills, change-order signatures and waiver kinds.
 
-import { unesc, fmtDate, fmtDateTime, toDate, centsFrom, percentFrom, money, words, waitingForSignature } from "./format.js";
+import { unesc, fmtDate, fmtDateTime, sentDay, toDate, centsFrom, percentFrom, money, words, waitingForSignature } from "./format.js";
 import { termText } from "./terms.js";
 
 // The job record's kinds, as domain.RECORD_KINDS and importer.KINDS have them.
@@ -156,7 +156,7 @@ export function coSignature(co) {
     <p class="sub">Kept with it: the consent they agreed to, their network address and browser, and a fingerprint of what they saw (${String(co.signature.snapshot_sha256).slice(0, 12)}…).</p>`;
   // On paper (M9): who signed it and the date they signed, when recorded; then the copy on the job record.
   const ev = co.signed_evidence;
-  if (ev) return `<div class="money-row"><span class="label">Signed</span><span>${ev.signer_name ? `${ev.signer_name}, ${fmtDate(ev.signed_on || ev.at)} (on paper)` : "On paper"}</span></div>
+  if (ev) return `<div class="money-row"><span class="label">Signed</span><span>${ev.signer_name ? `${ev.signer_name}, ${fmtDate(ev.signed_at || ev.signed_on || ev.at)} (on paper)` : "On paper"}</span></div>
     <p class="sub">Paper copy in the job records: ${ev.label} (recorded by ${ev.by}, ${fmtDate(ev.at)}).</p>`;
   return "";
 }
@@ -463,7 +463,7 @@ export function waitingText(j, now = new Date()) {
   const inv = f.invoice;
   if (f.promised && f.due > now) return `Approved by ${inv.approved_by_payer || p.approver || p.name || "the client"} ${fmtDate(inv.approved_at)}; expect payment ${fmtDate(inv.expected_payment_on)}.`;
   if (f.noted && f.due > now) return `Waiting on ${p.approver || p.name || "the client"}. Conversation ${fmtDate(j.contact_noted_at)}; check again ${fmtDate(f.day)}.`;
-  return `Waiting on ${p.approver || p.name || "the client"}. Sent ${fmtDate(f.invoice.sent_at)}; ${when}.`;
+  return `Waiting on ${p.approver || p.name || "the client"}. Sent ${fmtDate(sentDay(f.invoice))}; ${when}.`;
 }
 
 // The job page's buttons (R3-04): one main button (or none while the client has the pay app and

@@ -56,12 +56,21 @@ export function coAccruedHtml(j, co) {
   </div>`;
 }
 
-// The day a change order was signed (domain.co_signed_on): online, on paper, else when it was approved.
-function coSignedOn(co) {
-  if (co.signature) return String(co.signature.at || "").slice(0, 10);
+// The earliest day it could have been where the person was at a UTC time (domain.earliest_day).
+function earliestDay(at) {
+  const t = Date.parse(at || "");
+  return isNaN(t) || String(at).length === 10 ? String(at || "") : new Date(t - 12 * 3600000).toISOString().slice(0, 10);
+}
+
+// The day a change order was signed, as domain.co_started_unsigned counts it: the day typed for a
+// paper copy; a signature known by its time (online, in DocuSign), the earliest day it could be.
+export function coSignedOn(co) {
+  if (co.signature) return earliestDay(co.signature.at);
   const ev = co.signed_evidence || {};
-  if (Object.keys(ev).length) return String(ev.signed_on || ev.at || co.approved_at || "").slice(0, 10);
-  return co.status === "approved" ? String(co.approved_at || "").slice(0, 10) : "";
+  if (ev.signed_at) return earliestDay(ev.signed_at);
+  if (ev.signed_on) return String(ev.signed_on).slice(0, 10);
+  if (Object.keys(ev).length) return earliestDay(ev.at || co.approved_at);
+  return co.status === "approved" ? earliestDay(co.approved_at) : "";
 }
 
 // The contract sum with this change order (M8): what was signed before it, this one, and the

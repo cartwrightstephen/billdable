@@ -135,9 +135,10 @@ def _p_docusign_settings(self, m, ctx) -> None:
 
 # ----- sending -----
 
-def _envelope_for(state: dict, ctx, body: dict) -> dict[str, Any]:
+def _envelope_for(state: dict, ctx, body: dict, today: str = "") -> dict[str, Any]:
     """What is signed: its PDF, a label, the second signer if any, and what the envelope record
-    keeps to mark it signed later. Refused (GateError) as the typed signature would be."""
+    keeps to mark it signed later. Refused (GateError) as the typed signature would be. today: the
+    signer's own date, from the page."""
     user = ctx.user
     kind = S._text(body, "kind")
     job_id = S._text(body, "job_id")
@@ -176,7 +177,7 @@ def _envelope_for(state: dict, ctx, body: dict) -> dict[str, Any]:
         if waiver_kind and waiver_kind.endswith("_final") != (which == "final"):
             raise domain.GateError("That waiver type doesn't match the form. Open the form from the job again, then sign it.")
         for_id = S._text(body, "for_id")
-        out["pdf"], out["name"] = docusign.waiver_pdf(state, job_id, for_id, which)
+        out["pdf"], out["name"] = docusign.waiver_pdf(state, job_id, for_id, which, today=today)
         words = domain.WAIVER_KINDS.get(waiver_kind) or ("Final lien waiver" if which == "final" else "Lien waiver")
         out.update(label=f"{words} - {job['name']}"[:120], subject=f"Please sign: {words} - {job['name']}"[:100],
                    for_id=for_id, which=which, waiver_kind=waiver_kind, dates=(False, False))
@@ -197,8 +198,9 @@ def _p_docusign_sign(self, m, ctx) -> None:
         self._json(409, {"error": "Your account needs an email address to sign in DocuSign."})
         return
     state = _load(ctx.company_id)
+    today = S._senders_day(self, ctx)
     try:
-        what = _envelope_for(state, ctx, ctx.body)
+        what = _envelope_for(state, ctx, ctx.body, today)
     except S.OwnerOnly:
         self._json(403, {"error": S.NO_PERMISSION})
         return
@@ -216,7 +218,7 @@ def _p_docusign_sign(self, m, ctx) -> None:
         return
     env = {"id": envelope_id, "company_id": ctx.company_id, "status": "sent", "created_at": domain.utcnow(),
            "user_id": ctx.user["id"], "user_name": ctx.actor, "signer": {"name": signer["name"], "email": email},
-           "client_signer": what["second"], "webhook": bool(notify),
+           "client_signer": what["second"], "webhook": bool(notify), "day": domain.own_day(today),
            **{k: what.get(k) for k in ("kind", "job_id", "label", "invoice_id", "stamp", "title", "co_id", "for_id", "which", "waiver_kind") if what.get(k) is not None}}
     docusign.save_envelope(env)
     status, payload = self._mutate(ctx.company_id, lambda st: domain.audit(

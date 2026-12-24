@@ -859,11 +859,11 @@ def _digest(sheet: dict[str, Any]) -> str:
 def _billed_before(state: dict[str, Any], job: dict[str, Any], rec: dict[str, Any]) -> list[str]:
     """A pay app that went to the client and ran to this day or later, billing a line this record
     adds to: the work may be on it already, typed there by hand, and would be billed again."""
-    from domain import DRAFT_STATUSES
+    from domain import DRAFT_STATUSES, sent_day
     lines = {q["line_id"]: q["line"] for q in rec["quantities"] if rec["again"] or not q["duplicate"]}
     out = []
     for inv in sov.live_invoices(job):
-        ran_to = str(inv.get("period_to") or inv.get("sent_at") or "")[:10]
+        ran_to = str(inv.get("period_to") or sent_day(inv))[:10]
         if inv.get("status") in DRAFT_STATUSES or ran_to < rec["day"]:
             continue
         billed = [lines[e["line_id"]] for e in inv.get("sov_lines") or [] if e["line_id"] in lines and e.get("amount_cents")]

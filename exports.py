@@ -99,7 +99,7 @@ def payapps_rows(state: dict[str, Any]) -> list[list[str]]:
             rows.append([text(inv.get("number")), text(job.get("name")), text(_client(state, job)), _day(inv.get("period_to")),
                          dollars(inv.get("amount_cents")), dollars(inv.get("retainage_cents")),
                          PAYAPP_WORDS.get(inv.get("status"), text(inv.get("status"))), "Yes" if inv.get("final") else "",
-                         _day(inv.get("sent_at")), dollars(net.get(inv["id"], 0)), paid_on])
+                         domain.sent_day(inv), dollars(net.get(inv["id"], 0)), paid_on])
     return rows
 
 

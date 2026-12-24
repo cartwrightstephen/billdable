@@ -218,8 +218,9 @@ def render(company: dict[str, Any] | str, job: dict[str, Any], payer: dict[str, 
     mark = {"void": "VOID", "draft": "DRAFT - not submitted", "awaiting_approval": "DRAFT - awaiting approval"}.get(status, "")
     if status != "void" and mark and invoice.get("pencil_status") == "sent":
         mark = "PENCIL COPY - for review, not for payment"
-    # The sender's own day (sent_on); a pay app sent before that was kept prints the day of its UTC time.
-    date = str(invoice.get("sent_on") or invoice.get("sent_at") or invoice.get("created_at") or "")[:10]
+    # The sender's own day (sent_day); a pay app sent before that was kept prints the day of its UTC time.
+    from domain import sent_day   # here: domain imports this module
+    date = str(sent_day(invoice) or invoice.get("created_at") or "")[:10]
     pages: list[_Page] = []
 
     def footer(page: _Page, n: int, total: int) -> None:
@@ -320,7 +321,7 @@ def render(company: dict[str, Any] | str, job: dict[str, Any], payer: dict[str, 
             who = ", ".join(x for x in [sig.get("name", ""), sig.get("title", "")] if x)
             p.text(MARGIN + 20, y, _fit(f"/s/ {sig.get('signed_name') or sig.get('name', '')}", 34), "F2", 10)
             p.text(MARGIN + 220, y, _fit(who, 36), "F1", 9.5)
-            p.right(MARGIN + 520, y, f"Date {str(sig.get('approved_at') or '')[:10]}", 9.5)
+            p.right(MARGIN + 520, y, f"Date {str(sig.get('approved_on') or sig.get('approved_at') or '')[:10]}", 9.5)
     pages.append(p)
 
     # Continuation sheet: every schedule line, or the pay app's lines when the job has no schedule.

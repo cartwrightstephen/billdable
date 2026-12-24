@@ -4514,7 +4514,7 @@ def _revise(state: dict, job_id: str, invoice_id: str, ctx: "Ctx") -> None:
         pdf, _ = payapp_pdf.for_invoice(state, job["id"], invoice["id"])
         if not pdf:
             return ""
-        name = f"{invoice['number']} as sent {str(invoice.get('sent_at') or '')[:10]}.pdf"
+        name = f"{invoice['number']} as sent {domain.sent_day(invoice)}.pdf"
         meta = importer.save_file(state, ctx.company_id, name, pdf, ctx.actor)
         meta["revision_of"] = invoice["id"]
         return meta["id"]
@@ -4937,6 +4937,7 @@ JOB_ACTIONS = {
     "payapp-approve": (False, lambda h, st, j, i, c: domain.approve_payapp(st, j, c.actor, c.user.get("id", ""),
                                                                           invoice_id=_text(c.body, "invoice_id"), seen=_text(c.body, "stamp"),
                                                                           signature=_text(c.body, "signature", limit=200), title=_text(c.body, "title", limit=200),
+                                                                          on=domain.own_day(_senders_day(h, c)),
                                                                           ip=h._client_ip(), user_agent=h.headers.get("User-Agent", ""))),
     "reopen": (False, lambda h, st, j, i, c: domain.reopen_job(st, j, _text(c.body, "reason"), c.actor)),
     "undo-done": (False, lambda h, st, j, i, c: domain.undo_mark_done(st, j, c.actor)),

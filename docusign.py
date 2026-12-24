@@ -42,6 +42,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import textwrap
 import threading
@@ -675,9 +676,10 @@ def anchors(page: Any, x: float, y: float, n: int = 0) -> None:
     page.ops.append(b"q 1 1 1 rg BT /F1 10 Tf %g %g Td (%s) Tj ET Q" % (x + 340, y, ANCHOR_DATE[n].encode()))
 
 
-def waiver_pdf(state: dict[str, Any], job_id: str, for_id: str, which: str) -> tuple[bytes, str]:
+def waiver_pdf(state: dict[str, Any], job_id: str, for_id: str, which: str, today: str = "") -> tuple[bytes, str]:
+    """today: the signer's own date, from the page; it is printed on the form."""
     import waiver_form
-    data, name, refused = waiver_form.for_waiver(state, job_id, for_id, which, for_docusign=True)
+    data, name, refused = waiver_form.for_waiver(state, job_id, for_id, which, for_docusign=True, today=today)
     if refused or not data:
         raise _gate()(refused or "No state form for this waiver.")
     return data, name
@@ -685,11 +687,30 @@ def waiver_pdf(state: dict[str, Any], job_id: str, for_id: str, which: str) -> t
 
 # ----- filing a completed envelope -----
 
-def _day(at: str) -> str:
+def _when(at: str) -> datetime | None:
+    """A DocuSign time (UTC, "2026-12-23T01:30:00.0000000Z": more decimals than Python 3.9 reads)."""
     try:
-        return datetime.fromisoformat(at.replace("Z", "+00:00")).date().isoformat()
+        when = datetime.fromisoformat(re.sub(r"\.\d+", "", at).replace("Z", "+00:00"))
     except ValueError:
-        return date.today().isoformat()
+        return None
+    return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+
+
+def _day(at: str) -> str:
+    when = _when(at)
+    return when.date().isoformat() if when else date.today().isoformat()
+
+
+def _signer_day(env: dict[str, Any], at: str) -> str:
+    """The company signer's own day at the time they signed, for the date by their signature: the
+    page's day when they opened it for signing, if that can be the day of `at`; else UTC's day of
+    `at` (signed on a later day than it was opened). "" with no time."""
+    import domain
+    when = _when(at)
+    if not when:
+        return ""
+    utc = when.date().isoformat()
+    return env["day"] if env.get("day") in (utc, domain.earliest_day(when.isoformat())) else utc
 
 
 def file_signed(state: dict[str, Any], env: dict[str, Any], info: dict[str, Any], metas: list[dict[str, Any]]) -> dict[str, Any]:
@@ -720,13 +741,14 @@ def file_signed(state: dict[str, Any], env: dict[str, Any], info: dict[str, Any]
     if kind == "payapp":
         # Signed first, then filed: the copy on the record doesn't go with the email, so it leaves
         # the signature's stamp (what Review & send shows) as it is.
+        signed_at = first.get("signed_at") or info.get("completed_at") or ""
         try:
             domain.approve_payapp(state, job_id, actor, env.get("user_id", ""), invoice_id=env.get("invoice_id"), seen=env.get("stamp"),
-                                  signature=signer_name, title=env.get("title") or "", user_agent="DocuSign")
+                                  signature=signer_name, title=env.get("title") or "", user_agent="DocuSign", on=_signer_day(env, signed_at))
             invoice = _draft(_job(state, job_id))
             approval = next((a for a in invoice.get("approvals") or [] if a.get("id") == env.get("user_id")), None)
             if approval is not None:
-                approval.update(method="docusign", envelope_id=env["id"], signed_at=first.get("signed_at") or info.get("completed_at") or "")
+                approval.update(method="docusign", envelope_id=env["id"], signed_at=signed_at)
         except domain.GateError as exc:
             note = f"Signed in DocuSign, but it doesn't count as the approval: {exc}"
         record_ids.append(file_one(signed, f"{label} (signed in DocuSign)", record_kind))
@@ -750,8 +772,10 @@ def file_signed(state: dict[str, Any], env: dict[str, Any], info: dict[str, Any]
             co["docusign"] = {"envelope_id": env["id"], "record_ids": record_ids, "company_signer": signer_name,
                               "client_signer": client.get("name", ""), "completed_at": info.get("completed_at") or ""}
             if client and client.get("status") == "completed":
+                signed_at = client.get("signed_at") or info.get("completed_at") or ""
+                when = _when(signed_at)
                 domain.mark_co_signed(state, job_id, env["co_id"], rid, actor, signer_name=client.get("name") or env["client_signer"]["name"],
-                                      signed_on=_day(client.get("signed_at") or info.get("completed_at") or ""))
+                                      signed_on=_day(signed_at), signed_at=when.isoformat() if when else "")
                 co["history"][-1]["note"] = f"signed in DocuSign by {signer_name} and {client.get('name')}"
             else:
                 co.setdefault("support_record_ids", []).append(rid)

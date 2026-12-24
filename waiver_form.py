@@ -304,10 +304,10 @@ def _appearance(value: str, w: float, h: float, multi: bool) -> bytes:
 
 
 def for_waiver(state: dict[str, Any], job_id: str, for_id: str = "", which: str = "interim",
-               for_docusign: bool = False) -> tuple[bytes | None, str, str]:
+               for_docusign: bool = False, today: str = "") -> tuple[bytes | None, str, str]:
     """(PDF, file name, refusal) for a job's waiver in its state's form. for_docusign: the copy
-    signed in DocuSign now, so its day, month and year are today's and the signature blank has
-    its anchor. Refused: no form for the
+    signed in DocuSign now, so its day, month and year are today's (today: the page's own date) and
+    the signature blank has its anchor. Refused: no form for the
     job's state (or not switched on), or a final waiver while money on the job is still to come
     (decision 6), unless for_id is the retainage request (domain.RETAINAGE_REQUEST) and that
     request is for the last money (domain.retainage_final_holds)."""
@@ -337,7 +337,7 @@ def for_waiver(state: dict[str, Any], job_id: str, for_id: str = "", which: str 
     form = forms[which]
     values = prefill(state, job, for_id, which)
     if for_docusign:
-        today = date.today()
-        values.update(day=str(today.day), month=today.strftime("%B"), year=str(today.year))
+        signing = date.fromisoformat(domain.local_today(today))   # the signer's own day, not UTC's
+        values.update(day=str(signing.day), month=signing.strftime("%B"), year=str(signing.year))
     name = re.sub(r"[^A-Za-z0-9._-]", "-", f"{job.get('code') or job['id']}-{st}-{which}-waiver") + ".pdf"
     return render(form["paragraphs"], form["title"], values, anchors=for_docusign), name, ""

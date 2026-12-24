@@ -6,7 +6,7 @@
 // file, the CSV lists (jobs, pay apps, payments, change orders), each sent pay app's PDF and
 // QuickBooks file, the calendar feed and the logs. Emails and texts that come in by themselves
 // are on Communications.
-import { money, fmtDate, words, esc, escDeep, unesc } from "../format.js";
+import { money, fmtDate, sentDay, words, esc, escDeep, unesc } from "../format.js";
 import { pathFor } from "../routes.js";
 import { jobFilterOptions, jobFilterShown, openJobs } from "../jobs.js";
 import { moreButton } from "../dom.js";
@@ -103,7 +103,7 @@ const MAX_QTY_XLSX = 700 * 1024;   // base64 of it has to fit in a 1 MB request,
 // The PDF and the QuickBooks file of one sent pay app.
 export function sentPayAppRow(r) {
   return `<tr><td><a href="${pathFor("payapp-detail", r.job_id, r.invoice_id)}" data-action="open-payapp" data-job="${r.job_id}" data-inv="${r.invoice_id}">${r.number}</a></td>
-      <td>${r.job}</td><td>${fmtDate(r.sent_at)}</td><td class="num">${money(r.amount_cents)}</td><td>${words(r.status)}</td>
+      <td>${r.job}</td><td>${fmtDate(sentDay(r))}</td><td class="num">${money(r.amount_cents)}</td><td>${words(r.status)}</td>
       <td class="row-actions"><a class="btn secondary small" href="/api/jobs/${r.job_id}/payapp/${r.invoice_id}.pdf" target="_blank" rel="noopener">PDF</a>${QBO_READY.has(r.status) ? qboCsvLink(r.job_id, r.invoice_id) : ""}</td></tr>`;
 }
 

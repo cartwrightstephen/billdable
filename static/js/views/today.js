@@ -1,6 +1,6 @@
 // Dashboard: the overview with the To Do list, the setup checklist and Results (folded), and
 // Calendar with its Tasks block. The Daily record is in daily.js.
-import { unesc, esc, escDeep, money, toDate, fmtDate } from "../format.js";
+import { unesc, esc, escDeep, money, toDate, fmtDate, sentDay } from "../format.js";
 import { isBlocked, nextStep, statusPill, openJobs, jobFilterShown } from "../jobs.js";
 import { pathFor } from "../routes.js";
 import { readJson, setNetBanner, postJson } from "../net.js";
@@ -424,9 +424,9 @@ export const views = {
       const follow = followUpEvent(j, today);
       if (follow) add(follow.day, `${j.code} follow-up`, follow.overdue ? "overdue" : "", j.id);
       j.invoices.forEach(inv => {
-        if (inv.sent_at) add(inv.sent_at, `${inv.number} sent`, "", j.id);
+        if (inv.sent_at) add(sentDay(inv), `${inv.number} sent`, "", j.id);
         if (inv.status === "sent" && inv.sent_at) {
-          const appr = toDate(inv.sent_at);
+          const appr = toDate(sentDay(inv));
           appr.setDate(appr.getDate() + (j.payer.usual_approval_days || 14));
           add(localDay(appr), `${j.code} expected approval`, "", j.id);
         }

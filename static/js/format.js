@@ -127,6 +127,16 @@ export function fmtDateTime(iso) {
   return d.toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
+// The day a pay app went, wherever it is shown (domain.sent_day): the sender's own day (sent_on);
+// one from before that was kept has only its time. sent_at stays what sorts and what is late.
+export const sentDay = (inv) => (inv && (inv.sent_on || inv.sent_at)) || "";
+
+// A date and time, beside the person's own day it happened on: to someone reading in another time
+// zone, where the clock would name a different day, only their day. day is "" when none was kept.
+export function fmtWhen(iso, day) {
+  return day && fmtDate(day) !== fmtDate(iso) ? fmtDate(day) : fmtDateTime(iso);
+}
+
 // "in_progress" -> "In progress"; the result is escaped again because it goes into HTML.
 export function words(code) {
   const text = unesc(code || "").replace(/_/g, " ").trim();
