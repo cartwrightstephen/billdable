@@ -80,7 +80,10 @@ export default async function ({ browser, page, BASE, step, signedInPage, confir
     await p.selectOption("#daily-ts-pick-1", "__other");
     await p.fill("#daily-ts-name-1", "Ben (day labor)");
     await p.locator("#daily-ts-hours-1").pressSequentially("16x");
-    assert.equal(await p.inputValue("#daily-ts-hours-1"), "16", "hours take numbers only");
+    assert.equal(await p.inputValue("#daily-ts-hours-1"), "16x", "hours stay as typed, never made another number");
+    await p.locator("#daily-ts-hours-1").blur();
+    await p.locator("#daily-ts-hours-1-err", { hasText: "Enter hours like 7.5." }).waitFor();
+    await p.fill("#daily-ts-hours-1", "16");
     await p.locator("#daily-ts-total", { hasText: "Total: 24 h" }).waitFor();
     // Each other kind of document is a chip that opens its section (Round 1, item 15).
     assert.equal(await p.locator('[data-record-section]:not([data-record-section="time_sheets"])').count(), 0, "no document section until its chip is tapped");
