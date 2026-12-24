@@ -7,7 +7,7 @@ import { askConfirm } from "../dom.js";
 import { field, draftValue, clearForm } from "../forms.js";
 import { state, me, currentView, onSessionEnd } from "../state.js";
 import { render, toast, emptyState, nav, setState, can, perms } from "../app-core.js";
-import { canRecord, needsPick, splitTooMuch, picksFrom, afterRecord, refreshOwed } from "../payimport.js";
+import { canRecord, needsPick, splitTooMuch, whyText, picksFrom, afterRecord, refreshOwed } from "../payimport.js";
 import { qboCsvLink } from "./money.js";
 import { openJobs, payAppStarts } from "../jobs.js";
 import { acceptingImportHtml } from "./promptpay.js";
@@ -182,7 +182,7 @@ export function paymentsImportHtml() {
           <tr><th>Record</th><th>Date</th><th>Client</th><th>Number</th><th>Amount</th><th>Pay app</th><th>Why</th></tr>
           ${imp.rows.map((row, n) => `<tr><td>${qboTick(row, n)}</td>
             <td>${row.date ? fmtDate(row.date) : "—"}</td><td>${row.customer}</td><td>${row.ref}</td><td class="num">${money(row.amount_cents)}</td>
-            <td>${qboPayAppCell(row, n)}</td><td class="sub">${row.reason}</td></tr>`).join("")}
+            <td>${qboPayAppCell(row, n)}</td><td class="sub">${whyText(row)}</td></tr>`).join("")}
         </table></div>
         ${acceptingImportHtml(imp.rows)}
         <div class="form-inline">${can("record_payments") ? `<button class="btn" data-action="qbo-apply">Record the ticked payments</button>` : `<span class="sub">Your profile doesn't include Record payments, so someone who has it records these.</span>`}<button class="btn secondary" data-action="qbo-cancel">Cancel</button></div>`

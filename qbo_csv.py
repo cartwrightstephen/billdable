@@ -90,13 +90,21 @@ MAX_XLSX_CELL = 32_767           # characters in a cell, Excel's own limit
 MAX_COLS = 256
 
 
+_COLS: dict[str, int] = {}                          # the letters met so far: a sheet has the same few over and over
+
+
 def _col(ref: str) -> int:
     """The column number of a cell reference ("A1" is 0), or MAX_COLS for one past the limit."""
+    letters = (ref or "").rstrip("0123456789")
+    if letters in _COLS:
+        return _COLS[letters]
     n = 0
-    for ch in re.match(r"[A-Z]*", ref or "").group(0):
+    for ch in re.match(r"[A-Z]*", letters).group(0):
         n = n * 26 + ord(ch) - 64
         if n > MAX_COLS:
             return MAX_COLS
+    if len(letters) <= 2 and letters.isascii() and letters.isalpha():
+        _COLS[letters] = max(n - 1, 0)
     return max(n - 1, 0)
 
 
@@ -312,6 +320,7 @@ class _SheetRows:
         self.line = 1                              # the line of the text the next row starts on
         self.hidden: set[int] = set()              # the lines of rows Excel hides
         self.row_hidden = False
+        self.wide = False                          # something stands past the last column kept
         self.cells: dict[int, str] | None = None   # the row being read
         self.cell: dict[str, str] | None = None    # the cell being read: its attributes
         self.value: list[str] | None = None        # its <v>, the first if there are more
@@ -345,6 +354,8 @@ class _SheetRows:
             value = self._cell_value()
             if col < MAX_COLS and self.cells is not None:
                 self.cells[col] = value.strip()
+            elif col >= MAX_COLS and value.strip():
+                self.wide = True
             self.cell = None
         elif tag == _XL + "row" and self.cells is not None:
             if self.cells:
@@ -489,7 +500,7 @@ def read_grids(data: bytes, sheet: int | None = None) -> dict[str, Any] | None:
                     _read_part(z, part, grid, left)
                 except ValueError:
                     continue
-                out["sheets"].append({"at": at, "rows": grid.grid, "unsaved": grid.unsaved, "hidden": grid.hidden_rows, "more": grid.more})
+                out["sheets"].append({"at": at, "rows": grid.grid, "unsaved": grid.unsaved, "hidden": grid.hidden_rows, "more": grid.more, "wide": grid.wide})
             return out
     except (zipfile.BadZipFile, KeyError, ValueError, OSError, EOFError, zlib.error, NotImplementedError, RuntimeError):
         return None
@@ -933,12 +944,16 @@ def propose(state: dict[str, Any], rows: list[dict[str, Any]], here: Any = ()) -
                 hit, reason = same[0], f"Same client and exactly the {domain.money(row['amount_cents'])} still owed."
             elif len(same) > 1:
                 result.update(status="pick one", reason=f"{len(same)} open pay apps for this client are for this amount. Pick one.")
-        if hit and known and not seen and not taken_as[n]:
-            # Its pay app is named, so it stays ticked. One recorded elsewhere that no row here is can be the same money all the same.
+        if known and not seen and not taken_as[n]:
+            # It names a pay app, so it isn't unticked for this. One recorded elsewhere that no row here is can be the same money all the same.
             others = [(ORDER[x[6]], x[7], k, x) for k, x in enumerate(live_like[n]) if x[5] and not (_key(x[1]) in stands and (stands[_key(x[1])] or x[6] in domain.WEEKS))
-                      and domain.what_to_do("named", x[6], x[1].get("invoice_id") == hit[1]["id"]) == "note"]
+                      and domain.what_to_do("named", x[6], on_app.get(x[1].get("invoice_id")) in known) == "note"]
             if others:
-                reason = f"{reason} {domain.money_words(min(others)[3][8])}. Untick this one if it is the same money."
+                words = domain.money_words(min(others)[3][8])
+                if hit and row["amount_cents"] <= hit[2]:
+                    reason = f"{reason} {words}. Untick this one if it is the same money."
+                else:   # too much, or one to pick: on its own, so it stays when the row is split (payimport.js)
+                    result["also"] = f"{words}. Leave this one out if it is the same money."
         if row.get("note") and reason:
             reason = f"{reason} {row['note']}"
         result["told"] = bool(seen or taken_as[n])   # a payment named: picking a pay app says it is another one
@@ -966,6 +981,8 @@ def propose(state: dict[str, Any], rows: list[dict[str, Any]], here: Any = ()) -
                 result["candidates"].append(choice(j, i, r))
         if hit:
             job, inv, remaining = hit
+            if known:
+                result["named_id"] = inv["id"]
             if row["amount_cents"] > remaining:
                 # Nothing is picked: the person can record what is owed and place the rest (R5-03).
                 result.update(status="too much", split=choice(job, inv, remaining),

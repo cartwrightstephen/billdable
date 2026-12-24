@@ -582,8 +582,8 @@ function fillSov(j, slot, entry) {
   const b = r.status === "fixed" ? null : billedOn(sovDraft);
   const notes = [...r.notes,
     ...(read.length ? [`The lines read from ${read.map(esc).join(" and ")} are here. The file itself isn't kept on this device.`] : []),
-    // What was said of each read: the columns it used, and where it didn't agree with its own total.
-    ...held.flatMap(k => { const said = [k.used, (k.check || {}).status !== "match" && (k.check || {}).message, ...texts(k.notes)].filter(Boolean).map(textOf); return said.length ? [`When ${esc(k.name)} ${k.file ? "was" : "were"} read: ${said.map(esc).join(" ")}`] : []; }),
+    // What was said of each read: the columns it used, and whether it agreed with its own total. The lines may have been changed since.
+    ...held.flatMap(k => { const said = [k.used, (k.check || {}).message, ...texts(k.notes)].filter(Boolean).map(textOf); return said.length ? [`When ${esc(k.name)} ${k.file ? "was" : "were"} read: ${said.map(esc).join(" ")}`] : []; }),
     ...(d.file && !read.includes(d.file) ? [`No lines from ${esc(d.file)} are here. Choose the file again.`] : []),
     ...(b ? [b.problem ? `${esc(b.name)} shows work already billed. Once the schedule is saved, enter the last pay app's totals by hand under Earlier pay apps. ${esc(b.problem)}` : `${esc(b.name)}: ${money(b.to_date_cents || b.previous_cents)} already billed. Once the schedule is saved, you can carry it to Earlier pay apps.`] : []),
     ...(d.cut ? ["The end of the rows you pasted was too long to keep. Paste them again."] : [])];

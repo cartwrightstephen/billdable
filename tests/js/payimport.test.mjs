@@ -3,7 +3,7 @@
 // stays on the page after Record.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { canRecord, needsPick, pickPayApp, splitTooMuch, picksFrom, afterRecord, refreshOwed } from "../../static/js/payimport.js";
+import { canRecord, needsPick, pickPayApp, splitTooMuch, picksFrom, afterRecord, refreshOwed, whyText } from "../../static/js/payimport.js";
 
 const cand = (n, owed = 100000) => ({ job_id: `j${n}`, job: `Job ${n}`, invoice_id: `inv-${n}`, number: `PA-J${n}-01`, owed_cents: owed });
 const row = (over = {}) => ({ line: 2, date: "2026-10-14", ref: "4471", customer: "Ironleaf", amount_cents: 100000, memo: "",
@@ -33,6 +33,24 @@ test("too much splits into what is owed and the rest", () => {
   assert.deepEqual([rows[1].status, rows[1].amount_cents, rows[1].ref], ["no match", 50000, "4471 (rest)"]);
   assert.deepEqual(rows[1].candidates.map(c => c.invoice_id), ["inv-2"]);
   assert.match(rows[0].reason, /the rest, \$500\.00, is on the next line/);
+});
+
+test("what may be the same money stays on both lines of a split, and on a refused one", () => {
+  const also = "$1,500.00 (ACH) of Oct 6, 2026 is already recorded on PA-J3-01. Leave this one out if it is the same money.";
+  const r = row({ status: "too much", job_id: null, invoice_id: null, number: null, amount_cents: 150000, split: cand(1, 100000), also });
+  const rows = splitTooMuch([r], 0);
+  assert.deepEqual(rows.map(x => x.also), [also, also]);
+  assert.deepEqual([r, ...rows].map(x => whyText(x).endsWith(also)), [true, true, true]);
+  assert.match(whyText(rows[0]), /is on the next line\. \$1,500\.00 \(ACH\)/);
+  assert.ok(whyText(afterRecord(rows, [{ key: 0, ok: false, error: "Not now." }]).rows[0]).startsWith("Not now. $1,500.00"));
+  assert.equal(whyText(row({ reason: "Fine." })), "Fine.");
+});
+
+test("a line is sent as naming its pay app only when it goes to that one", () => {
+  const names = row({ named_id: "inv-1" });
+  assert.equal(picksFrom([names])[0].named, true);
+  assert.equal(picksFrom([pickPayApp(names, "1")])[0].named, undefined, "another one picked");
+  assert.equal(picksFrom([row()])[0].named, undefined, "matched by its amount");
 });
 
 test("only ticked rows with a pay app are sent, each with its row number", () => {

@@ -10,12 +10,15 @@ import sys
 import unittest
 from collections import Counter
 from datetime import date, timedelta
+from itertools import product
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import domain
+import server
 import sov
 from domain import samepay
 from test_money import new_job, send_open
@@ -23,7 +26,7 @@ from test_payment_ledger import FULL, Ledger
 
 HALF = 180_000
 FIRST = ("typed", "file", "read", "sync", "again", "retainage", "earlier dated", "earlier undated", "totals dated", "totals undated")
-SECOND = ("typed", "file", "file, memo", "read", "sync", "again", "retainage")
+SECOND = ("typed", "file", "file, memo", "read", "sync", "again", "retainage", *(TIGHT := ("file, too much", "read, too much", "file, two named")))   # TIGHT: rows that name a pay app and are not ticked for it
 PLACES = ("same pay app", "other pay app", "other job")
 DAYS = (0, 3, 7, 10, 20, 40)
 REFS = {"same number": ("2207", "2207"), "one-digit slip": ("2207", "2270"), "next number": ("2207", "2208"), "different number": ("2207", "8834"),
@@ -135,10 +138,26 @@ class PaymentGridTests(Ledger):
         if how == "sync":
             report = self.sync(self.qb(pid, ref, day, (n, cents)))
             return ("said", report["problems"][0]["error"]) if report["problems"] else ("recorded", "") if self.total() > before else ("known", "")
-        (self.row,) = self.read(self.qb(pid, ref, day, (n, cents))) if how == "read" else self.rows((day, ref, cents, inv["number"] if how == "file, memo" else ""))
+        if how.endswith("too much"):   # a part of it is paid already
+            self.type(n, 100_000, "9911", "2026-03-02", separate=True)
+            before = self.total()
+        memo = "" if how == "file" else inv["number"]
+        if how == "file, two named":
+            other = next((i for k, (_j, i) in enumerate(self.apps) if k != n and i is not self.source[1]), None)
+            if not other:   # a third job of the client's
+                third = new_job(self.state, contract=4_000_000, retainage=10, name="Fir deck")
+                domain.record_progress(self.state, third["id"], 1_000_000)
+                other = send_open(self.state, third)
+            memo += f" {other['number']}"
+        (self.row,) = self.read(self.qb(pid, ref, day, (n, cents))) if how.startswith("read") else self.rows((day, ref, cents, memo))
         row = self.row
         if row["status"] == "already recorded":
             return "known", row["reason"]
+        if how in TIGHT and row["status"] == ("pick one" if how == "file, two named" else "too much"):
+            to = row.get("split") or next(c for c in row["candidates"] if c["invoice_id"] == inv["id"])
+            self.record({**row, "amount_cents": min(cents, to["owed_cents"])}, to)   # as the page does it, and nothing is asked
+            self.assertGreater(self.total(), before)
+            return ("noted", row["also"]) if row.get("also") else ("recorded", "")
         if row["status"] != "match":
             return "named" if "already" in row["reason"] or "paid to date" in row["reason"] else "not ticked", row["reason"]
         try:
@@ -167,7 +186,9 @@ class PaymentGridTests(Ledger):
             self.assertEqual((report["problems"], report["recorded"]), ([], []), "the next sync knows it")
         else:
             pick = next(c for c in self.row["candidates"] if c["invoice_id"] == inv["id"])
-            self.record({**self.row, "told": True}, pick)
+            self.record({**self.row, "told": True, "amount_cents": min(cents, pick["owed_cents"])}, pick)
+            return min(cents, pick["owed_cents"])
+        return cents
 
     def cells(self):
         for first in FIRST:
@@ -175,16 +196,16 @@ class PaymentGridTests(Ledger):
             for second in SECOND:
                 if second == "retainage" and own:
                     continue   # no retainage is open there; two of the same are in the tests below
-                for place in PLACES[1:] if own or second == "retainage" else PLACES:
+                for place in PLACES[1:] if own or second in ("retainage", *TIGHT) else PLACES:
                     for refs in REFS if not first.startswith(("earlier", "totals")) else ("blank, then a number", "blank, then a word", "blank"):
                         for days in DAYS + ((60,) if first.endswith("undated") else ()):
-                            for late_first in (False, True) if days and second in ("sync", "file", "file, memo", "read") else (False,):
+                            for late_first in (False, True) if days and second in ("sync", "file", "file, memo", "read", *TIGHT) else (False,):
                                 yield first, second, place, refs, days, late_first
 
     def why(self, cell, ids_same):
         """The reason nothing can be said in this cell, or None: it has to be."""
         first, second, place, refs, days, late_first = cell
-        books = second in ("read", "sync")
+        books = second in ("read", "sync", "read, too much")
         if first in ("read", "sync") and books and not ids_same:
             return "QuickBooks' id"
         number, word = refs == "same number", refs in ("different number", "next number")
@@ -225,17 +246,45 @@ class PaymentGridTests(Ledger):
                 elif not ids_same and got[0] != "noted":
                     try:
                         before = self.total()
-                        if got[0] == "known" and second in ("file", "file, memo", "read", "sync", "again"):
+                        if got[0] == "known" and second in ("file", "file, memo", "read", "sync", "again", *TIGHT):
                             self.surely(cell, got)
                         else:
-                            self.as_another(second, n, cents, two, comes.isoformat(), got)
-                            self.assertEqual(self.total(), before + cents)
+                            came_in = self.as_another(second, n, cents, two, comes.isoformat(), got)
+                            self.assertEqual(self.total(), before + came_in)
                     except Exception as exc:
                         wrong.append(f"two payments, and the second can't be recorded: {cell}: {got} {exc!r}")
         if os.environ.get("GRID_OUT"):
             self.write(os.environ["GRID_OUT"], counts, silent)
         self.assertFalse(wrong, f"{len(wrong)} cells\n" + "\n".join(wrong))
         self.assertEqual(set(silent), set(CANT_TELL))
+
+    def test_one_check_as_two_lines_of_one_request(self):
+        """Not asked about only when number and day are equal and each line names its own, different pay app."""
+        for place, one, two, days, named, together in product((1, 2), ("5533",), ("5533", "CHK 5533", "8834"), (0, 3), ((True, True), (True, False), (False, True), (False, False)), (True, False)):
+            with self.subTest(place=place, two=two, days=days, named=named, together=together):
+                self.start(2, 2)
+                lines = [(0, one, DAY, FULL, named[0]), (place, two, DAY + timedelta(days=days), HALF, named[1])]
+                picks = [{"key": k, "job_id": self.apps[n][0]["id"], "invoice_id": self.apps[n][1]["id"], "amount_cents": cents, "reference": ref, "date": day.isoformat(), "named": own}
+                         for k, (n, ref, day, cents, own) in enumerate(lines)]
+                results = [r for some in ([picks] if together else [[p] for p in picks]) for r in self.apply(some)]
+                self.assertTrue(results[0]["ok"])
+                quiet = two == "8834" or together and all(named) and not days
+                self.assertEqual(results[1]["ok"], quiet, results[1])
+                if not quiet:
+                    self.assertIn("Record this one too if it is another payment or another part of the same check.", results[1]["error"])
+                    self.assertTrue(self.apply([{**picks[1], "separate": True}])[0]["ok"])
+                self.assertEqual(self.total(), FULL + HALF)
+
+    def test_two_lines_of_one_request_on_one_pay_app_are_asked_about(self):
+        self.start(1)
+        job, inv = self.apps[0]
+        pick = {"job_id": job["id"], "invoice_id": inv["id"], "reference": "5533", "date": DAY.isoformat(), "named": True}
+        self.assertEqual([r["ok"] for r in self.apply([{**pick, "amount_cents": 100_000}, {**pick, "amount_cents": 50_000}])], [True, False])
+
+    def apply(self, picks):
+        ctx = SimpleNamespace(body={"payments": picks}, actor="Ana", reply={})
+        server.Handler._m_payments_apply(None, self.state, None, ctx)
+        return ctx.reply["import_results"]
 
     def with_retainage(self, place):
         """The job whose retainage the second one is: the first one's, or another."""

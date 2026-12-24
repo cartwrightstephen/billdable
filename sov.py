@@ -663,7 +663,7 @@ def _desc_qty_unit(cell: str) -> "dict[str, Any] | None":
 # "Mobilization 12,500" or "Demo $3,500" on its own line: a description and a lump sum.
 DESC_AMOUNT_RE = re.compile(r"^(?P<desc>[^,\"]*?[A-Za-z][^,\"]*?)\s+(?P<amount>\$?\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?)$")
 DESC_AMOUNT_TAIL_RE = re.compile(DESC_AMOUNT_RE.pattern.split(r"\s+", 1)[1])
-TOTAL_RE = re.compile(r"^(sub\s*-?\s*total|grand\s+total|total|totals|overhead|o\s*&\s*p|profit|markup|retainage)\b", re.I)
+TOTAL_RE = re.compile(r"^(sub\s*-?\s*total|grand\s+total|total|totals|overhead(?!\s+(?!and\b|at\b|plus\b|with\b|w/|on\b|rate\b|percent|expense|totals?\b|profit|fee|costs?\b|mark|allowance|charge)[a-z])|o\s*&\s*p|profit|markup|retainage)\b", re.I)   # never "Overhead doors"
 
 
 def _split_lines(text: str) -> list[tuple[int, str, list[str]]]:
@@ -780,11 +780,17 @@ def parse_rows(text: str) -> dict[str, Any]:
     return headed if headed is not None else read_plain(_split_rows(text or ""))
 
 
+# A word or a mark where a figure goes: a dash, or "NIC". It says there is none, which an empty cell doesn't.
+NO_FIGURE_RE = re.compile(r"\$?\s*-+\s*\$?|n/?a|nil|none|included|incl\.?|n\.?i\.?c\.?", re.I)
+
+
 def read_plain(rows: list[list[str]]) -> dict[str, Any]:
     """parse_rows for rows with no heading row: each row is read on its own."""
     lines_out: list[dict[str, str]] = []
     warnings: list[str] = []
     op_hint = ""
+    summed = whole = 0   # the lines since the last total, and all of them, in cents
+    import sov_sheet
     for n, row in enumerate(rows, start=1):
         # "1,200 lf" in one cell is a quantity and a unit; "Tile 1200 SF @ 8.50" is a description,
         # a quantity, a unit and a rate; "Haul 3 loads" a description, a quantity and a unit.
@@ -813,6 +819,8 @@ def read_plain(rows: list[list[str]]) -> dict[str, Any]:
         if row and ITEM_RE.match(row[0]) and len(texts) >= 1 and texts[0][0] > 0:
             item = row[0]
             at_numbers = [i for i in at_numbers if i > 0]
+        shares = [row[i] for i in at_numbers if "%" in row[i]]   # a share of something, never a price or how many
+        at_numbers = [i for i in at_numbers if "%" not in row[i]]
         numbers = [row[i] for i in at_numbers]
         description = texts[0][1] if texts else ""
         unit = next((c for _, c in texts[1:] if len(c) <= 8), "")
@@ -838,6 +846,26 @@ def read_plain(rows: list[list[str]]) -> dict[str, Any]:
                 warnings.append(f"Row {n} ({description}) read as overhead and profit of {op_hint}%; check it below.")
             else:
                 warnings.append(f"Row {n} ({description}) looks like a total or markup row and was skipped.")
+                summed = 0
+            continue
+        if shares and not numbers:
+            warnings.append(f"Row {n} ({description}) has only {', '.join(shares)} and no amount, so it was left out. If it is in the contract, add it with its price.")
+            continue
+        if shares:
+            warnings.append(f"Row {n} ({description}): {', '.join(shares)} wasn't used. Check the line's figures.")
+        says_total = bool(numbers and sov_sheet.TOTAL_WORD.search(description))   # "Division 1 Total": only its figure tells
+        if says_total and whole:
+            try:
+                same = to_cents(numbers[-1], "amount") in (summed, whole)
+            except SovError:
+                same = False
+            if same:
+                warnings.append(f"Row {n} ({description}) looks like a total or markup row and was skipped.")
+                summed = 0
+                continue
+        mark = next((c for c in row[at_numbers[-1] + 1:] if NO_FIGURE_RE.fullmatch(c)), "") if numbers else ""
+        if mark and (len(numbers) == 2 or re.search(r"[A-Za-z]", mark)):   # "20 CY, 45, NIC": priced, and not in the contract
+            warnings.append(f"Row {n} ({description}) says “{mark}” where its amount goes, so it was left out. If it is in the contract, add it with its price.")
             continue
         try:
             if qty and rate:
@@ -889,6 +917,11 @@ def read_plain(rows: list[list[str]]) -> dict[str, Any]:
         if q <= 0 or r <= 0:
             warnings.append(f"Row {n} ({description}) has a zero or negative number; skipped.")
             continue
+        if says_total:
+            warnings.append(f"Row {n} ({description}) may be a total. If it is, take it out, or its rows count twice.")
+            summed = whole = 0
+        else:
+            summed, whole = summed + extend(q, r), whole + extend(q, r)
         lines_out.append({
             "item": item[:12],
             "description": description[:200],
