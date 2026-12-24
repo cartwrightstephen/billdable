@@ -300,7 +300,7 @@ def _named(h: str) -> str:
         return "amount"           # "Scheduled Value w/ COs": the value, and _price_words says what is in it
     if re.search(r"^(?:[a-l]\d? )?change\b|\bchange orders?\b|\bchanges\b", h):   # "Change This Period" is the contract's, not the work's
         return "change"
-    if re.fullmatch(r"override(?: amount| value| total)?", h):
+    if re.fullmatch(r"override(?: amount| value| total)?(?: (?:this|current|for) period)?", h):
         return "override"
     if percent and re.search(r"\bof (?:the )?(?:total|contract|job|project)\b", h) and not _STARTED.search(h):
         return "other"            # each line's share of the contract
@@ -1078,7 +1078,7 @@ def _price_of(events: list[dict[str, Any]], cols: dict[str, list[int]], names: l
         return (True, "") if bare and not other and not fits else (False, f"the total under column {column} adds up the prices without the quantities")
     if bare and other and not fits:
         return False, f"column {column} could be the price of one or of the whole line, and the total under it is neither"
-    if (bare or not given and _words(names[c]) not in _RATE and _for_one(names[c]) and re.search(r"\b(?:value|amount|sum|contract)\b", _words(names[c]))) and not fits and any(e["kind"] == "line" and e.get("rate") and e.get("quantity") not in (None, 1) for e in events):
+    if (bare or not given and _words(names[c]) not in _RATE and _for_one(names[c]) and re.search(r"\b(?:value|amount|sum|contract|extended|extension|total)\b", _words(names[c]))) and not fits and any(e["kind"] == "line" and e.get("rate") and e.get("quantity") not in (None, 1) for e in events):
         warnings.append(f"Column {column} was read as the price of one, times the quantity. If it is the whole line's price, tap Change what each column is and pick Scheduled value.")
     return False, ""
 

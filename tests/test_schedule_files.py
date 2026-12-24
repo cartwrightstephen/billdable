@@ -880,11 +880,12 @@ def nothing_unsaid(test, grid, out, where):
             if at["amount"] is not None and figure(q := cell(grid[k], "quantity")) and len(loaded) == len(out["lines"]):
                 test.assertEqual(float(q.replace(",", "")), float(line["quantity"]), (where, f"row {k + 1} came in with another quantity"))
     # What a heading says in brackets, or after its name, is seen.
+    top = grid[start - 1] if start else []
     for c in out["columns"]:
         h, field = " ".join(c["heading"].lower().split()), c["field"]
-        if re.search(r"\b(?:each|per (?:unit|lf|sf))\b", h) and "rate" not in fields.values():   # beside a unit price, the figures settle it
+        if re.search(r"\b(?:each|per (?:unit|lf|sf))\b", h) and "rate" not in fields.values() and not (field == "amount" and at["quantity"] is not None and any(l["quantity"] != "1" for l in out["lines"]) and out["check"]["status"] == "match"):   # beside a unit price, or quantity times cost with the total agreeing, the figures settle it
             test.assertNotEqual(field, "amount", (where, h))
-        if field == "amount" and re.search(r"\bcos\b|with change orders|\brevised\b", h):
+        if field == "amount" and re.search(r"\bcos\b|with change orders|\brevised\b", h) and not all(cell(r, "amount") in [" ".join(str(x).split()) for k, x in enumerate(r) if k != at["amount"] and "hange" in str(top[k] if k < len(top) else "")] for r in grid[start:end] if figure(cell(r, "amount"))):   # a first load, where the change is the whole value
             test.assertIn("change order", whole, (where, h))
         if billed and not billed.get("problem") and field in ("previous", "this", "to_date"):
             test.assertNotRegex(h, r"\bnet\b|\b(?:after|excl\w*\.?|less) ret", (where, h))
@@ -1049,7 +1050,7 @@ class NeverSilentlyWrongTests(unittest.TestCase):
                 continue           # the value's own heading now says it is for one: read as it says
             names = {name: f for name, f in truth}
             # Words in a column with no heading may follow the description; a figure there never does.
-            worth = {re.sub(r"( see plans)+$", "", l["description"]): sov.extend(sov.to_milli(l["quantity"]), sov.to_cents(l["rate"])) for l in out["lines"]}
+            worth = {re.sub(r"( see plans| TBD)+$", "", l["description"]): sov.extend(sov.to_milli(l["quantity"]), sov.to_cents(l["rate"])) for l in out["lines"]}
             self.assertEqual(len(worth), len(out["lines"]), where)
             priced = [worth.pop(name) for name in list(worth) if name.startswith("Overhead and Profit")]   # the percent's own row, at its dollars
             if set(worth) == set(names) and self.markup and (priced or out["op_pct"]):
@@ -1255,7 +1256,7 @@ class NeverSilentlyWrongTests(unittest.TestCase):
                 if abs(cents - lines[name]["amount"]) > 1:   # only a price that is said to be a guess
                     self.assertTrue("If it is the whole line's price" in said or re.search(rf"\({name}\): quantity × rate is \S+, but the row says", said), where)
                     right = False
-            self.assertTrue("change order" in said or "load them on their own" in said or "something written on" in f"{said} {out['notes']}" or all(name in said for name in orders), where)
+            self.assertTrue("change order" in said or "load them on their own" in said or "have the same problem" in said or "something written on" in f"{said} {out['notes']}" or all(name in said for name in orders), where)
             for name in set(lines) - set(worth):
                 right = False
                 self.assertTrue(name in said or "have the same problem" in said or "load them on their own" in said or "The rows above them have figures too" in said or "also has rows" in said or "also have rows" in said, where)

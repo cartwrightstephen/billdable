@@ -881,6 +881,25 @@ class FifthLookTests(unittest.TestCase):
         out = self.read(["Item", "Description", "Qty (installed)", "Unit", "Unit Price", "Amount"], ["1", "Pipe", 60, "LF", 50, 3000], ["", "Total", "", "", "", 3000])
         self.assertTrue(out.get("ask") or "Qty (installed), column C" in out["used"].split("Not read:")[-1], out)
 
+    def test_a_line_total_headed_for_one_and_an_override_this_period(self):
+        for name in ("Extended Price (per unit)", "Total Price Each"):
+            self.assertIn("whole line's price", self.said(self.read(["Item", "Description", "Qty", "Unit", name], ["1", "Pipe", 100, "LF", 3500], ["2", "Curb", 5, "LF", 5000])), name)
+        out = self.read(["Description", "Quantity", "UOM", "Unit Price", "Override (This Period)"], ["Pipe", 400, "lf", 25, ""], ["Fixtures", 10, "ea", 300, 2800], ["Mobilization", "", "", "", 1000])
+        self.assertEqual(out.get("total_cents"), 1_380_000)
+        self.assertIn("was used, not the quantity times the unit price", " ".join(out["notes"]))
+
+    def test_a_divisions_total_with_no_headings(self):
+        rows = [["Doors", 3000], ["Paint", 2000], ["Division 1 Total", 5000], ["Pipe", 700], ["Division 2 Total", 700]]
+        out = self.read(*rows)
+        self.assertEqual((len(out["lines"]), out["total_cents"]), (3, 570_000))
+        self.assertIn("Row 3 (Division 1 Total) looks like a total", self.said(out))
+        rows[2][1] = 5100
+        out = self.read(*rows)
+        self.assertEqual(len(out["lines"]), 4)
+        self.assertIn("Row 3 (Division 1 Total) may be a total", self.said(out))
+        out = self.read(["Overhead doors", 3000], ["Overhead coiling door", 2000], ["Overhead", 500], ["Overhead and Profit 10%", 500], ["Overhead & fee", 90])
+        self.assertEqual([l["description"] for l in out["lines"]], ["Overhead doors", "Overhead coiling door"])
+
     def test_how_many_this_period_beside_a_price(self):
         for name in ("Qty (This Period)", "Quantity This Period", "Qty Installed"):
             rows = [["Item", "Description", name, "Price"], ["1", "Pipe", 100, 85], ["2", "Curb", 30, 20]]
