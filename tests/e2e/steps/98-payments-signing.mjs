@@ -142,6 +142,52 @@ export default async function ({ browser, BASE, step, confirmIfAsked, errors }) 
     assert.equal((await invoice(jobId, id)).status, "paid");
   });
 
+  await step("To Do and Payments: the client's changes are marked fixed, and a payment that may be there already is asked about (Dec 24)", async () => {
+    await company();
+    const [jobId, id] = await readyDraft("Fir gate");
+    await ok(owner, `/api/jobs/${jobId}/pencil`, {});
+    await ok(owner, `/api/jobs/${jobId}/pencil-response`, { agreed: false, note: "The address is 14 Pine St" });
+    assert.equal(await (await todo(ana)).filter({ hasText: "Fir gate needs your signature" }).count(), 0);
+    // On the pay app's page and on the To Do row.
+    await owner.goto(`${BASE}/money/pay-app/${jobId}/${id}`);
+    const onPage = owner.locator(".payapp-approvals").getByRole("button", { name: "Fixed, ask for signatures" });
+    await onPage.waitFor();
+    assert.ok((await onPage.boundingBox()).height >= 40, "big enough to tap");
+    await onPage.scrollIntoViewIfNeeded();
+    await shots(owner, "fixed-page");
+    const row = (await todo(owner)).filter({ hasText: "Fir gate" }).filter({ hasText: "The client want" });
+    await owner.locator('[data-action="queue-more"]').click();
+    await shots(owner, "fixed-todo");
+    await row.getByRole("button", { name: "Fixed, ask for signatures" }).click();
+    await owner.getByText("Asked for signatures.").first().waitFor();
+    await row.getByRole("button", { name: "Fixed, ask for signatures" }).waitFor({ state: "detached" });
+    await (await todo(ana)).filter({ hasText: "Fir gate needs your signature" }).waitFor();
+    let inv = await invoice(jobId, id);
+    await ok(ana, `/api/jobs/${jobId}/payapp-approve`, { invoice_id: id, stamp: inv.approval.stamp, signature: "Ana Ruiz" });
+    inv = await invoice(jobId, id);
+    await ok(owner, `/api/jobs/${jobId}/send`, { reviewed: inv.email_preview.stamp });
+    const typed = { invoice_id: id, amount_cents: 100000, reference: "", received_on: "2026-11-02" };
+    const st = await ok(owner, `/api/jobs/${jobId}/match-payment`, typed);
+    const first = st.jobs.find(j => j.id === jobId).payments[0].id;
+    await ok(owner, `/api/jobs/${jobId}/payment-take-off`, { payment_id: first, reason: "Typed twice" });
+    await ok(owner, `/api/jobs/${jobId}/match-payment`, typed);
+    const payments = async () => (await ok(owner, "/api/state")).jobs.find(j => j.id === jobId).payments.length;
+    await owner.goto(`${BASE}/money/pay-app/${jobId}/${id}`);
+    const again = owner.locator('.taken-off [data-action="takeoff-again"]');
+    const dialog = owner.locator("dialog.confirm-dialog[open]");
+    for (const [answer, count] of [["Cancel", 1], ["It's another payment", 2]]) {
+      await again.click();
+      await dialog.getByRole("button", { name: "Record it again" }).click();
+      const asked = dialog.filter({ hasText: "is already recorded on" });
+      await asked.waitFor();
+      await shots(owner, "same-payment");
+      await asked.getByRole("button", { name: answer }).click();
+      await asked.waitFor({ state: "detached" });
+      if (count === 2) await again.waitFor({ state: "detached" });
+      assert.equal(await payments(), count);
+    }
+  });
+
   await step("Payments: the retainage and pay app payments on a job can't be taken off by someone who can't record them (Dec 24)", async () => {
     await company();
     const st = await ok(owner, "/api/state");

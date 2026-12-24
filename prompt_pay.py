@@ -532,6 +532,26 @@ def _late(state: dict[str, Any], job: dict[str, Any], today: date) -> dict[str, 
     return {k: _mark(p) for k, p in pics.items() if p and p["status"] == "late"}
 
 
+def late(state: dict[str, Any], job: dict[str, Any], today: Any = None) -> dict[str, str]:
+    """The pay apps late now, by the person's own day: what payment_off is told from before."""
+    import domain
+    return _late(state, job, date.fromisoformat(domain.local_today(today)))
+
+
+def payment_off(state: dict[str, Any], job: dict[str, Any], invoice: dict[str, Any], before: dict[str, str], today: Any = None) -> None:
+    """A payment came off (domain/takeoff.py). When that is what made the pay app late, the To Do row
+    comes back though it was dismissed, and the daily email says so once more, as set_dates does; one
+    already late, and maybe dismissed, stays as it was."""
+    import domain
+    now = late(state, job, today).get(invoice["id"])
+    if not now or now == before.get(invoice["id"]):
+        return
+    invoice.setdefault("prompt_pay", {})["entered_on"] = domain.local_today(today)
+    for key, kept in (state.get("dismissed_rows") or {}).items():
+        if key.startswith(f"{KIND}:{job['id']}:"):
+            ((kept or {}).get("covers") or {}).pop(invoice["id"], None)
+
+
 def covers(state: dict[str, Any], job: dict[str, Any], today: date) -> dict[str, str]:
     """What dismissing the job's row now covers (domain.dismiss_row): every late pay app it names."""
     return _late(state, job, today)

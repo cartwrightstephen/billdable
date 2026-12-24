@@ -634,6 +634,22 @@ def handle(name: str, snap: dict[str, Any], job: dict[str, Any] | None,
             return "The Inbox is empty. Drop files on any page, paste an email or notes on Import, or forward email and texts once set up.", [{"type": "nav", "view": "inbox", "label": "Open Inbox"}]
         suggested = len([i for i in new if i.get("suggested_job_id")])
         return f"{len(new)} item(s) are waiting; {suggested} already have a suggested job.", [{"type": "nav", "view": "inbox", "label": "Open Inbox"}]
+    if name == "to_sign":
+        # Their own To Do rows, so nobody is told of a pay app or a signer the Dashboard doesn't show them.
+        rows = [r for r in _my_rows(state, perms, user_id) if r["kind"] == "sign" or r.get("waits")]
+        scope = _named_scope(snap, question)
+        rows = [r for r in rows if not scope or r["job_id"] in scope[1]]
+        number = {i["id"]: i["number"] for j in jobs for i in j["invoices"]}
+        lines = [f"- {number.get(r['invoice_id'], pay_app)} for {r['job']}: " + ("it needs your signature" if r["kind"] == "sign" else r["label"][:1].lower() + r["label"][1:]) for r in rows]
+        where = f" on {scope[0]}" if scope else ""
+        text = f"Waiting for a signature{where}:\n" + "\n".join(lines) if rows else f"No {pay_app}{where} on your Dashboard is waiting for a signature."
+        actions = [a for a in map(_row_action, rows[:4]) if a]
+        # "What is waiting on signatures": the client's, on change orders, are too.
+        cos = sum(1 for j in jobs for co in j["change_orders"] if co["status"] == "pending" and (not scope or j["id"] in scope[1]))
+        if cos and "payapp" not in tokens(question) and not re.search(r"\b(?:i|my)\b", question, re.I):
+            text += f"\n{cos} change order{'' if cos == 1 else 's'} {'is' if cos == 1 else 'are'} waiting for the client to sign."
+            actions.append({"type": "nav", "view": "cos", "label": "Open Change orders"})
+        return text, actions
     if name == "pending_cos":
         rows = [(j, co) for j in jobs for co in j["change_orders"] if co["status"] == "pending"]
         # A job or client named: theirs only (Round 2 review, B7).
@@ -857,7 +873,7 @@ def review() -> dict[str, Any]:
                   "unhelpful": len([e for e in data if e.get("helpful") is False])},
         "answers": [{k: e.get(k) for k in ("id", "category", "questions", "keywords", "answer", "handler", "needs_job", "actions", "follow_ups", "origin")} for e in load_kb()],
         "handlers": ["today", "money", "who_owes", "followups", "draft_followup", "blockers", "job_status", "unbilled",
-                     "retainage_list", "waivers_due", "inbox", "pending_cos", "closeable", "unpaid", "backlog", "due_week"],
+                     "retainage_list", "waivers_due", "inbox", "pending_cos", "to_sign", "closeable", "unpaid", "backlog", "due_week"],
     }
 
 

@@ -841,6 +841,10 @@ def draft_invoice(
             invoice["revisions"], invoice["revised_at"] = deepcopy(replaces["revisions"]), replaces.get("revised_at")
         if replaces.get("qbo"):   # its QuickBooks invoice moves with it, so sending it there again updates that one (qbo_sync.push)
             invoice["qbo"] = replaces.pop("qbo")
+        # So do the payments taken off it: they stay off, and can be recorded again (takeoff.py).
+        for gone in job.get("payments_taken_off") or []:
+            if gone.get("invoice_id") == replaces["id"]:
+                gone["invoice_id"] = invoice["id"]
     job.pop("sov_replaced_draft", None)
     if period and period.get("kept"):
         invoice["sov_overrides"] = period["kept"]
@@ -1066,9 +1070,23 @@ def send_pencil(state: dict[str, Any], job_id: str, actor: str = "owner") -> dic
 
 def pencil_fixed(state: dict[str, Any], job: dict[str, Any], draft: dict[str, Any]) -> bool:
     """The client wanted changes and the draft has changed since (its amounts, lines, period or
-    files): it can be signed. One answered before the version was kept waits as it did."""
+    files), or a person said it is fixed (ask_for_signatures): it can be signed. One answered before
+    the version was kept waits as it did."""
     stamp = draft.get("pencil_answer_stamp")
-    return draft.get("pencil_status") == "corrections" and bool(stamp) and stamp != approval_stamp(state, job, draft)
+    return draft.get("pencil_status") == "corrections" and (bool(draft.get("pencil_fixed_at")) or bool(stamp) and stamp != approval_stamp(state, job, draft))
+
+
+def ask_for_signatures(state: dict[str, Any], job_id: str, actor: str = "owner") -> dict[str, Any]:
+    """The client's changes are made, or they dropped them: a person says so where the draft itself
+    shows no change (an address, say), and its approvers are asked. Signatures given stay."""
+    job = _open_job(state, job_id)
+    draft = next((inv for inv in job["invoices"] if inv["status"] in DRAFT_STATUSES), None)
+    if not draft or draft.get("pencil_status") != "corrections":
+        raise GateError("The client isn't waiting for changes to this draft.")
+    if not pencil_fixed(state, job, draft):
+        draft["pencil_fixed_at"], draft["pencil_fixed_by"] = utcnow(), actor
+        audit(state, job_id, "pencil_fixed", f"{actor} marked the client's changes to {draft['number']} as fixed and asked for signatures.", actor)
+    return job
 
 
 def record_pencil_response(state: dict[str, Any], job_id: str, agreed: bool, note: str = "", actor: str = "owner") -> dict[str, Any]:
@@ -1080,6 +1098,7 @@ def record_pencil_response(state: dict[str, Any], job_id: str, agreed: bool, not
     draft["pencil_status"] = "agreed" if agreed else "corrections"
     draft["pencil_note"] = (note or "").strip()[:2000]
     draft["pencil_answered_at"] = utcnow()
+    draft.pop("pencil_fixed_at", None), draft.pop("pencil_fixed_by", None)   # said of an earlier answer
     draft["pencil_answer_stamp"] = approval_stamp(state, job, draft)   # the version they answered (pencil_fixed)
     job["external_status"] = None
     if not agreed and draft["pencil_note"]:
@@ -1936,13 +1955,15 @@ def match_payment(
     qbo_payment_id: str | None = None,
     qbo_total_cents: int | None = None,
     again_of: dict[str, Any] | None = None,
+    separate: bool | None = None,
 ) -> dict[str, Any]:
     """Record money received against a pay app. `received_on` (YYYY-MM-DD) is the date the books
     show, for imports; without it the payment is dated now. `qbo_payment_id` is QuickBooks' id
     for the payment (qbo.py) and `qbo_total_cents` its whole amount: one QuickBooks payment is
     recorded no more than its amount in the whole company, in parts when it was split over pay
     apps (R5-03), and once when its amount isn't given. again_of: the payment taken off that this
-    records again (takeoff.py)."""
+    records again (takeoff.py). separate: False asks first when a payment already recorded may be
+    this one (samepay.py), naming it; True is a person's answer that they are two; None doesn't ask."""
     job = _open_job(state, job_id)
     qbo_payment_id = str(qbo_payment_id or "").strip()[:40] or None
     if qbo_payment_id:
@@ -1984,9 +2005,22 @@ def match_payment(
     if amount_cents > remaining:
         _refuse("", {"amount_cents": f"Enter no more than the {money(remaining)} still owed on {invoice['number']}. You entered {money(amount_cents)}."})
     reference = reference.strip() if isinstance(reference, str) else ""
+    if separate is False:
+        facts = pay_facts(ref=reference, cents=amount_cents, day=received_on or utcnow(), qbo_id=qbo_payment_id, pay_app=invoice["number"])
+        # The rest of a split check (payimport.js) is a part of it by its own words.
+        like = recorded_like(state, job, invoice["id"], facts, skip=("id", "number", "amount", "maybe") if facts["rest"] else ("id",))
+        twin = next((p for p in job["payments"] if reference and p.get("reference") == reference and not (qbo_payment_id and p.get("qbo_payment_id"))), None)
+        if like or twin:
+            ask_same_payment(like or ("ref", job, next((i for i in job["invoices"] if i["id"] == twin.get("invoice_id")), {}), twin))
     # Two QuickBooks payments with different ids are two payments, even with one reference ("ACH").
-    if reference and any(p.get("reference") == reference and not (qbo_payment_id and p.get("qbo_payment_id") and p["qbo_payment_id"] != qbo_payment_id)
-                         for p in job["payments"]):
+    def used_here(ref: str) -> bool:
+        return any(p.get("reference") == ref and not (qbo_payment_id and p.get("qbo_payment_id") and p["qbo_payment_id"] != qbo_payment_id) for p in job["payments"])
+
+    if reference and separate and used_here(reference):
+        # One check paying two pay apps, say: named as the sync names it.
+        named = [f"{reference[:60 - len(end)]}{end}" for end in [f" {invoice['number']}", *(f" {invoice['number']} ({n})" for n in range(2, 100))]]
+        reference = next((ref for ref in named if not used_here(ref)), reference)
+    if reference and used_here(reference):
         _refuse("", {"reference": f"Use another reference: {reference} is already recorded on this job."})
     if not reference:
         used = {p.get("reference") for p in job["payments"] + (job.get("payments_taken_off") or [])}
@@ -3585,7 +3619,7 @@ def today_rows(state: dict[str, Any], now: datetime | None = None, today: date |
             fixed = pencil_fixed(state, job, draft)
             changes = draft.get("pencil_status") == "corrections" and not fixed
             noted = f": {draft['pencil_note']}" if draft.get("pencil_note") else ""
-            said = {"agreed": "The client agreed to it. ", "corrections": f"The client wanted changes{noted}. The draft has changed since. " if fixed
+            said = {"agreed": "The client agreed to it. ", "corrections": f"The client wanted changes{noted}. Fixed since. " if fixed
                     else f"The client wants changes{noted}. Fix it, then "}.get(draft.get("pencil_status"), "")
             email = "" if str(payer.get("ap_email") or "").strip() or client_takes(payer) != "email" else f"{'add' if changes else 'Add'} the pay app email for {payer.get('name', 'the client')}, then "
             what, to = f"{draft['number']} for {money(draft['amount_cents'])}", payer.get("approver") or payer.get("name", "")
@@ -3595,15 +3629,18 @@ def today_rows(state: dict[str, Any], now: datetime | None = None, today: date |
             if unsigned:
                 signs = signature_words([p["name"] for p in unsigned])
                 add(2.2, "ready", job, f"Waiting for {signs}", "copper", f"{what} to {to} needs {signs}. {said}{email}Review & send once it is signed.",
-                    "Review & send", page, invoice_id=draft["id"], due=cutoff_day, waits="1")
+                    "Review & send", page, invoice_id=draft["id"], due=cutoff_day, waits="1", **({"fix": "1"} if changes else {}))
             else:
                 add(1, "ready", job, "Ready to send", "green", f"{what} to {to} is ready. {said}{email}Review & send.", "Review & send", page,
                     invoice_id=draft["id"], due=cutoff_day)
+            # Back to be corrected (revise.py): a signature given before that is cleared by the correction.
+            why = draft["revisions"][-1]["reason"].rstrip(".") if draft.get("revised_at") and draft.get("revisions") else ""
+            revised = f" It is back for revision: {why}. Check it is corrected, then sign." if why else ""
             # One the client wants changed isn't asked for yet: the change would clear the signature.
             # No due date of its own (so today): it is asked for now, as the daily email does, and
             # the client's cutoff weeks away would keep it off the Dashboard's This week.
             for p in [] if changes else unsigned:
-                add(1, "sign", job, "To sign", "amber", f"{draft['number']} for {job['name']} needs your signature. It is {money(draft['amount_cents'])} to {to}.",
+                add(1, "sign", job, "To sign", "amber", f"{draft['number']} for {job['name']} needs your signature. It is {money(draft['amount_cents'])} to {to}.{revised}",
                     "Review & sign", page, invoice_id=draft["id"], for_user=p["id"], for_name=p["name"], perm=APPROVE_PERM)
         elif job.get("waiver_due") and not job.get("waiver_sent"):
             released = any(r.get("waiver_due") and not r.get("waiver_sent") for r in job.get("retainage_waivers", []))
@@ -7110,7 +7147,7 @@ def delete_job(state: dict[str, Any], job_id: str, actor: str = "owner") -> None
     anything billed stays on the record and the job is finished instead."""
     job = _job(state, job_id)
     if not can_delete_job(job):
-        raise GateError(f"{job['name']} has pay apps or payments, so it can't be deleted. Finish it instead.")
+        raise GateError(f"{job['name']} has a pay app that went out or a payment, even if it was taken back since, so it can't be deleted. Finish it instead.")
     drafts = len(job.get("invoices") or [])
     from . import profiles
     profiles.keep_closed(state, job)
@@ -7121,8 +7158,10 @@ def delete_job(state: dict[str, Any], job_id: str, actor: str = "owner") -> None
 
 
 def can_delete_job(job: dict[str, Any]) -> bool:
-    """No payments, and every pay app a draft deleted before it was sent."""
-    return not job.get("payments") and all(i.get("status") == "void" and not i.get("sent_at") for i in job.get("invoices") or [])
+    """No payment, not even one taken off since, and every pay app a draft deleted before it was
+    ever sent: one back to a draft to revise it went before that."""
+    return not any(job.get(k) for k in ("payments", "payments_taken_off", "retainage_taken_off")) and all(
+        i.get("status") == "void" and not i.get("sent_at") and not i.get("revisions") for i in job.get("invoices") or [])
 
 
 # ---------- schedule of values ----------
@@ -8188,5 +8227,6 @@ from .gawaivers import *  # noqa: E402,F401,F403
 from .paydate import *  # noqa: E402,F401,F403
 from .revise import *  # noqa: E402,F401,F403
 from .payapp_core import *  # noqa: E402,F401,F403
+from .samepay import *  # noqa: E402,F401,F403
 from .takeoff import *  # noqa: E402,F401,F403
 from .another_way import *  # noqa: E402,F401,F403

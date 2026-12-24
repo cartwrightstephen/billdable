@@ -78,6 +78,20 @@ export function promptPayPayAppHtml(j, inv) {
   </div>`;
 }
 
+// What was typed on this card for a version that went: Revise says it stays there, and Earlier
+// versions shows it. saved is the pay app's or the revision's prompt_pay.
+const typedRows = (s) => [
+  ["Their bank got the money", s.paid_on && fmtDate(s.paid_on)], ["How you knew", s.paid_how], ["How much was for your work", s.paid_cents != null && money(s.paid_cents)],
+  ["They received it", s.received_on && fmtDate(s.received_on)], ["Held back or disputed", s.withheld_cents != null && money(s.withheld_cents)], ["Why they were holding it", s.withheld_why],
+  ["A notice about interest", s.notice && "Went with it another way"],
+].filter(([, v]) => v);
+export function promptPayTypedHtml(saved) {
+  const rows = typedRows(saved || {});
+  return rows.length ? `<h3>Georgia prompt pay, as you entered it</h3>${rows.map(([k, v]) => row(k, v)).join("")}` : "";
+}
+export const promptPayReviseText = (inv) => typedRows((inv && inv.prompt_pay) || {}).length
+  ? "The Georgia prompt pay answers you entered stay with that version, under Earlier versions. Once it goes again, enter them again." : "";
+
 function noticeHtml(p) {
   const text = p.notice === "printed" ? "This pay app went with the notice about interest printed on it."
     : p.notice === "said" ? "You said a notice about interest went with this pay app." : "No notice about interest is recorded for this pay app.";

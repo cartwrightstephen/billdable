@@ -117,7 +117,7 @@ JOB_ACTION_PERMS: dict[str, str | None] = {
     "resolve": None, "packet-skip": None, "packet-soft-check": None, "follow-up": None, "note-contact": None, "paperwork": None,
     "add-co": None, "request-co-signature": None,
     "attach": None, "detach": None, "add-evidence": None, "add-record": None, "attach-record": None, "packet-confirm": None, "packet-recheck": None,
-    "edit-record": None, "record-update": None, "daily-record": None, "daily-record-edit": None, "dismiss-row": None, "pencil": None, "pencil-response": None,
+    "edit-record": None, "record-update": None, "daily-record": None, "daily-record-edit": None, "dismiss-row": None, "pencil": None, "pencil-response": None, "pencil-fixed": None,
     "learn-rejection": None, "import-qbo": None,
     # Georgia prompt pay (prompt_pay.py): the job's and contract's answers as Edit job; the day the client was paid as a payment.
     "prompt-pay": "manage_jobs", "prompt-pay-dates": "record_payments",

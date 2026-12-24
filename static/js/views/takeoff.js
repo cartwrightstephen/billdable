@@ -5,11 +5,20 @@
 import { money, fmtDate, unesc, escDeep } from "../format.js";
 import { field, formErrorLine, formValues, refuseForm, clearForm } from "../forms.js";
 import { formOpen, state, onSessionEnd } from "../state.js";
-import { render, post, may, toast } from "../app-core.js";
+import { render, post, may, toast, showRefused } from "../app-core.js";
 import { askConfirm } from "../dom.js";
 
 let asking = null;   // the payment whose confirm is open: {key, changes} (escaped)
 onSessionEnd(() => { asking = null; });
+
+// A payment recorded already may be this one (domain/samepay.py): the server names it, and the
+// person says whether they are two.
+export async function postAsking(path, body, opts = {}) {
+  const r = await post(path, body, { ...opts, ownRefusal: true });
+  if (!r || r.status !== 409) return r;
+  if (!r.data.same_payment) { if (!Object.keys(r.data.fields || {}).length || !opts.formKey) showRefused(r.data); return r; }
+  return (await askConfirm(r.data.error, "It's another payment")) ? post(path, { ...body, separate: true }, opts) : r;
+}
 
 const keyOf = (j, p) => `takeoff-${j.id}-${p.id}`;
 
@@ -43,7 +52,7 @@ export function paymentLineHtml(j, p, retainage = false) {
 export function takenOffLineHtml(j, p, { job = false, retainage = false } = {}) {
   const again = !p.again_at && !retainage && !j.closed && may("payment-record-again");
   const seen = p.qbo_seen;
-  const books = p.again_at || !p.qbo_payment_id ? "" : `<div class="notice">${seen
+  const books = p.again_at || !p.qbo_payment_id ? "" : p.qbo_voided ? `<div class="notice">It is voided in QuickBooks too.</div>` : `<div class="notice">${seen
     ? `QuickBooks still shows it (${money(seen.cents)}, checked ${fmtDate(seen.on)}).`
     : "QuickBooks may still show it."} The daily sync leaves it off. Delete it in QuickBooks if it was wrong there too.</div>`;
   return `<div class="list-item taken-off"><div><span class="pill">Taken off</span> <s>${money(p.amount_cents)}</s> · ${p.reference}${p.number ? ` · ${p.number}` : ""}${retainage ? " · Retainage" : ""}${job ? ` · ${j.name}` : ""}</div>
@@ -97,6 +106,6 @@ export const actions = {
     if (!p) return;
     const cents = (p.qbo_seen && p.qbo_seen.cents) || p.amount_cents;
     if (!(await askConfirm(`Record ${money(cents)} (${unesc(p.reference)}) on ${unesc(p.number)} again?`, "Record it again"))) return;
-    await post(`/api/jobs/${id}/payment-record-again`, { payment_id: unesc(p.id) });
+    await postAsking(`/api/jobs/${id}/payment-record-again`, { payment_id: unesc(p.id) });
   },
 };

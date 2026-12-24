@@ -100,7 +100,7 @@ def month_summary(state: dict[str, Any], year: int, month: int) -> tuple[str, st
     nxt = date(year + (month == 12), month % 12 + 1, 1)
     name = state.get("company", {}).get("name", "") or "your company"
     label = first.strftime("%B %Y")
-    sent, paid, days, follow = [], [], [], 0
+    sent, paid, days, follow, by_hand = [], [], [], 0, False
     for job in state.get("jobs", []):
         for inv in job.get("invoices", []):
             d = _day(domain.sent_day(inv))   # the sender's own day, as Financials' months count it
@@ -117,6 +117,7 @@ def month_summary(state: dict[str, Any], year: int, month: int) -> tuple[str, st
                 sd = _day(domain.sent_day(inv)) if inv else None
                 if sd and not p.get("undated"):
                     days.append((d - sd).days)
+                    by_hand = by_hand or bool(inv.get("submitted"))
     released = [r for job in state.get("jobs", []) for r in job.get("retainage_payments") or []
                 if not r.get("imported") and first <= (_day(r.get("at")) or date.min) < nxt]
     refunded = sum(int(s.get("returned_cents", s.get("cents") or 0)) for job in state.get("jobs", []) for s in job.get("overbilling_settled") or []
@@ -124,12 +125,15 @@ def month_summary(state: dict[str, Any], year: int, month: int) -> tuple[str, st
     follow = sum(1 for e in state.get("email_log", []) if e.get("kind") == "follow_up" and first <= (_day(e.get("at")) or date.min) < nxt)
     # As of the month's end: jobs finished after it belong to next month's email.
     waiting = [w for w in compute(state, today=nxt)["waiting_to_bill"] if w["days"] > 0]
+    # Submitted through a portal or on paper: Duracash didn't send those, so they are counted apart.
+    emailed, outside = [i for i in sent if not i.get("submitted")], [i for i in sent if i.get("submitted")]
     lines = [
         f"{name}: {label} in Duracash",
         "",
-        f"Pay apps sent: {len(sent)}, for {domain.money(sum(i['amount_cents'] for i in sent))}.",
+        f"Pay apps sent: {len(emailed)}, for {domain.money(sum(i['amount_cents'] for i in emailed))}.",
+        *([f"Submitted another way: {len(outside)}, for {domain.money(sum(i['amount_cents'] for i in outside))}."] if outside else []),
         f"Payments received: {len(paid)}, for {domain.money(sum(p['amount_cents'] for p in paid))}"
-        + (f"; on average {round(sum(days) / len(days), 1)} days from sending to payment." if days else "."),
+        + (f"; on average {round(sum(days) / len(days), 1)} days from {'sending or submitting' if by_hand else 'sending'} to payment." if days else "."),
         *([f"Retainage received: {domain.money(sum(int(r['amount_cents']) for r in released))}."] if released else []),
         *([f"Refunded or credited: {domain.money(refunded)}."] if refunded else []),
         f"Follow-ups sent: {follow}.",

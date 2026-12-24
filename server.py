@@ -2808,10 +2808,14 @@ class Handler(BaseHTTPRequestHandler):
                                      ctx.actor, invoice_id=str(pick.get("invoice_id") or "") or None,
                                      received_on=str(pick.get("date") or "") or None,
                                      qbo_payment_id=str(pick.get("qbo_id") or "") or None,
-                                     qbo_total_cents=pick.get("qbo_total_cents"))
+                                     qbo_total_cents=pick.get("qbo_total_cents"), separate=pick.get("separate") is True)
+                if pick.get("qbo_id") and pick.get("chosen") is True:
+                    # Picked by a person, whatever pay app QuickBooks has it on (qbo_sync._changed).
+                    job = next(j for j in state["jobs"] if j["id"] == str(pick.get("job_id")))
+                    job["payments"][-1]["qbo_chosen"] = True
                 results.append({"key": key, "reference": ref, "ok": True})
             except domain.GateError as exc:
-                results.append({"key": key, "reference": ref, "ok": False, "error": str(exc)})
+                results.append({"key": key, "reference": ref, "ok": False, "error": str(exc), **exc.extra})
         ctx.reply["import_results"] = results
 
     def _p_two_step(self, m, ctx: "Ctx") -> None:
@@ -4838,7 +4842,16 @@ def _send_payapp(h, st, j, i, c, outside: dict | None = None):
                                    today=_senders_day(h, c), client_form_check=their_form, check_only=c.body.get("check_only") is True, outside=outside, **_co_args(c))
 
 
-def _take_payment_off(st: dict, j: str, c: "Ctx") -> None:
+def _dismiss_row(h, st, j, i, c):
+    """Dismiss a reminder. A pay app past due is dismissed for the whole company, so only by someone
+    who is shown it."""
+    key = _text(c.body, "key")
+    if key.split(":")[0] == prompt_pay.KIND and not profiles.has_perm(c.user, prompt_pay.ROW_PERM, st):
+        raise OwnerOnly()
+    return domain.dismiss_row(st, j, key, c.actor, h._viewer_today())
+
+
+def _take_payment_off(h, st: dict, j: str, c: "Ctx") -> None:
     """Take this payment off (domain/takeoff.py): a pay app payment, or with `retainage` one of the
     retainage payments. check_only changes nothing and replies with what would change (take_off),
     refused as the real one is, so the page's confirm says it before anyone agrees to it."""
@@ -4846,7 +4859,10 @@ def _take_payment_off(st: dict, j: str, c: "Ctx") -> None:
     if c.body.get("check_only") is True:
         c.reply["take_off"] = domain.take_off_preview(st, j, payment, retainage)
         return
-    (domain.take_off_retainage if retainage else domain.take_off_payment)(st, j, payment, _text(c.body, "reason"), c.actor)
+    if retainage:
+        domain.take_off_retainage(st, j, payment, _text(c.body, "reason"), c.actor)
+    else:
+        domain.take_off_payment(st, j, payment, _text(c.body, "reason"), c.actor, h._viewer_today().isoformat())
 
 
 def _received_on(body: dict) -> str | None:
@@ -5074,9 +5090,10 @@ JOB_ACTIONS = {
     "submit-another-way": (False, _submit_another_way),
     "follow-up": (False, _sends("the follow-up", lambda h, st, j, i, c: domain.record_follow_up(st, j, c.actor, early=c.body.get("early") is True, **_co_args(c)))),
     "match-payment": (False, lambda h, st, j, i, c: domain.match_payment(st, j, _number(c.body, "amount_cents", "the payment amount"), _text(c.body, "reference"), c.actor,
-                                                                         invoice_id=_text(c.body, "invoice_id") or None, received_on=_received_on(c.body))),
-    "payment-take-off": (False, lambda h, st, j, i, c: _take_payment_off(st, j, c)),
-    "payment-record-again": (False, lambda h, st, j, i, c: domain.record_payment_again(st, j, _text(c.body, "payment_id"), c.actor)),
+                                                                         invoice_id=_text(c.body, "invoice_id") or None, received_on=_received_on(c.body),
+                                                                         separate=c.body.get("separate") is True)),
+    "payment-take-off": (False, lambda h, st, j, i, c: _take_payment_off(h, st, j, c)),
+    "payment-record-again": (False, lambda h, st, j, i, c: domain.record_payment_again(st, j, _text(c.body, "payment_id"), c.actor, separate=c.body.get("separate") is True)),
     "waiver": (False, _sends("the waiver", lambda h, st, j, i, c: domain.send_waiver(st, j, c.actor, invoice_id=_text(c.body, "invoice_id") or None, kind=_text(c.body, "kind") or None,
                                                                                     release_id=_text(c.body, "release_id") or None, confirm_final=c.body.get("confirm_final") is True,
                                                                                     looked_at=_text(c.body, "looked_at"), check_only=c.body.get("check_only") is True,
@@ -5105,6 +5122,7 @@ JOB_ACTIONS = {
     "void-draft": (False, lambda h, st, j, i, c: domain.void_draft(st, j, c.actor)),
     "pencil": (False, _sends("the draft", lambda h, st, j, i, c: domain.send_pencil(st, j, c.actor))),
     "pencil-response": (False, lambda h, st, j, i, c: domain.record_pencil_response(st, j, c.body.get("agreed") is True, _text(c.body, "note"), c.actor)),
+    "pencil-fixed": (False, lambda h, st, j, i, c: domain.ask_for_signatures(st, j, c.actor)),
     "add-evidence": (False, lambda h, st, j, i, c: domain.add_evidence(st, j, _filled(c.body, "label", "Enter what this evidence is."), _text(c.body, "kind", "note"), c.actor)),
     "add-record": (False, lambda h, st, j, i, c: _stays_private(c, st, lambda: domain.add_job_record(st, j, _text(c.body, "label"), _text(c.body, "kind", "note"), _text(c.body, "note"), c.actor))),
     "edit-record": (True, lambda h, st, j, i, c: _stays_private(c, st, lambda: domain.edit_record(st, j, i, _text(c.body, "label"), _text(c.body, "kind"), c.actor, _text(c.body, "note") if "note" in c.body else None,
@@ -5150,7 +5168,7 @@ JOB_ACTIONS = {
     # Georgia prompt pay (prompt_pay.py): the answers about the job, and one pay app's dates.
     "prompt-pay": (False, lambda h, st, j, i, c: prompt_pay.set_terms(st, j, c.body, c.actor, h._viewer_today())),
     "prompt-pay-dates": (True, lambda h, st, j, i, c: prompt_pay.set_dates(st, j, i, c.body, c.actor, h._viewer_today())),
-    "dismiss-row": (False, lambda h, st, j, i, c: domain.dismiss_row(st, j, _text(c.body, "key"), c.actor, h._viewer_today())),
+    "dismiss-row": (False, _dismiss_row),
     "paperwork": (False, lambda h, st, j, i, c: domain.set_job_paperwork(st, j, c.body, c.actor,
                                                                          may_override=profiles.has_perm(c.user, "send_payapps", st))),
     "delete": (False, lambda h, st, j, i, c: domain.delete_job(st, j, c.actor)),

@@ -575,6 +575,24 @@
   {"q": "Can I charge interest on a late pay app?", "seed": "prompt-pay", "demo": "prompt-pay"},
   {"q": "Where do I enter when the GC was paid?", "seed": "prompt-pay", "demo": "prompt-pay"},
   {"q": "How is late interest worked out?", "seed": "prompt-pay", "demo": "prompt-pay"},
-  {"q": "How do I print the late interest line on my pay apps?", "seed": "prompt-pay-notice", "demo": "prompt-pay-notice"}
+  {"q": "How do I print the late interest line on my pay apps?", "seed": "prompt-pay-notice", "demo": "prompt-pay-notice"},
+  {"q": "How do I sign a pay app?", "seed": "to-sign", "demo": "to-sign"},
+  {"q": "Which pay apps are waiting for a signature?", "seed": "to-sign", "demo": "to-sign"},
+  {"q": "What do I need to sign?", "seed": "to-sign", "demo": "to-sign"},
+  {"q": "What am I waiting to sign?", "seed": "to-sign", "demo": "to-sign"},
+  {"q": "What needs my signature?", "seed": "to-sign", "demo": "to-sign"},
+  {"q": "What is waiting on signatures?", "seed": "to-sign", "demo": "to-sign"},
+  {"q": "Who hasn't signed the pay app?", "seed": "to-sign", "demo": "to-sign"},
+  {"q": "which pay apps are waiting for a signature", "seed": "to-sign", "demo": "to-sign"},
+  {"q": "what is waiting on signatures", "seed": "to-sign", "demo": "to-sign"},
+  {"q": "who still has to sign the pay app", "seed": "to-sign", "demo": "to-sign"},
+  {"q": "what is waiting for my signature", "seed": "to-sign", "demo": "to-sign"},
+  {"q": "How do I delete a payment?", "seed": "take-off-payment", "demo": "take-off-payment"},
+  {"q": "Delete a payment", "seed": "take-off-payment", "demo": "take-off-payment"},
+  {"q": "Remove a payment", "seed": "take-off-payment", "demo": "take-off-payment"},
+  {"q": "how do I remove a payment", "seed": "take-off-payment", "demo": "take-off-payment"},
+  {"q": "Interest notice", "seed": "prompt-pay-notice", "demo": "prompt-pay-notice"},
+  {"q": "Print the interest notice", "seed": "prompt-pay-notice", "demo": "prompt-pay-notice"},
+  {"q": "how do I print the interest notice", "seed": "prompt-pay-notice", "demo": "prompt-pay-notice"}
  ]
 }

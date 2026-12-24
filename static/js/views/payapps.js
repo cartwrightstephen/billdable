@@ -4,7 +4,7 @@
 // step for it, the progress form or Draft pay app (Stephen's Oct 29 review, G10).
 import { esc, unesc, money, fmtDate, fmtDateTime, fmtWhen, sentDay, invoicePill, emailStatusHtml, words, maySendAgain } from "../format.js";
 import { payappFormsHtml } from "./gcforms.js";
-import { shortPayLabel, shortPayAttrs, canPullBack, openJobs, draftFromDailyOn, payAppStarts, defaultJobId, finalOverrideText } from "../jobs.js";
+import { shortPayLabel, shortPayAttrs, canPullBack, openJobs, draftFromDailyOn, payAppStarts, defaultJobId, finalOverrideText, awaitsFix } from "../jobs.js";
 import { pathFor } from "../routes.js";
 import { askConfirm, focusAfterDraw } from "../dom.js";
 import { field, formErrorLine, refuseForm, formValues } from "../forms.js";
@@ -21,7 +21,7 @@ import { sendConfirmText } from "../payapp-text.js";
 import { complianceSendWarningHtml } from "./compliance.js";   // the soft gate: an expired COI the client needs (compliance stream)
 import { sendWaysHtml, submittedHtml, figuresHtml, proofListHtml } from "./another-way.js";   // submitted through a portal, on paper...
 import { clientTakes, proofsOf, reviseText, submittedText, wentText, withdrawText } from "../submitted.js";
-import { promptPayPayAppHtml } from "./promptpay.js";
+import { promptPayPayAppHtml, promptPayReviseText, promptPayTypedHtml } from "./promptpay.js";
 import { importedNoteHtml, storedBackupHtml, payappRetainageHtml } from "./job-payapp-core.js";
 
 export { sendConfirmText, deleteDraftText } from "../payapp-text.js";
@@ -96,7 +96,7 @@ function reviseHtml(j, i) {
   const key = `revise-${i.id}`;
   if (!formOpen[key]) return `<button class="btn small secondary" data-action="toggle-form" data-form="${key}" aria-expanded="false">${termText("Revise this pay app…")}</button>`;
   return `<div class="revise-form" data-form-key="${key}"><h3>Revise ${i.number}</h3>
-    <p class="sub">${termText("It goes back to a draft with the same number, to correct and send again. The version that went out, its PDF and figures, stays in its history.")} ${reviseText(i, `${j.payer.name || "The client"} isn't emailed until you send it again.`)} It needs approving again.</p>
+    <p class="sub">${termText("It goes back to a draft with the same number, to correct and send again. The version that went out, its PDF and figures, stays in its history.")} ${reviseText(i, `${j.payer.name || "The client"} isn't emailed until you send it again.`)} It needs approving again. ${promptPayReviseText(i)}</p>
     ${formErrorLine(key)}<div class="form-row">
       ${field({ form: key, name: "reason", id: `revise-reason-${i.id}`, label: "What needs correcting", required: true, placeholder: "Quantity on line 3", wide: true })}
       <button class="btn small" data-action="revise" data-id="${j.id}" data-inv="${i.id}">Revise ${i.number}</button>
@@ -114,6 +114,7 @@ function revisionsHtml(j, inv) {
       <p class="sub">Why: ${r.reason}</p>
       ${r.file_id ? `<p><a class="btn secondary small" href="/api/files/${r.file_id}" target="_blank" rel="noopener">Open the PDF as ${r.submitted ? "submitted" : "sent"}</a></p>` : `<p class="sub">Its PDF couldn't be saved.</p>`}
       ${r.submitted ? proofListHtml(proofsOf(j, inv, r.submitted)) : ""}
+      ${promptPayTypedHtml(r.prompt_pay)}
       ${r.figures ? payappSummaryHtml({ figures: r.figures }) : ""}
       ${(r.lines || []).map(l => `<div class="money-row"><span>${l.label}</span><span>${money(l.amount_cents)}</span></div>`).join("")}
     </details>`).join("")}
@@ -207,6 +208,7 @@ export function approvalHtml(inv, meId = (me || {}).id, mayApprove = may("payapp
   return `<div class="payapp-approvals">
     <h3>Approvals</h3>
     ${people.map(p => `<div class="money-row"><span class="label">${p.name}</span><span>${p.approved_at ? signedText(p) : `<span class="pill amber">Waiting</span>`}</span></div>`).join("")}
+    ${awaitsFix(inv) ? `<p class="sub">The client wants changes${inv.pencil_note ? `: ${inv.pencil_note}` : ""}.</p><button class="btn small" data-action="pencil-fixed" data-id="${inv.job_id || ""}">Fixed, ask for signatures</button>` : ""}
     ${mine && mayApprove && ready ? `<div class="approve-sign" data-form-key="${key}">${formErrorLine(key)}
       <p class="sub approve-consent">${a.consent || ""}</p>
       <div class="form-grid">
@@ -521,7 +523,7 @@ export const actions = {
     const i = j && j.invoices.find(x => x.id === inv);
     const v = formValues(key);
     if (refuseForm(key, v.reason ? {} : { reason: "Enter what needs correcting, like the quantity on line 3." })) return;
-    if (j && !(await askConfirm(`Put ${unesc(i ? i.number : termText("this pay app"))} back to a draft to revise it? The version ${i && i.submitted ? "submitted" : "sent"} stays in its history. ${unesc(reviseText(i || {}, "Nothing is emailed until you send it again."))}`, "Revise"))) return;
+    if (j && !(await askConfirm(`Put ${unesc(i ? i.number : termText("this pay app"))} back to a draft to revise it? The version ${i && i.submitted ? "submitted" : "sent"} stays in its history. ${unesc(reviseText(i || {}, "Nothing is emailed until you send it again."))} ${promptPayReviseText(i)}`.trim(), "Revise"))) return;
     const r = await post(`/api/jobs/${id}/revise/${inv}`, { reason: v.reason }, { formKey: key, close: key });
     if (!r || !r.ok || !r.data.draft_change) return;
     // A field total corrected since it went: it was drafted again at that total, or says why it wasn't.

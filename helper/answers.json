@@ -280,6 +280,32 @@
       ]
     },
     {
+      "id": "to-sign",
+      "category": "Pay apps",
+      "questions": [
+        "How do I sign a pay app?",
+        "Which pay apps are waiting for a signature?",
+        "What do I need to sign?",
+        "What needs my signature?",
+        "What is waiting on signatures?"
+      ],
+      "keywords": [
+        "\"need to sign\"",
+        "\"waiting to sign\"",
+        "\"my signature\"",
+        "sign payapp"
+      ],
+      "answer": "To sign a pay app, open it from To sign on your Dashboard with Review & sign, look it over, type your full name and tap Sign. A change to it after that clears the signature, and it asks again. Who signs is set for the company in Settings, or for one client in the Client playbook.",
+      "handler": "to_sign",
+      "how_to": true,
+      "needs_job": false,
+      "actions": [],
+      "follow_ups": [
+        "How do I send a pay app?",
+        "Which change orders are unsigned?"
+      ]
+    },
+    {
       "id": "pending-cos",
       "category": "Your jobs",
       "questions": [
@@ -1133,7 +1159,10 @@
         "I recorded the wrong payment, how do I fix it?",
         "The check bounced, what do I do?",
         "Undo a payment",
-        "I recorded a payment on the wrong pay app"
+        "I recorded a payment on the wrong pay app",
+        "How do I delete a payment?",
+        "Delete a payment",
+        "Remove a payment"
       ],
       "keywords": [
         "bounced",
@@ -2486,10 +2515,13 @@
       "id": "prompt-pay-notice",
       "category": "Money",
       "questions": [
-        "How do I print the late interest line on my pay apps?"
+        "How do I print the late interest line on my pay apps?",
+        "Interest notice",
+        "Print the interest notice"
       ],
       "keywords": [
-        "interest line"
+        "interest line",
+        "interest notice"
       ],
       "answer": "Settings, Company, 'Print the interest notice on Georgia pay apps'. It is off until someone turns it on, and the wording is waiting for an attorney's approval, so ask yours first. It goes on Georgia pay apps sent from then on; ones already sent don't change. If the notice went another way, like in your own letter, tick that on the pay app's Georgia prompt pay card.",
       "handler": null,
