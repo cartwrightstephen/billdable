@@ -136,7 +136,7 @@ EXPECTED_CSV = {  # reference -> (status, job code)
     "4471": ("match", "GLEN"),
     "9902": ("too much", None),
     "CHK 40871": ("already recorded", None),
-    "1187": ("match", "WHIT"),
+    "1187": ("no match", None),   # dated before PA-WHIT-01 goes out (the day this runs) and names none: a person picks it
     "2210": ("no match", None),
 }
 
@@ -506,7 +506,9 @@ def imports(run: Run) -> None:
     run.record("CSV invoice row is not proposed", not any(r.get("ref") == "1043" for r in rows), "")
     picks = [{"job_id": r["job_id"], "invoice_id": r["invoice_id"], "amount_cents": r["amount_cents"],
               "reference": r["ref"], "date": r.get("date") or ""} for r in rows if r.get("status") == "match"]
-    applied = run.post("Record the ticked (matched) payments", "/api/import/payments-apply", {"payments": picks}, quiet=True)
+    picks += [{"job_id": c["job_id"], "invoice_id": c["invoice_id"], "amount_cents": r["amount_cents"], "reference": r["ref"], "date": r["date"] or "", "separate": bool(r.get("told"))}
+              for r in rows if r["ref"] == "1187" for c in r["candidates"] if run.code_of(c["job_id"]) == "WHIT"]
+    applied = run.post("Record the ticked (matched) payments and the one picked", "/api/import/payments-apply", {"payments": picks}, quiet=True)
     results = applied.get("import_results", [])
     run.record(f"{sum(1 for r in results if r.get('ok'))} of {len(picks)} payments recorded", bool(results) and all(r.get("ok") for r in results),
                "; ".join(f"{r['reference']}: {'ok' if r.get('ok') else r.get('error')}" for r in results))

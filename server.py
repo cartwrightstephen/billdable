@@ -2809,9 +2809,7 @@ class Handler(BaseHTTPRequestHandler):
                                      received_on=str(pick.get("date") or "") or None,
                                      qbo_payment_id=str(pick.get("qbo_id") or "") or None,
                                      qbo_total_cents=pick.get("qbo_total_cents"), separate=pick.get("separate") is True,
-                                     # Another number, or days far apart, is looked at when the rows
-                                     # are proposed (qbo_csv.py), where the file can show both payments.
-                                     not_asked=("other", "far", "late"))
+                                     path="apply")
                 if pick.get("qbo_id") and pick.get("chosen") is True:
                     # Picked by a person, whatever pay app QuickBooks has it on (qbo_sync._changed).
                     job = next(j for j in state["jobs"] if j["id"] == str(pick.get("job_id")))
@@ -5135,7 +5133,8 @@ JOB_ACTIONS = {
     "record-work": (True, lambda h, st, j, i, c: domain.link_record_to_work(st, j, i, _text(c.body, "co_id"), _text(c.body, "sov_line_id"), c.actor)),
     "retainage": (False, _sends("the request", _retainage)),
     "note-contact": (False, lambda h, st, j, i, c: domain.note_contact(st, j, _text(c.body, "text"), _text(c.body, "next_on"), c.actor)),
-    "retainage-paid": (False, lambda h, st, j, i, c: domain.record_retainage_payment(st, j, _number(c.body, "amount_cents", "the retainage received"), _text(c.body, "reference"), c.actor)),
+    "retainage-paid": (False, lambda h, st, j, i, c: domain.record_retainage_payment(st, j, _number(c.body, "amount_cents", "the retainage received"), _text(c.body, "reference"), c.actor,
+                                                                                       separate=c.body.get("separate") is True)),
     "add-co": (False, lambda h, st, j, i, c: _add_co(st, j, c)),
     # A change order is approved by a signature: online (request-co-signature) or a signed
     # copy on the job record, with who signed it and when. A bare status flip is not accepted (P2-3).

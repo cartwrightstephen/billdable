@@ -401,6 +401,16 @@ const G703 = { lines: [["Mobilization", "30000.00", 1500000, 900000], ["Rough-in
   used: "Scheduled value from “SCHEDULED VALUE” (column C). Billed to date from “TOTAL COMPLETED” (column G)." };
 const readFile = (t, name, data = G703, more = {}) => edit(t, (d) => t.sovfile.takeRead(d, structuredClone(data), { file: {}, name, ...more }));
 
+test("a long file's warnings all come back after a reload, and whether it agreed with its total", async () => {
+  await sovOpen(A);
+  const warnings = Array.from({ length: 60 }, (_, n) => `Row ${n + 2} was read as a lump sum.`);
+  await readFile(A, "Long.csv", { ...G703, warnings, check: { status: "match", message: "That agrees with the sheet's total of $90,000.00." } });
+  const html = said(await visit(A, "job", "j1"));
+  assert.deepEqual(A.sov.sovDraft.warnings, warnings);
+  assert.match(html, /Row 61 was read as a lump sum\./);
+  assert.match(html, /When Long\.csv was read: [^]*That agrees with the sheet's total of \$90,000\.00\./);
+});
+
 test("a schedule read from a file comes back whole: where each line came from, the reads, their count, the billed work, and fields yet to come", async () => {
   await sovOpen(A);
   await readFile(A, "G703 no 3.csv");

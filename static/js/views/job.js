@@ -524,7 +524,7 @@ export const actions = {
     const v = formValues("retpay");
     const amount = centsFrom(v.amount_cents);
     if (refuseForm("retpay", amount.error || amount.cents <= 0 ? { amount_cents: "Enter the retainage received in dollars, like 2,425." } : {})) return;
-    await post(`/api/jobs/${id}/retainage-paid`, { amount_cents: amount.cents, reference: v.reference }, { formKey: "retpay", close: "retpay" });
+    await postAsking(`/api/jobs/${id}/retainage-paid`, { amount_cents: amount.cents, reference: v.reference }, { formKey: "retpay", close: "retpay" });
   },
   // Sent from its review screen on the pay app, which shows what goes (payapps.js).
   "pencil": async (el, id) => {

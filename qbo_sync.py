@@ -489,8 +489,15 @@ def _money(p: dict) -> tuple[dict[str, int], int, int]:
     return lines, total, credit
 
 
-def _by_hand(inv: dict, seen: dict, among: list, *how: str, alike: bool = False, within: int | None = None, credit: int = 0) -> tuple[str, dict] | None:
-    """The payment typed in on this pay app, of those given and with no QuickBooks id yet, that a
+# What the sync does with a payment on this pay app that is like QuickBooks' (domain/samepay.py, LIKE):
+# taken for it by its day, or said.
+BY_DAY = tuple(how for how in domain.ways("sync", True, "link") if how not in ("id", "number"))
+SAID = domain.ways("sync", True, "say")
+SAID_BY_DAY = tuple(how for how in SAID if how not in ("maybe", "amount"))   # those two go by the check number, the rest by amount and day
+
+
+def _all_by_hand(inv: dict, seen: dict, among: list, *how: str, alike: bool = False, within: int | None = None, credit: int = 0) -> list[tuple[str, dict]]:
+    """The payments typed in on this pay app, of those given and with no QuickBooks id yet, that a
     QuickBooks payment is, in one of these ways (domain/samepay.py): (which, the payment). The
     surest first, then the nearest day. alike: only one of the same day and the same word, if any;
     within: at most so many days apart. credit: how much less may have been typed, where part of
@@ -502,16 +509,29 @@ def _by_hand(inv: dict, seen: dict, among: list, *how: str, alike: bool = False,
         theirs = domain.pay_facts(x, pay_app=inv["number"])
         same = {**seen, "cents": min(seen["cents"], max(theirs["cents"], seen["cents"] - credit))} if credit else seen
         kind, gap = domain.same_payment(same, theirs), domain.days_apart(theirs["day"], seen["day"]) or 0
-        if kind == "late" and theirs["day"] < seen["day"]:
-            continue   # typed late is dated after QuickBooks' day
         if kind in how and (within is None or gap <= within) and not (alike and (theirs["ref"], theirs["day"]) != (seen["ref"], seen["day"])):
             found.append((how.index(kind), gap, bool(theirs["numbers"]) != bool(seen["numbers"]), len(found), kind, x))   # with no number on either side before one on one side
-    return min(found)[4:] if found else None
+    return [x[4:] for x in sorted(found)]
+
+
+def _by_hand(*args: Any, **kw: Any) -> tuple[str, dict] | None:
+    """The first of _all_by_hand, or None."""
+    return next(iter(_all_by_hand(*args, **kw)), None)
+
+
+def _place(m: dict) -> str:
+    return m["app"].get("number") or f"the retainage of {m['job']['name']}"
+
+
+def _these(payments: list[tuple[dict, str]]) -> str:
+    """Payments recorded, each with its pay app or "" for this one, in words: "$1,000.00 (ACH) of Oct 8, 2026 on PA-PINE-01 and ..."."""
+    said = [f"{domain.money(x['amount_cents'])}{' (' + x['reference'] + ')' if x['reference'] else ''} of {domain._day_words(qbo_csv._day(x))}{f' on {on}' if on else ''}" for x, on in payments]
+    return f"{', '.join(said[:-1])} and {said[-1]}"
 
 
 def _forget(guess: dict) -> None:
     """A payment taken off stands no more for the QuickBooks payment it was guessed to be."""
-    for key in ("qbo_payment_id", "qbo_by_day", "qbo_seen", "qbo_line", "qbo_told"):
+    for key in ("qbo_payment_id", "qbo_by_day", "qbo_seen", "qbo_moved", "qbo_line", "qbo_told"):
         guess.pop(key, None)
 
 
@@ -577,6 +597,7 @@ def _changed(state: dict, p: dict, pid: str, ours: dict, problem) -> None:
             x["qbo_seen"] = _seen(p, now or total, total)
             problem(x, pid, about, f"{domain.money(credit)} of {x['reference']} was a credit in QuickBooks, not money in, and more than the {domain.money(total)} that came in is recorded here. {then} and use Record it again.")
         elif not now and (was["invoice_id"] == txn if was else not x.get("qbo_chosen") and any(t in ours for t in lines)):
+            x["qbo_moved"] = total   # what it is there now, for the import (samepay.as_now)
             other = " and ".join(ours[t][1]["number"] for t in lines if t in ours) or "no pay app sent from here"
             problem(x, pid, about, f"{what} is on {other} in QuickBooks now, and on {inv['number']} here. {then}.")
         elif (now and differs and (other_now or not split_credit and (known != total or never_so))
@@ -587,7 +608,7 @@ def _changed(state: dict, p: dict, pid: str, ours: dict, problem) -> None:
         else:
             if now and (not was or now != was["cents"]):
                 x["qbo_line"], x["qbo_total_cents"] = {"invoice_id": txn, "cents": now}, total   # recorded before this was kept, or put right
-            x.pop("qbo_seen", None)   # changed there and changed back: the same change later is said again
+            x.pop("qbo_moved", None), x.pop("qbo_seen", None)   # changed there and changed back: the same change later is said again
             if (x.get("qbo_told") or {}).pop(pid, None) and not x["qbo_told"]:
                 x.pop("qbo_told")
 
@@ -615,6 +636,52 @@ def apply_payments(state: dict[str, Any], payments: list[dict[str, Any]], actor:
             fresh.append(problems[-1])
         return True
 
+    def elsewhere(likes: list[tuple[str, dict]], pid: str, about: dict, inv: dict, named: str) -> bool:
+        """Said: what may be this payment is recorded elsewhere, and what to do when it is, and when it isn't."""
+        how, m = likes[0]
+        typed = [m for how, m in likes if m["kind"] in ("payment", "retainage") and how != "amount"]
+        if typed and how != "amount":
+            how, m = next((h, x) for h, x in likes if x is typed[0])   # one that can be taken off, before one entered with Earlier pay apps
+        if len(typed) > 1:
+            return problem(inv["qbo"], pid, about, f"QuickBooks shows {named}, and {_these([(m['payment'], _place(m)) for m in typed])} are recorded here. "
+                           "If one of them is this payment, take that one off, then sync again. If none is, record this one with Record a payment.")
+        x, other = m["payment"], m["app"].get("number")
+        two = "If they are two, record this one with Record a payment."
+        if m["kind"] == "retainage":
+            return problem(inv["qbo"], pid, about, f"QuickBooks shows {named}. {domain.money_words(m)}. If it is one payment, take it off the retainage there, then sync again. {two}")
+        if m["kind"] != "payment":   # entered with Earlier pay apps: nothing to take off
+            return problem(inv["qbo"], pid, about, f"QuickBooks shows {named}. {domain.money_words(m)}. If it is one payment, leave it as it is. {two}")
+        what = f"{x['reference']} for the same amount" if how == "number" else f"{domain.money(x['amount_cents'])} ({x['reference']})" + (f" of {domain._day_words(qbo_csv._day(x))}" if how != "amount" else "")
+        return problem(inv["qbo"], pid, about, f"QuickBooks shows {named}, and {what} is recorded on {other} here. If it is one payment, take it off {other}, then sync again. {two}")
+
+    def not_this(how: str, m: dict, inv: dict, several: bool) -> bool:
+        """Whether money recorded elsewhere isn't to be said for a QuickBooks payment on this pay app."""
+        x = m["payment"]
+        if x.get("invoice_id") == inv["id"] or x.get("qbo_payment_id"):   # looked at above, or another QuickBooks payment's
+            return True
+        if how == "amount":
+            return several   # a part of a split check
+        return domain.what_to_do("sync", how) == "left" and m["kind"] != "totals" and not left_over(how, m)
+
+    def left_over(how: str, m: dict) -> bool:
+        """More is recorded like this one, on its own pay app, than this read of QuickBooks has there. Counted
+        from what was read: on a pay app paid in full, a payment is never given its QuickBooks id."""
+        facts, x = m["facts"], m["payment"]
+        txn = (m["app"].get("qbo") or {}).get("invoice_id") if m["kind"] == "payment" else None
+        if txn in ours:
+            shows = [(p, cents) for p, _pid, _total, cents, theirs, *_ in read if theirs == txn]
+        else:   # not sent from here: what QuickBooks has for the client on nothing sent from here
+            name = _norm(next((c["name"] for c in state.get("payers", []) if c["id"] == m["job"].get("payer_id")), ""))
+            shows = [(p, total) for p, total, customer in on_none if qbo_csv._same(customer, name)]
+        # Near its day, or its very number. One weeks away counts only when the payment asked about is weeks away too.
+        there = sum(1 for p, cents in shows if cents == facts["cents"] and not domain.qbo_recorded(state, str(p["Id"]))
+                    and domain.same_payment(domain.pay_facts(ref=p.get("PaymentRefNum"), cents=cents, day=p.get("TxnDate"), qbo_id=p["Id"]), facts) not in ("", *(() if how in domain.WEEKS else domain.WEEKS)))
+        if not there:
+            return True
+        here = sum(1 for y in m["job"].get("payments", []) if y.get("invoice_id") == x.get("invoice_id") and y["amount_cents"] == x["amount_cents"] and not y.get("qbo_payment_id")
+                   and (domain.days_apart(qbo_csv._day(y), qbo_csv._day(x)) or 0) <= domain.NEAR_DAYS)
+        return max(here, 1) > there
+
     def one(turn: str | int, p: dict, pid: str, total: int, cents: int, txn: str, several: bool, credit: int) -> bool:
         """One payment on one pay app. True when it is dealt with. credit: how much of cents may
         have been one. turn: "sure", "alike", how many days apart it may be, or "rest"."""
@@ -622,8 +689,8 @@ def apply_payments(state: dict[str, Any], payments: list[dict[str, Any]], actor:
         sure, alike, days = turn == "sure", turn == "alike", turn if isinstance(turn, int) else None
         if inv.get("imported") or cents <= 0 or job.get("closed"):
             return True   # billed and paid before Duracash: what was paid on it is entered with it (imported payments)
-        live = [x for x in job.get("payments", []) if x.get("invoice_id") == inv["id"]]
-        gone = [x for x in job.get("payments_taken_off") or [] if x.get("invoice_id") == inv["id"]]
+        on_it = list(domain.recorded_money(state, only=job, invoice_id=inv["id"]))
+        live, gone = [m["payment"] for m in on_it if not m["off"]], [m["payment"] for m in on_it if m["off"]]
         open_now, revising = inv.get("status") in domain.OPEN_FOR_PAYMENT, _revising(inv)
         day, number = str(p.get("TxnDate") or "")[:10], str(p.get("PaymentRefNum") or "")
         about = {"job_id": job["id"], "number": inv["number"], "amount_cents": cents}
@@ -632,15 +699,15 @@ def apply_payments(state: dict[str, Any], payments: list[dict[str, Any]], actor:
         here = sum(x["amount_cents"] for x in live if x.get("qbo_payment_id") == pid)
         guess = next((x for x in gone if x.get("qbo_payment_id") == pid and x.get("qbo_by_day")), None)
         if guess and not here and (_by_hand(inv, seen, live + [x for x in gone if x is not guess and not x.get("again_at")], "number")
-                                      or _by_hand(inv, seen, live, "day", alike=True)):
+                                      or _by_hand(inv, seen, live, *BY_DAY, alike=True)):
             # Taken for one taken off by its amount and day alone, and recorded since.
             _forget(guess)
         waiting = [x for x in gone if x.get("qbo_payment_id") == pid and not x.get("again_at")]
         if here and not waiting:
             return True   # already here; a change to it is said (_changed)
         # Paid here: said only when QuickBooks shows more paid on it than is recorded (one amount
-        # typed in here can be two payments there). One voided or changed there since counts as it is there.
-        more = shown.get(txn, 0) > sum((x.get("qbo_seen") or {}).get("cents", 0) if x.get("qbo_told") else x["amount_cents"] for x in live)
+        # typed in here can be two payments there). One voided, changed or moved there since counts as it is there.
+        more = shown.get(txn, 0) > sum((x.get("qbo_seen") or {}).get("cents", 0) if x.get("qbo_told") else 0 if txn not in on.get(x.get("qbo_payment_id"), (txn,)) else x["amount_cents"] for x in live)
         if not (open_now or revising):
             # Nothing owed here, yet more may be typed of this check than came in: a wrong amount, or what a credit paid of it.
             of_it = [x for x in live if _by_hand(inv, seen, [x], "number", "amount", credit=credit)]
@@ -675,18 +742,27 @@ def apply_payments(state: dict[str, Any], payments: list[dict[str, Any]], actor:
                 return not known[1] or left_off(known[1], min(known[0], known[1]["amount_cents"]) if credit else known[0], not known[1].get("qbo_by_day"))   # a guess is said as one every time
         if days is not None and _by_hand(inv, seen, live + gone, "maybe", "amount", credit=credit):
             return False   # its number says more than the day of another one: the last turn names it
-        by_hand = (_by_hand(inv, seen, live, "number", credit=credit) if sure else _by_hand(inv, seen, live, "day", alike=True, credit=credit) if alike
-                   else _by_hand(inv, seen, live, "day", within=days, credit=credit) if days is not None else _by_hand(inv, seen, live, "maybe", "amount", "day", "other", "far", "late", credit=credit))
+        by_hand = (_by_hand(inv, seen, live, "number", credit=credit) if sure else _by_hand(inv, seen, live, *BY_DAY, alike=True, credit=credit) if alike
+                   else _by_hand(inv, seen, live, *BY_DAY, within=days, credit=credit) if days is not None else _by_hand(inv, seen, live, "maybe", "amount", *BY_DAY, *SAID_BY_DAY, credit=credit))
         if by_hand and credit and by_hand[1]["amount_cents"] > total - domain.qbo_recorded(state, pid):
             x = by_hand[1]
             return problem(inv["qbo"], pid, about, f"{domain.money(credit)} of {named} was a credit in QuickBooks, not money in, and {domain.money(x['amount_cents'])} ({x['reference']}) is recorded here, "
                            "more than came in. Take that one off and record what came in.")
-        if by_hand and by_hand[0] in ("maybe", "amount", "other", "far", "late"):
-            x = by_hand[1]
-            of = f" of {domain._day_words(qbo_csv._day(x))}" if by_hand[0] in ("far", "late") else ""
+
+        def recorded_elsewhere() -> list[tuple[str, dict]]:
+            return domain.all_like(state, job, inv["id"], {**seen, "sent": domain.sent_day(inv)}, "sync", ("say", "left"), but=lambda how, m: not_this(how, m, inv, several))
+
+        if by_hand and by_hand[0] in SAID:
+            x, more_like = by_hand[1], [x for _how, x in _all_by_hand(inv, seen, live, *BY_DAY, *SAID, credit=credit) if x is not by_hand[1]] if by_hand[0] != "amount" else []
+            of = f" of {domain._day_words(qbo_csv._day(x))}" if by_hand[0] in ("far", *domain.WEEKS) else ""
             # Taken off, a payment this one may be is left off by the sync too, so that is no way out: it is recorded
             # with the number and day QuickBooks has, which the next sync knows it by. With another amount, the sync records it.
             then = "sync again" if by_hand[0] == "amount" else f"record it {f'as {number}' if number else 'with no number'}{f' on {domain._day_words(day)}' if day else ''} with Record a payment"
+            others = [m for how, m in recorded_elsewhere() if m["kind"] in ("payment", "retainage") and how != "amount"] if by_hand[0] != "amount" else []
+            if more_like or others:
+                all_of = [(y, inv["number"] if others else "") for y in (x, *more_like)] + [(m["payment"], _place(m)) for m in others]
+                return problem(inv["qbo"], pid, about, f"QuickBooks shows {named}, and {_these(all_of)} are recorded here. "
+                               f"If one of them is this payment, take that one off, then {then}. If none is, record this one with Record a payment.")
             return problem(inv["qbo"], pid, about, f"QuickBooks shows {named}, and {domain.money(x['amount_cents'])} ({x['reference']}){of} is recorded here. "
                            f"If they are one payment, take that one off, then {then}. If they are two, record this one with Record a payment.")
         if by_hand:
@@ -709,21 +785,22 @@ def apply_payments(state: dict[str, Any], payments: list[dict[str, Any]], actor:
         # its own QuickBooks payment by now, so this is another with the same check number.
         standing = [x for x in gone if not x.get("again_at")]
         typed = _by_hand(inv, seen, standing, "number") or _by_hand(inv, seen, gone, "number") if sure else _by_hand(
-            inv, seen, standing, *(("maybe", "day", "other", "far", "late") if turn == "rest" else ("day",)), alike=alike, within=days)
-        # Typed in on another pay app of the client's: a wrong pay app, or a part of a split check.
-        # Its number says more than a guess at one taken off.
-        like = None if sure or not typed and turn != "rest" else domain.recorded_like(state, job, inv["id"], seen, skip=("id", "maybe", "amount", "day", "other", "far", "late"))
-        if like and turn != "rest":
+            inv, seen, standing, *(("maybe", *BY_DAY, *SAID_BY_DAY) if turn == "rest" else BY_DAY), alike=alike, within=days)
+        # Recorded elsewhere for the client: on a wrong pay app, as retainage, or a part of a split check.
+        # Its check number says more than a guess at one taken off.
+        likes = [] if sure or not typed and turn != "rest" else recorded_elsewhere()
+        by_number = bool(likes) and likes[0][0] == "number"
+        if by_number and turn != "rest":
             return False
-        if typed and not like:
+        if typed and turn == "rest" and typed[0] in ("typo", "other", *domain.WEEKS) and likes and likes[0][0] in ("maybe", "day", "half", "typo"):
+            return elsewhere(likes, pid, about, inv, named)   # nearer to it than the one taken off
+        if typed and not by_number:
             typed[1].pop("again_at", None), typed[1].pop("again_id", None)
             return left_off(typed[1], cents, sure)
         if turn != "rest":
             return False
-        if like:
-            x, other = like[3], like[2].get("number")
-            return problem(inv["qbo"], pid, about, f"QuickBooks shows {named}, and {x['reference']} for the same amount is recorded on {other} here. "
-                           f"If it is one payment, take it off {other}, then sync again. If they are two, record this one with Record a payment.")
+        if by_number:
+            return elsewhere(likes[:1], pid, about, inv, named)
         if revising:
             # Back to a draft after it went to QuickBooks (Revise): the money is real, so it is said, not dropped.
             return problem(inv["qbo"], pid, about, f"{domain.money(cents)} was paid on it in QuickBooks, but it is back to a draft for revision. Send it again, then sync again.")
@@ -736,15 +813,8 @@ def apply_payments(state: dict[str, Any], payments: list[dict[str, Any]], actor:
         owed = inv["amount_cents"] - sum(x["amount_cents"] for x in live)
         if live and cents > owed and not domain.job_money(job)["refund_owed_cents"]:
             return problem(inv["qbo"], pid, about, f"QuickBooks shows {named} paid on it, and only {domain.money(owed)} is still owed on it here. If something recorded on it here is wrong, take it off, then sync again.")
-        if not several:
-            # Its number on another pay app of the job with another amount: typed wrong, or a part of it.
-            apps = {i["id"]: i.get("number") or "" for i in job["invoices"]}
-            part = next((x for x in job.get("payments", []) if not x.get("qbo_payment_id") and x.get("invoice_id") != inv["id"]
-                         and domain.same_payment(seen, domain.pay_facts(x, pay_app=apps.get(x.get("invoice_id"), ""))) == "amount"), None)
-            if part:
-                other = apps.get(part["invoice_id"])
-                return problem(inv["qbo"], pid, about, f"QuickBooks shows {named}, and {domain.money(part['amount_cents'])} ({part['reference']}) is recorded on {other} here. "
-                               f"If it is one payment, take it off {other}, then sync again. If they are two, record this one with Record a payment.")
+        if likes:
+            return elsewhere(likes, pid, about, inv, named)
         ref = number or f"QBO {pid}"
         if several:
             ref = f"{ref} {inv['number']}"
@@ -765,19 +835,24 @@ def apply_payments(state: dict[str, Any], payments: list[dict[str, Any]], actor:
                     if x["amount_cents"] == cents and x.get("invoice_id") == inv["id"] and not x.get("qbo_payment_id")), default=10_000)
 
     waiting, credits, shown = [], [], {}
+    on: dict[str, Any] = {}   # the QuickBooks invoices each payment in this read is on
+    on_none = []   # (payment, its money, the client) of those on no pay app sent from here
     for p in payments:
         pid = str(p.get("Id") or "")
         if not pid:
             continue
         _changed(state, p, pid, ours, problem)
         lines, total, credit = _money(p)
-        paid = {txn: cents for txn, cents in lines.items() if txn in ours}
+        paid, on[pid] = {txn: cents for txn, cents in lines.items() if txn in ours}, lines or (None,)
         unsure = credit if len(lines) > 1 else 0   # how much of each may have been the credit
         for txn, cents in paid.items():
             shown[txn] = shown.get(txn, 0) + max(0, cents - unsure)
         if credit:
             credits += [(p, pid, total, cents, txn, credit) for txn, cents in paid.items()]
         waiting += [(p, pid, total, cents, txn, len(paid) > 1, unsure) for txn, cents in paid.items()]
+        if not paid:
+            on_none.append((p, total, _norm((p.get("CustomerRef") or {}).get("name"))))
+    read = list(waiting)   # every payment on a pay app sent from here, dealt with or not
     for p, pid, _total, cents, txn, _several, _credit in [w for w in waiting if not domain.qbo_recorded(state, w[1])]:   # one guessed by amount and day is this check by its number after all
         job, inv = ours[txn]
         seen = domain.pay_facts(ref=p.get("PaymentRefNum"), cents=cents, day=p.get("TxnDate"), qbo_id=pid)

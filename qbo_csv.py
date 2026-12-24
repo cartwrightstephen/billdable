@@ -90,13 +90,21 @@ MAX_XLSX_CELL = 32_767           # characters in a cell, Excel's own limit
 MAX_COLS = 256
 
 
+_COLS: dict[str, int] = {}                          # the letters met so far: a sheet has the same few over and over
+
+
 def _col(ref: str) -> int:
     """The column number of a cell reference ("A1" is 0), or MAX_COLS for one past the limit."""
+    letters = (ref or "").rstrip("0123456789")
+    if letters in _COLS:
+        return _COLS[letters]
     n = 0
-    for ch in re.match(r"[A-Z]*", ref or "").group(0):
+    for ch in re.match(r"[A-Z]*", letters).group(0):
         n = n * 26 + ord(ch) - 64
         if n > MAX_COLS:
             return MAX_COLS
+    if len(letters) <= 2 and letters.isascii() and letters.isalpha():
+        _COLS[letters] = max(n - 1, 0)
     return max(n - 1, 0)
 
 
@@ -312,6 +320,7 @@ class _SheetRows:
         self.line = 1                              # the line of the text the next row starts on
         self.hidden: set[int] = set()              # the lines of rows Excel hides
         self.row_hidden = False
+        self.wide = False                          # something stands past the last column kept
         self.cells: dict[int, str] | None = None   # the row being read
         self.cell: dict[str, str] | None = None    # the cell being read: its attributes
         self.value: list[str] | None = None        # its <v>, the first if there are more
@@ -345,6 +354,8 @@ class _SheetRows:
             value = self._cell_value()
             if col < MAX_COLS and self.cells is not None:
                 self.cells[col] = value.strip()
+            elif col >= MAX_COLS and value.strip():
+                self.wide = True
             self.cell = None
         elif tag == _XL + "row" and self.cells is not None:
             if self.cells:
@@ -489,7 +500,7 @@ def read_grids(data: bytes, sheet: int | None = None) -> dict[str, Any] | None:
                     _read_part(z, part, grid, left)
                 except ValueError:
                     continue
-                out["sheets"].append({"at": at, "rows": grid.grid, "unsaved": grid.unsaved, "hidden": grid.hidden_rows, "more": grid.more})
+                out["sheets"].append({"at": at, "rows": grid.grid, "unsaved": grid.unsaved, "hidden": grid.hidden_rows, "more": grid.more, "wide": grid.wide})
             return out
     except (zipfile.BadZipFile, KeyError, ValueError, OSError, EOFError, zlib.error, NotImplementedError, RuntimeError):
         return None
@@ -628,20 +639,20 @@ class _Recorded:
     """Payments recorded here (or taken off), each read once (domain/samepay.py), and which of them a
     row could be, by amount, number, words or day, so a long file against years of payments is quick."""
 
-    def __init__(self, payments: Any, names: dict[str, str], apps: dict[str, str]):
-        self.all: list[tuple] = []   # (job, payment, client, facts, as recorded: not as QuickBooks shows it now)
+    def __init__(self, money: Any, names: dict[str, str]):
+        self.all: list[tuple] = []   # (job, payment, client, facts, as recorded: not as QuickBooks shows it now, the money)
         self.days: list[int | None] = []
         self.at: dict[Any, list[int]] = {}
-        for j, q in payments:
-            if not q.get("reference"):
-                continue
+        for m in money:
+            j, q = m["job"], m["payment"]
             for p in domain.as_now(q):
-                facts = domain.pay_facts(p, pay_app=apps.get(p.get("invoice_id")) or "")
+                facts = {**m["facts"], "cents": p["amount_cents"]}
                 n = len(self.all)
-                self.all.append((j, p, names.get(j.get("payer_id"), ""), facts, p is q))
+                self.all.append((j, p, names.get(j.get("payer_id"), ""), facts, p is q, m))
                 day = _ordinal(facts["day"])
                 self.days.append(day)
-                for key in (("cents", facts["cents"], day), *(("number", x) for x in facts["numbers"]), ("ref", facts["ref"]), *([("none", facts["day"])] if not facts["ref"] else [])):
+                for key in (("cents", facts["cents"], day), *(("number", x) for x in facts["numbers"]), ("ref", facts["ref"]), *([("none", facts["day"])] if not facts["ref"] else []),
+                            *([("undated", facts["cents"])] if facts["ended"] and not day else []), *(["totals"] if facts["totals"] else [])):
                     self.at.setdefault(key, []).append(n)
 
     def like(self, mine: dict[str, Any], cust: str) -> list[tuple]:
@@ -649,14 +660,15 @@ class _Recorded:
         how it is that payment (samepay.py) and how many days apart. Far from its day, only one of
         its number or its words is looked at."""
         day = _ordinal(mine["day"])
-        keys = [*(("cents", mine["cents"], day + n) for n in (range(-LATE_DAYS, LATE_DAYS + 1) if day else ())), *(("number", x) for x in mine["numbers"]), *([("ref", mine["ref"])] if mine["ref"] else []), ("none", mine["day"])]
+        keys = [*(("cents", mine["cents"], day + n) for n in (range(-LATE_DAYS, LATE_DAYS + 1) if day else ())), *(("number", x) for x in mine["numbers"]), *([("ref", mine["ref"])] if mine["ref"] else []), ("none", mine["day"]), ("undated", mine["cents"]), "totals"]
         found = sorted({n for key in keys for n in self.at.get(key, ())})
         out = []
         for n in found:
             theirs, when = self.all[n][3], self.days[n]
             gap = abs(day - when) if day and when else None
-            alike = gap is None or gap <= LATE_DAYS or theirs["cents"] == mine["cents"] and theirs["numbers"] == mine["numbers"]
-            out.append((*self.all[n], not cust or _same(cust, self.all[n][2]), domain.same_payment(mine, theirs) if alike else "", gap or 0))
+            alike = gap is None or gap <= LATE_DAYS or theirs["totals"] or theirs["cents"] == mine["cents"] and theirs["numbers"] == mine["numbers"]
+            *known, money = self.all[n]
+            out.append((*known, not cust or _same(cust, self.all[n][2]), domain.same_payment(mine, theirs) if alike else "", gap or 0, money))
         return out
 
 
@@ -664,7 +676,9 @@ def _key(p: dict[str, Any]) -> Any:
     return (p.get("invoice_id"), p["id"]) if p.get("id") else id(p)   # a payment's id is its job's own
 
 
-STAGES = ("one", "split", "same", "doubt", *range(NEAR_DAYS + 1), "other", "far", "late", "early")
+STAGES = ("one", "split", "same", "doubt", *range(NEAR_DAYS + 1), "typo", "other", "far", "late", "early", "undated", "totals")
+ORDER = {how: n for n, how in enumerate(domain.LIKE)}   # the surest way of being alike first
+AGAIN = STAGES[2:-3] + ("undated", "totals")   # what a row can share with another row's guess (propose)
 
 
 def _already(row: dict[str, Any], mine: dict[str, Any], among: list[tuple], used: dict[Any, str], stage: str | int, own: bool, named: bool) -> tuple[list[tuple], bool] | None:
@@ -677,10 +691,12 @@ def _already(row: dict[str, Any], mine: dict[str, Any], among: list[tuple], used
       "same"   the same number and amount, up to three weeks apart: nearer to it than a row of another amount
       "doubt"  a check number that agrees in part, or with another amount
       0 to 7   the same amount, so many days apart
-      "other"  the same amount days apart at most, under another number (samepay.py)
+      "typo", "other"  the same amount days apart at most, under a number one slip away, or another
       "far"    the same number and amount long before or after: an ACH can carry one number every month
       "late"   the same amount, dated here up to three weeks after the row: typed late with the form's own date
       "early"  the same, dated here before the row, for a row that names no pay app
+      "undated", "totals"  what was entered with Earlier pay apps, with no date paid or as totals to date
+    Which of them count for a row that names a pay app, and for one that names none, is samepay.LIKE's.
     own: those looked at are on a pay app the row names; named: it names one, so a payment on another
     is never surely this one. A row that names none is matched by its amount alone, so any payment
     recorded for that amount in those days could be it, whatever words or number each has."""
@@ -693,6 +709,9 @@ def _already(row: dict[str, Any], mine: dict[str, Any], among: list[tuple], used
     def take(found: list[tuple], sure: bool = True) -> tuple[list[tuple], bool]:
         used.update((_key(x[1]), "" if sure else qid) for x in found)
         return found, sure and (own or not named or len(found) > 1)
+
+    def names_it(x: tuple) -> bool:
+        return domain.what_to_do("named" if named else "unnamed", x[6], own) in ("link", "name")
 
     def the_same(x: tuple) -> bool:
         return x[3]["ref"] == mine["ref"] if word else x[3]["numbers"] == mine["numbers"]
@@ -734,20 +753,24 @@ def _already(row: dict[str, Any], mine: dict[str, Any], among: list[tuple], used
     found = []
     for x in ours:
         how, gap = x[6], x[7]
+        if not names_it(x):
+            continue
         if stage == "doubt":
             fits = how in ("maybe", "amount")
         elif stage in ("same", "far"):
             fits = how == "far" and (stage == "far" or gap <= LATE_DAYS)
-        elif stage == "other":
-            # QuickBooks' own number for one recorded from there is no other number typed wrong.
-            fits = how == "other" and (own or not named) and not x[1].get("qbo_payment_id")
+        elif stage in ("typo", "other"):
+            fits = how == stage
         elif stage in ("late", "early"):
-            fits = how == "late" and (x[3]["day"] > day) == (stage == "late") and (not named or own and stage == "late") and not (x[1].get("qbo_payment_id") and x[3]["numbers"] and mine["numbers"])
+            fits = how in domain.WEEKS and (x[3]["day"] > day) == (stage == "late")
+        elif stage in ("undated", "totals"):
+            fits = how == stage
         else:
-            # Words on one side only, or other words, say little of another pay app than the one the row names.
-            fits = how == "day" and gap == stage and (own or not named or not x[3]["ref"] or word and the_same(x))
+            fits = how in ("day", "half") and gap == stage
         if fits:
             found.append((gap, bool(x[3]["numbers"]) != bool(mine["numbers"]), len(found), x))
+    if found and stage == "totals":
+        return [min(found)[3]], False   # several checks came in it, so it isn't used up
     return take([min(found)[3]], False) if found else None
 
 
@@ -758,7 +781,7 @@ def _off_by_number(mine: dict[str, Any], gone: list[tuple], live: list[tuple]) -
         return None
 
     def parts(among: list[tuple]) -> list[dict[str, Any]]:
-        return [p for _j, p, _name, theirs, _now, ours, _how, gap in among if theirs["numbers"] == mine["numbers"] and not (mine["id"] and theirs["id"])
+        return [p for _j, p, _name, theirs, _now, ours, _how, gap, _money in among if theirs["numbers"] == mine["numbers"] and not (mine["id"] and theirs["id"])
                 and (theirs["rest"] or ours) and gap <= NEAR_DAYS]
 
     def adds_up(among: list[dict[str, Any]], must: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -803,7 +826,8 @@ def propose(state: dict[str, Any], rows: list[dict[str, Any]], here: Any = ()) -
                                else "is back to a draft for revision" if status in domain.DRAFT_STATUSES and inv.get("revisions") else "is a draft here, not sent yet" if status in domain.DRAFT_STATUSES
                                else "was settled with a short pay here" if inv.get("short_pay_cents") else "is already paid here")
 
-    recorded = _Recorded(((j, p) for j in state.get("jobs", []) for p in j.get("payments", [])), names_of, on_app)
+    all_money = list(domain.recorded_money(state))
+    recorded = _Recorded((m for m in all_money if not m["off"]), names_of)
 
     def choice(job: dict[str, Any], inv: dict[str, Any], owed: int) -> dict[str, Any]:
         return {"job_id": job["id"], "job": job["name"], "invoice_id": inv["id"], "number": inv["number"], "owed_cents": owed}
@@ -811,7 +835,7 @@ def propose(state: dict[str, Any], rows: list[dict[str, Any]], here: Any = ()) -
     # A payment a person took off (domain/takeoff.py) and the books still show: never ticked for them.
     # By its QuickBooks id or its check number it is known before any row is taken for a payment
     # still recorded: the check that bounced isn't the one that replaced it.
-    gone = _Recorded(domain.taken_off(state), names_of, on_app)
+    gone = _Recorded((m for m in all_money if m["off"] and not m["again"]), names_of)
     ours = {number for number in on_app.values() if number}
     names = [{on_app.get(row["part"])} if row.get("part") else set(PAYAPP_RE.findall(f"{row['memo']} {row['ref']}")) for row in rows]
     facts = [_facts(row) for row in rows]
@@ -848,7 +872,7 @@ def propose(state: dict[str, Any], rows: list[dict[str, Any]], here: Any = ()) -
             for n in waiting:
                 some = of(among[n], n, own)
                 if some:
-                    seen[n] = _already(rows[n], facts[n], some, used, stage, own, bool(names[n]))
+                    seen[n] = _already(rows[n], facts[n], some, used, stage, own, bool(names[n] & ours))
             waiting = [n for n in waiting if seen[n] is None]
             if (stage, own) == ("split", False):   # from here on only what is like it in one of the ways
                 among = [[x for x in like if x[6] or not rows[n]["date"]] for n, like in enumerate(among)]
@@ -858,16 +882,19 @@ def propose(state: dict[str, Any], rows: list[dict[str, Any]], here: Any = ()) -
         guessed = {_key(x[1]) for found in seen if found and not found[1] for x in found[0]}
         free = {key: by for key, by in used.items() if key not in guessed}
         for n in waiting if guessed else ():
-            seen[n] = next(filter(None, (_already(rows[n], facts[n], some, dict(free), stage, own, bool(names[n]))
-                                         for stage, own in turns[4:-2] for some in [of(among[n], n, own)] if some)), None)
+            seen[n] = next(filter(None, (_already(rows[n], facts[n], some, dict(free), stage, own, bool(names[n] & ours))
+                                         for stage in AGAIN for own in (True, False) for some in [of(among[n], n, own)] if some)), None)
         return seen
 
     seen_as = look(live_like, {}, taken_as)
+    # The payments recorded that some row here is, or is near the day of: they are that row's, not another's (qbo_sync.left_over).
+    # One weeks away counts only against a likeness that is weeks apart too.
+    stands = {_key(x[1]): x[6] not in domain.WEEKS for found in seen_as if found for x in found[0]}
     # The rest of what was taken off is found the way a recorded one is; the pay apps stay to pick from.
     maybe_off = [False] * len(rows)
     for n, found in enumerate(look(gone_like, {_key(p): "" for p in taken_as if p}, [a or b for a, b in zip(seen_as, taken_as)])):
         if found:
-            taken_as[n], maybe_off[n] = found[0][0][1], found[0][0][6] in ("other", "far", "late")
+            taken_as[n], maybe_off[n] = found[0][0][1], found[0][0][6] in ("typo", "other", "far", *domain.WEEKS)
 
     out = []
     for n, row in enumerate(rows):
@@ -875,7 +902,8 @@ def propose(state: dict[str, Any], rows: list[dict[str, Any]], here: Any = ()) -
                   "job_id": None, "invoice_id": None, "number": None, "candidates": []}
         cust, named = custs[n], names[n]
         found, sure = seen_as[n] or ([], False)
-        seen, like = (found[0][0], found[0][1]) if found else (None, {})
+        seen, like, kind = (found[0][0], found[0][1], found[0][8]["kind"]) if found else (None, {}, "")
+        on_it = "as retainage on" if kind == "retainage" else "on"
         who = f" from {row['customer']}" if row["customer"] else ""
         # One number and amount far apart, on the pay app the row names, with nothing owed on it any more: no second one fits there.
         late = bool(seen) and not sure and on_app.get(like.get("invoice_id")) in named and found[0][6] == "far" \
@@ -883,9 +911,9 @@ def propose(state: dict[str, Any], rows: list[dict[str, Any]], here: Any = ()) -
         if seen and (sure or late):
             if row["ref"] and not row.get("no_number"):
                 what = "Check" if row["ref"].isdigit() else "Payment"
-                reason = f"{what} {row['ref']}{who} for {domain.money(row['amount_cents'])} is already recorded on {seen['name']}."
+                reason = f"{what} {row['ref']}{who} for {domain.money(row['amount_cents'])} is already recorded {on_it} {seen['name']}."
             else:
-                reason = f"A payment{who} for {domain.money(row['amount_cents'])} on {row['date']} is already recorded on {seen['name']}."
+                reason = f"A payment{who} for {domain.money(row['amount_cents'])} on {row['date']} is already recorded {on_it} {seen['name']}."
             result.update(status="already recorded", reason=f"{reason} It is dated {_day(like)} here." if late else reason)
             out.append(result)
             continue
@@ -908,10 +936,20 @@ def propose(state: dict[str, Any], rows: list[dict[str, Any]], here: Any = ()) -
         else:
             same = [(j, i, r) for j, i, r in open_apps
                     if r == row["amount_cents"] and cust and _same(cust, names_of.get(j.get("payer_id"), ""))]
-            if len(same) == 1:
+            if len(same) == 1 and row["date"] and row["date"] < domain.sent_day(same[0][1]):
+                # Money that came in before it went out paid something else: one entered with Earlier pay apps, say.
+                early = same[0][1]
+                result["reason"] = f"It is dated before {early['number']} was sent on {domain._day_words(domain.sent_day(early))}, so it isn't picked for it. If it is for that one, pick it."
+            elif len(same) == 1:
                 hit, reason = same[0], f"Same client and exactly the {domain.money(row['amount_cents'])} still owed."
             elif len(same) > 1:
                 result.update(status="pick one", reason=f"{len(same)} open pay apps for this client are for this amount. Pick one.")
+        if hit and known and not seen and not taken_as[n]:
+            # Its pay app is named, so it stays ticked. One recorded elsewhere that no row here is can be the same money all the same.
+            others = [(ORDER[x[6]], x[7], k, x) for k, x in enumerate(live_like[n]) if x[5] and not (_key(x[1]) in stands and (stands[_key(x[1])] or x[6] in domain.WEEKS))
+                      and domain.what_to_do("named", x[6], x[1].get("invoice_id") == hit[1]["id"]) == "note"]
+            if others:
+                reason = f"{reason} {domain.money_words(min(others)[3][8])}. Untick this one if it is the same money."
         if row.get("note") and reason:
             reason = f"{reason} {row['note']}"
         result["told"] = bool(seen or taken_as[n])   # a payment named: picking a pay app says it is another one
@@ -920,9 +958,10 @@ def propose(state: dict[str, Any], rows: list[dict[str, Any]], here: Any = ()) -
             # nothing is ticked, and the pay apps stay to pick from if it is another one.
             hit, same = None, []
             on = f", {on_app[like['invoice_id']]}" if on_app.get(like.get("invoice_id")) else ""
-            dated = f" dated {_day(like)}" if _day(like) and not like.get("undated") else ""
-            result.update(status="no match", reason=f"A payment{who} for {domain.money(like['amount_cents'])}{dated} is already "
-                                                    f"recorded on {seen['name']}{on}. If this is a different payment, pick its pay app.")
+            dated = " with no date paid" if like.get("undated") else f" dated {_day(like)}" if _day(like) else ""
+            result.update(status="no match", reason=f"{domain.money_words(found[0][8])}. If it isn't, pick its pay app." if kind == "totals" else
+                                                    f"A payment{who} for {domain.money(like['amount_cents'])}{dated} is already "
+                                                    f"recorded {on_it} {seen['name']}{on}. If this is a different payment, pick its pay app.")
         if taken_as[n]:
             off, hit, same = taken_as[n], None, []
             result.update(status="no match", reason=f"This may be the payment {off['taken_off_by']} took off {off['number']} on {domain._day_words(off['taken_off_at'])}: "
