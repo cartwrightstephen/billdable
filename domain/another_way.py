@@ -240,12 +240,31 @@ def clean_portal_url(value: Any) -> tuple[str, str]:
 SHEET_COLUMNS = ("scheduled", "previous", "this_period", "stored", "to_date", "balance", "retainage")
 
 
+STORED_MOVES = ("stored_change", "stored_received", "stored_installed")
+
+
+def _stored_moves(job: dict[str, Any], invoice: dict[str, Any], rows: list[dict[str, Any]]) -> None:
+    """On each row, what became of its stored materials since the pay app before (Dec 24): `stored` is
+    the balance on hand, as the PDF's column has it, and some portals ask for what came in or was
+    installed instead. The change is always known. Received and installed are only where nothing was
+    stored before (all of it came in), or where all of it is gone and the work billed this period
+    covers it (it went into the work); None where they can't be told apart."""
+    from .payapp_core import _earlier_stored
+    before = _earlier_stored(job, invoice)
+    entries = invoice.get("sov_sheet") or []
+    for n, r in enumerate(rows):
+        now, was = r["stored"], before.get(entries[n]["line_id"], 0) if n < len(entries) else 0
+        received, installed = (now, 0) if now is not None and not was else (0, was) if now == 0 and r["this_period"] >= was else (None, None)
+        r.update(stored_change=None if now is None else now - was, stored_received=received, stored_installed=installed)
+
+
 def payapp_sheet(job: dict[str, Any], invoice: dict[str, Any]) -> dict[str, Any]:
     """The figures a portal asks for: each line as the PDF's continuation sheet prints it, its totals,
     and lines 1 to 9 of the application. Whole cents; None where a pay app with no schedule has none."""
     import payapp_pdf
     rows = [{k: r[k] for k in ("item", "description", "pct", *SHEET_COLUMNS)} for r in payapp_pdf.sheet_rows(job, invoice)]
-    totals = {k: None if any(r[k] is None for r in rows) else sum(r[k] for r in rows) for k in SHEET_COLUMNS}
+    _stored_moves(job, invoice, rows)
+    totals = {k: None if any(r[k] is None for r in rows) else sum(r[k] for r in rows) for k in (*SHEET_COLUMNS, *STORED_MOVES)}
     # As the PDF works out each line's percent: whole, rounded down.
     totals["pct"] = None if totals["scheduled"] is None else (100 * totals["to_date"]) // totals["scheduled"] if totals["scheduled"] else 0
     return {"invoice_id": invoice["id"], "number": invoice["number"], "rows": rows, "totals": totals, "summary": payapp_pdf.summary(job, invoice)}

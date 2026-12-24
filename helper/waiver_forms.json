@@ -13,9 +13,9 @@
       },
       "notes": [
         "Georgia sets two forms, one for progress payments and one for the final payment. Use the form as the law words it.",
-        "The waiver takes effect when the payment it names is received, so the same form serves before and after payment.",
-        "Not paid after signing? File an affidavit of nonpayment in the county where the property is within 90 days of the waiver's date, and send the owner a copy within 7 days, or the waiver stands as if you were paid. Filing a lien does not stop it.",
-        "A final waiver gives up everything on the job, retainage included, once its sum is paid. Put in it the whole amount still owed."
+        "The waiver takes effect when the payment it names is received, when you sign a separate written acknowledgment that you were paid in full, or 90 days after its date even if you were never paid, unless you file an affidavit of nonpayment first. The same form serves before and after payment. Don't sign anything that says you were paid in full until the money is in.",
+        "Not paid after signing? The waiver takes effect 90 days after its date as if you were paid, unless an affidavit of nonpayment is filed first. File it within 90 days, by the last business day on or before day 89: it isn't settled whether day 90 still counts. Swear the affidavit of nonpayment before a witness and a notary, file it in the county where the property is, and within 7 days of filing send a copy to the owner by registered or certified mail or statutory overnight delivery, and to the contractor too if you weren't hired by the owner and a Notice of Commencement was filed. Filing a lien does not stop it.",
+        "A final waiver gives up all your lien and payment bond rights on the job, retainage included, once it takes effect in any of the ways above, paid or not. Whether you can still claim the money under the contract is a question for a Georgia attorney. Put in it the whole amount still owed."
       ],
       "statutory_forms": {
         "note": "The forms of O.C.G.A. § 44-14-366(d) and (e), as amended by SB 315 from January 1, 2021, for Duracash to fill in and print in 12-point type: one paragraph per entry, {name} a blank, the words as the statute has them. Shown to customers only once an attorney approves this wording and the server's DURACASH_WAIVER_FORMS names GA.",

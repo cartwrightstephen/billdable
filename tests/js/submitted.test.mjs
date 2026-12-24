@@ -166,7 +166,7 @@ test("a waiver that went with a submitted pay app isn't one Duracash sent", asyn
   const { jobLienCard } = await import("../../static/js/views/compliance.js");
   const html = jobLienCard({ job_id: "j", job: "Elm", state: "GA", supported: true, inputs: {}, saved: {}, deadlines: [],
     waiver_clocks: [{ what: "PA-1", went: "submitted on paper", sent_on: "2026-10-15", takes_effect: "2027-01-13" }] });
-  assert.match(html, /Waivers out with the client, still unpaid: PA-1, submitted on paper Oct 15, 2026/);
+  assert.match(html, /Waivers out with the client, still unpaid:<ul class="plain-list"><li>PA-1, submitted on paper Oct 15, 2026/);
   assert.doesNotMatch(html, /Duracash sent/);
 });
 

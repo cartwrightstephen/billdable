@@ -21,6 +21,7 @@ import { sendConfirmText } from "../payapp-text.js";
 import { complianceSendWarningHtml } from "./compliance.js";   // the soft gate: an expired COI the client needs (compliance stream)
 import { sendWaysHtml, submittedHtml, figuresHtml, proofListHtml } from "./another-way.js";   // submitted through a portal, on paper...
 import { clientTakes, proofsOf, reviseText, submittedText, wentText, withdrawText } from "../submitted.js";
+import { waiverSignedCardHtml, waiverSaidFields, waiverSaidBody } from "./waiversigned.js";
 import { promptPayPayAppHtml, promptPayReviseText, promptPayTypedHtml } from "./promptpay.js";
 import { importedNoteHtml, storedBackupHtml, payappRetainageHtml } from "./job-payapp-core.js";
 
@@ -82,13 +83,16 @@ function subjectPreview(j, inv) {
 function pullBackHtml(j, i) {
   const key = `voidsent-${i.id}`;
   if (!formOpen[key]) return `<button class="btn small secondary danger-text" data-action="toggle-form" data-form="${key}" aria-expanded="false">${termText("Pull back this pay app…")}</button>`;
+  // Not said yet: asked here too, since a waiver signed for it runs its 90 days wherever the pay app is.
+  const asksWaiver = j.waiver_georgia && (i.waiver_asks || []).some(a => a.id === `v${i.waiver_versions}`);
   return `<div class="pull-back" data-form-key="${key}"><h3>Pull back ${i.number}</h3>
     <p class="sub">${termText("For a pay app that went out with a mistake.")} ${withdrawText(i, (what) => `${j.payer.name || "The client"} is emailed that ${what} is withdrawn.`)} You can then bill again.</p>
+    ${i.waiver_out ? `<p class="notice" role="note">A signed lien waiver went with it. Pulling it back doesn't undo the waiver: ask for it back in writing, then say so on this page.</p>` : ""}
     ${formErrorLine(key)}<div class="form-row">
       ${field({ form: key, name: "reason", id: `voidsent-reason-${i.id}`, label: "Why pull it back", required: true, placeholder: "Wrong quantity on line 3", wide: true })}
       <button class="btn small danger" data-action="void-sent" data-id="${j.id}" data-inv="${i.id}">Pull back ${i.number}</button>
       <button class="btn small secondary" data-action="toggle-form" data-form="${key}">Cancel</button>
-    </div></div>`;
+    </div>${asksWaiver ? `<div class="form-grid waiver-said-grid">${waiverSaidFields(key, {}, { again: (i.waiver_versions || 1) > 1 })}</div>` : ""}</div>`;
 }
 
 // Revise (domain/revise.py): back to a draft to correct it, same number, with what went kept as a
@@ -181,7 +185,10 @@ function undeliveredHtml(inv) {
 }
 
 // A GC, public or lower-tier job billed at 0% when the client usually holds some (round 1, item 1).
+// Over 5% on a Georgia state or local job (domain/jobinfo.py public_retainage_notice): said, never changed.
+export const retainageNoticeHtml = (j) => (j.retainage_notice ? `<p class="notice retainage-public" role="note">${j.retainage_notice}</p>` : "");
 function retainageZeroHtml(j) {
+  if (j.retainage_notice) return retainageNoticeHtml(j);
   if (Number(j.retainage_pct) || !Number(j.retainage_usual)) return "";
   return `<p class="notice retainage-zero">Retainage is 0% on this job. ${j.payer.name || "The client"} usually holds ${Number(j.retainage_usual)}%.</p>`;
 }
@@ -359,6 +366,7 @@ export const views = {
         ${inv.status === "partial" && inv.remaining_cents > 0 && !formOpen[`shortpay-${inv.id}`] && may("accept-short-pay") ? `<p class="sub short-pay-row">Paid short, and the rest won't come? <button class="btn small secondary" ${shortPayAttrs(j, inv)}>${shortPayLabel(inv)}</button></p>` : ""}
         ${inv.status === "partial" ? shortPayCardHtml(j, inv) : ""}
       </div>` : ""}
+      ${waiverSignedCardHtml(j, inv)}
       ${promptPayPayAppHtml(j, inv)}
       ${emailsHtml(inv)}
       ${numbersHtml(j, inv)}
@@ -515,7 +523,7 @@ export const actions = {
     if (refuseForm(key, v.reason ? {} : { reason: "Enter why you are pulling it back, like a wrong quantity on line 3." })) return;
     const undo = withdrawText(i || { sent_at: "-" }, (what) => `An email to ${esc(sendsTo(j))} says ${what} is withdrawn and nothing is due on it.`);
     if (j && !(await askConfirm(`Pull back ${unesc(i ? i.number : termText("this pay app"))}? ${unesc(undo)}`, "Pull back", true))) return;
-    await post(`/api/jobs/${id}/void-sent/${inv}`, { reason: v.reason }, { formKey: key, close: key });
+    await post(`/api/jobs/${id}/void-sent/${inv}`, { reason: v.reason, ...waiverSaidBody(v) }, { formKey: key, close: key });
   },
   // Revise (domain/revise.py): a reason, a confirm, then it is a draft again.
   revise: async (el, id) => {

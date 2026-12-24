@@ -52,6 +52,7 @@ const NAMES = [
   [/^\/api\/team\/reminders$/, () => "notifications"],
   [/^\/api\/tasks/, b => `task${b.title ? ` ${b.title}` : ""}`],
   [/^\/api\/company$/, () => "company details"],
+  [/^\/api\/compliance\/docs\/[^/]+\/checked$/, () => "certification check"],
   [/^\/api\/compliance\/docs/, () => "document"],
   [/^\/api\/compliance\/requirements/, () => "requirement"],
   [/^\/api\/compliance\/settings$/, () => "reminder days"],

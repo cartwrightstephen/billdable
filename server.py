@@ -3987,6 +3987,8 @@ class Handler(BaseHTTPRequestHandler):
             # Every new job has a schedule of values: one lump-sum line until the person sets one.
             auto_schedule=True, schedule_lines=body.get("sov_lines"), schedule_op=body.get("sov_op_pct"),
         )
+        if body.get("days_after_paid") not in (None, ""):   # confirmed from an imported contract: counted from when the client is paid
+            prompt_pay.confirm_after_paid(state, job["id"], body["days_after_paid"], ctx.actor, self._viewer_today())
         ctx.reply["job_id"] = job["id"]   # kept with the save's one-time id: a repeat is told which job it made
         _zip_warning(ctx)
 
@@ -4166,6 +4168,10 @@ class Handler(BaseHTTPRequestHandler):
         compliance.update_doc(state, m.group(1), ctx.body, ctx.actor)
         ctx.reply["compliance"] = compliance.view(state, self._viewer_today())
 
+    def _m_compliance_doc_checked(self, state: dict, m, ctx: "Ctx") -> None:
+        compliance.confirm_doc(state, m.group(1), ctx.body, ctx.actor, self._viewer_today())
+        ctx.reply["compliance"] = compliance.view(state, self._viewer_today())
+
     def _m_compliance_requirement_add(self, state: dict, m, ctx: "Ctx") -> None:
         compliance.add_requirement(state, ctx.body, ctx.actor)
         ctx.reply["compliance"] = compliance.view(state, self._viewer_today())
@@ -4179,7 +4185,7 @@ class Handler(BaseHTTPRequestHandler):
         ctx.reply["compliance"] = compliance.view(state, self._viewer_today())
 
     def _m_compliance_liens(self, state: dict, m, ctx: "Ctx") -> None:
-        compliance.set_job_liens(state, m.group(1), ctx.body, ctx.actor)
+        compliance.set_job_liens(state, m.group(1), ctx.body, ctx.actor, self._viewer_today())
         ctx.reply["compliance"] = compliance.view(state, self._viewer_today())
 
     def _p_compliance_doc_delete(self, m, ctx: "Ctx") -> None:
@@ -4477,6 +4483,7 @@ ROUTES = [
     Route("POST", r"/api/compliance/docs", "_m_compliance_doc_add", "mutate", perm="company"),
     Route("POST", r"/api/compliance/docs/(" + compliance.DOC_ID + r")/file", "_p_compliance_doc_file", "user", perm="company"),
     Route("POST", r"/api/compliance/docs/(" + compliance.DOC_ID + r")/delete", "_p_compliance_doc_delete", "body", perm="company"),
+    Route("POST", r"/api/compliance/docs/(" + compliance.DOC_ID + r")/checked", "_m_compliance_doc_checked", "mutate", perm="company"),
     Route("POST", r"/api/compliance/docs/(" + compliance.DOC_ID + r")", "_m_compliance_doc_update", "mutate", perm="company"),
     Route("POST", r"/api/compliance/requirements", "_m_compliance_requirement_add", "mutate", perm="company"),
     Route("POST", r"/api/compliance/requirements/(" + compliance.REQ_ID + r")/delete", "_m_compliance_requirement_delete", "mutate", perm="company"),
@@ -4813,11 +4820,29 @@ def _senders_day(h, c: "Ctx") -> str:
 def _submit_another_way(h, st, j, i, c):
     """Approve & send for a pay app submitted outside Duracash (domain/another_way.py): the same checks,
     and no email, so it doesn't wait for the person's own email to be confirmed (_sends)."""
-    return _send_payapp(h, st, j, i, c, outside={k: _text(c.body, k, limit=200) for k in ("how", "name", "confirmation", "on")})
+    said = domain.check_waiver_signed(c.body, h._viewer_today())   # was a waiver signed with it (domain/gawaivers.py)
+    draft = next((x["id"] for job in st.get("jobs", []) if job["id"] == j for x in job.get("invoices", []) if x.get("status") in domain.DRAFT_STATUSES), "")
+    job = _send_payapp(h, st, j, i, c, outside={k: _text(c.body, k, limit=200) for k in ("how", "name", "confirmation", "on")})
+    if said and draft and c.body.get("check_only") is not True:
+        domain.set_waiver_signed(st, j, draft, said, c.actor, h._viewer_today())
+    return job
+
+
+def _resolve(h, st, j, i, c):
+    """I have this. On a lien waiver it can say too whether one was signed, and its date (domain/gawaivers.py)."""
+    said = domain.check_waiver_signed(c.body, h._viewer_today())
+    job = domain.resolve_packet_item(st, j, i, c.actor, reason=_text(c.body, "reason"), may_override=profiles.has_perm(c.user, "send_payapps", st))
+    item, inv = domain._find_packet_item(job, i)
+    if said and domain.is_waiver_item(item):
+        domain.set_waiver_signed(st, j, inv["id"] if inv else domain.RETAINAGE_WAIVER, said, c.actor, h._viewer_today(), upcoming=True)
+    return job
 
 
 def _pull_back(h, st, j, i, c):
-    """Pull back emails the client, unless every version was submitted another way."""
+    """Pull back emails the client, unless every version was submitted another way. It asks whether a
+    waiver was signed where nobody has said (domain/gawaivers.py)."""
+    if c.body.get("waiver_answer") and domain.check_waiver_signed(c.body, h._viewer_today()):
+        domain.set_waiver_signed(st, j, i, c.body, c.actor, h._viewer_today())
     inv = next((x for job in st.get("jobs", []) if job["id"] == j for x in job.get("invoices", []) if x["id"] == i), {})
     if domain.emailed_version(inv):
         _confirmed(c, "the email")
@@ -4920,7 +4945,7 @@ def _edit_job(h, st, j, i, c):
         updates["contract_cents"] = _number(body, "contract_cents", "the contract amount", 0)
     if "retainage_pct" in body:
         updates["retainage_pct"] = _number(body, "retainage_pct", "the retainage percent", 0)
-    domain.edit_job(st, j, updates, c.actor)
+    domain.edit_job(st, j, updates, c.actor, waivers_stop_ok=body.get("waivers_stop_ok") is True)
     if any(k in body for k in ("street", "city", "state", "zip", "address")):
         _zip_warning(c)
 
@@ -5084,8 +5109,9 @@ JOB_ACTIONS = {
     "retainage-credit": (False, lambda h, st, j, i, c: domain.apply_credit_to_retainage(st, j, _text(c.body, "reason"), c.actor,
                                                                                          amount_cents=_number(c.body, "amount_cents", "the amount") if c.body.get("amount_cents") not in (None, "") else None)),
     # "I have this" on a hard stop is an override: only someone who can send pay apps (Nov 26).
-    "resolve": (True, lambda h, st, j, i, c: domain.resolve_packet_item(st, j, i, c.actor, reason=_text(c.body, "reason"),
-                                                                         may_override=profiles.has_perm(c.user, "send_payapps", st))),
+    "resolve": (True, _resolve),
+    # Whether a lien waiver was signed for a pay app (its id) or the retainage, and its dates (Dec 24).
+    "waiver-signed": (True, lambda h, st, j, i, c: domain.set_waiver_signed(st, j, i, c.body, c.actor, h._viewer_today())),
     # A soft gate's answer at Review & send: checked, or not needed this time (Nov 26).
     "packet-soft-check": (True, lambda h, st, j, i, c: domain.soft_check_packet_item(st, j, i, _text(c.body, "answer"), c.actor, _text(c.body, "note"))),
     "draft": (False, lambda h, st, j, i, c: domain.draft_invoice(st, j, actor=c.actor, strict=True)),
@@ -5175,7 +5201,7 @@ JOB_ACTIONS = {
     "dismiss-row": (False, _dismiss_row),
     "paperwork": (False, lambda h, st, j, i, c: domain.set_job_paperwork(st, j, c.body, c.actor,
                                                                          may_override=profiles.has_perm(c.user, "send_payapps", st))),
-    "delete": (False, lambda h, st, j, i, c: domain.delete_job(st, j, c.actor)),
+    "delete": (False, lambda h, st, j, i, c: domain.delete_job(st, j, c.actor, waivers_stop_ok=c.body.get("waivers_stop_ok") is True)),
     # The New job record form: the Diary and the day's details, and each document section (T11, T12, M1).
     # A quantity past what its line has left asks first (gate_over; over_ok records it anyway, Nov 26).
     # A New job record can re-file an upload still waiting for its form, so it is held to the same rule.

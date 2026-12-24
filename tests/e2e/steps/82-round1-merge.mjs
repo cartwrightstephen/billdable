@@ -20,7 +20,7 @@ export default async function ({ BASE, step, signedInPage }) {
     await p.selectOption("#nj-client-type", "homeowner");
     assert.equal(await p.inputValue("#nj-retainage"), "0");
     await p.selectOption("#nj-client-type", "public");
-    assert.equal(await p.inputValue("#nj-retainage"), "10");
+    assert.equal(await p.inputValue("#nj-retainage"), "", "a public client is asked");
     await p.click('[data-action="nj-client-mode"][data-mode="existing"]');
     await p.selectOption("#nj-client", client);
     assert.equal(await p.inputValue("#nj-retainage"), "10", "a general contractor's usual");

@@ -14,7 +14,7 @@ from typing import Any
 __all__ = [
     "CLIENT_TYPES", "client_type_role", "client_type_of", "START_BACK_DAYS", "START_AHEAD_DAYS", "parse_start_date", "parse_end_date",
     "local_today", "own_day", "earliest_day", "sent_day", "job_started_on", "JOB_STAGES", "job_stage", "job_key_dates", "payer_jobs", "payer_extras",
-    "RETAINAGE_BY_TYPE", "default_retainage_pct", "us_federal_holidays", "is_business_day", "business_day_on_or_before",
+    "RETAINAGE_BY_TYPE", "default_retainage_pct", "public_retainage_notice", "us_federal_holidays", "is_business_day", "business_day_on_or_before",
     "business_day_on_or_after", "next_payapp_due", "pay_period", "period_end_day", "PERIOD_END_MAX",
 ]
 
@@ -37,19 +37,42 @@ def client_type_role(client_type: Any) -> str | None:
     return entry[1] if entry else None
 
 
-# The retainage a client usually holds (round 1, item 1): 10% for a general contractor, a public
-# agency and a higher-tier sub, none for an owner or homeowner, unless the client playbook says.
-RETAINAGE_BY_TYPE = {"gc": 10, "public": 10, "sub": 10}
+# The retainage a client usually holds (round 1, item 1): 10% for a general contractor and a
+# higher-tier sub, none for an owner or homeowner, unless the client playbook says. A public agency has
+# no usual figure (Dec 24): Georgia caps most state and local contracts at 5%, and many hold none, so
+# New job asks.
+RETAINAGE_BY_TYPE = {"gc": 10, "public": None, "sub": 10}
+PUBLIC_RETAINAGE_MAX = 5   # percent, O.C.G.A. 13-10-80 (docs/georgia-prompt-pay.md)
 
 
-def default_retainage_pct(payer: dict[str, Any] | None) -> int:
+def default_retainage_pct(payer: dict[str, Any] | None) -> int | None:
     """The retainage percent a new job for this client starts at: the client playbook's "Usual
-    retainage %" when it has one, else its type's."""
+    retainage %" when it has one, else its type's; None when it has to be asked."""
     payer = payer or {}
     saved = payer.get("retainage_pct")
     if isinstance(saved, int) and not isinstance(saved, bool):
         return saved
     return RETAINAGE_BY_TYPE.get(client_type_of(payer), 0)
+
+
+def public_retainage_notice(state: dict[str, Any], job: dict[str, Any]) -> str:
+    """What to say where a Georgia state or local job holds more than 5% (the job's percent, a schedule
+    line's or the open draft's own), or "". It names the rule and its exceptions; the rate stays theirs."""
+    import jobowner
+    from domain import DRAFT_STATUSES, job_state
+    typed = (((state.get("compliance") or {}).get("liens") or {}).get(job["id"]) or {}).get("state")
+    who = jobowner.owner(state, job)
+    if (typed or job_state(job)) != "GA" or not (who["owner"] in jobowner.STATE_OR_LOCAL or who["public"] and not who["owner"]):
+        return ""
+    rates = [job.get("retainage_pct"), *(l.get("retainage_pct") for l in (job.get("sov") or {}).get("lines") or []),
+             *(i.get("retainage_pct_override") for i in job.get("invoices", []) if i.get("status") in DRAFT_STATUSES)]
+    most = max((int(r) for r in rates if isinstance(r, (int, float)) and not isinstance(r, bool)), default=0)
+    if most <= PUBLIC_RETAINAGE_MAX:
+        return ""
+    where = "On" if who["owner"] else "If the owner is the state or a local government: on"
+    return (f"Retainage here is {most}%. {where} many Georgia state and local contracts, no more than {PUBLIC_RETAINAGE_MAX}% of each progress payment can be held back "
+            "(O.C.G.A. 13-10-80). It doesn't cover state DOT road contracts, contracts made before July 1, 2022, or contracts of $250,000 or less, or 45 days or less, when awarded "
+            "(since July 1, 2025; $150,000 before). Check your contract, and ask a Georgia attorney which contract's size counts. Duracash hasn't changed your rate.")
 
 
 def client_type_of(payer: dict[str, Any]) -> str:

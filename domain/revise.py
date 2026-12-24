@@ -66,6 +66,7 @@ def revise_sent_pay_app(state: dict[str, Any], job_id: str, invoice_id: str, rea
         except domain.GateError:
             file_id = ""
     revisions = invoice.setdefault("revisions", [])
+    from .gawaivers import sent_so_far
     revisions.append({
         "n": len(revisions) + 1,
         "at": now,
@@ -79,6 +80,7 @@ def revise_sent_pay_app(state: dict[str, Any], job_id: str, invoice_id: str, rea
         "lines": deepcopy(invoice.get("lines") or []),
         "figures": domain.payapp_figures(job, invoice),
         "file_id": file_id,
+        **sent_so_far(state, job, invoice),   # which waivers went with it: the client still holds them (gawaivers.py)
         # Who signed the version that went, as its page shows them (network address and browser stay off).
         "signatures": domain.signed_approvals(state, job, invoice) if invoice.get("approvals_frozen_at") else [],
         **{k: deepcopy(invoice[k]) for k in SENT_FIELDS if invoice.get(k) and k not in {"payer_token", "contract_at_send", "approvals", "approvals_frozen_at"}},

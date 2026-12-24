@@ -193,7 +193,15 @@ export const WAIVER_HINTS = {
   unconditional_final: "You have the last payment, and nothing more is owed on the job.",
 };
 
-export function waiverHint(code) { return termText(WAIVER_HINTS[unesc(code)] || ""); }
+// In Georgia a signed waiver doesn't wait for the money (O.C.G.A. 44-14-366(g)): st is the job's state,
+// "" when nobody has said it.
+export const GA_WAIVER_TAKES_EFFECT = "takes effect when that payment comes in, when you sign a separate paper saying you were paid in full, or 90 days after its date even if you were never paid, unless you file an affidavit of nonpayment first";
+const GA_PAY_WORDS = { conditional_progress: "Before the money arrives.", conditional_final: "For the last payment, before it arrives." };
+export function waiverHint(code, st = "") {
+  const kind = unesc(code), ga = GA_PAY_WORDS[kind];
+  if (ga && st === "GA") return termText(`${ga} In Georgia it ${GA_WAIVER_TAKES_EFFECT}.`);
+  return termText((WAIVER_HINTS[kind] || "") + (ga && !st ? ` In Georgia it ${GA_WAIVER_TAKES_EFFECT}.` : ""));
+}
 
 // The Type column on Closeout: the type of the waiver sent or chosen, else "Not chosen yet".
 export function waiverTypeText(j, paid) {
@@ -233,7 +241,7 @@ export function waiverSendForm(j, inv, disabled = false, release = null) {
     <select id="waiver-kind-${key}" data-field="kind" aria-label="Waiver type">${Object.entries(WAIVER_KINDS).map(([k, v]) => `<option value="${k}" ${k === pick ? "selected" : ""}${k.endsWith("_final") && held ? " disabled" : ""}>${v}</option>`).join("")}</select>
     <button class="btn small" data-action="waiver" data-id="${j.id}"${inv ? ` data-inv="${inv.id}"` : ""}${release ? ` data-release="${release.id}"` : ""}${disabled ? " disabled" : ""}>Approve & send</button>
   </div>
-  <p class="sub waiver-hint" data-waiver-hint="${key}">${waiverHint(pick)}</p>`;
+  <p class="sub waiver-hint" data-state="${j.waiver_law || ""}" data-waiver-hint="${key}">${waiverHint(pick, unesc(j.waiver_law || ""))}</p>`;
 }
 
 // The type in a sentence, as domain.WAIVER_TYPE_WORDS: "the signed unconditional final waiver".
@@ -498,7 +506,7 @@ export function waitingText(j, now = new Date()) {
 // Who may take a job action (S6): the permission each needs, as domain/profiles.py
 // JOB_ACTION_PERMS on the server, which refuses the same. An action not listed is anyone's.
 export const ACTION_PERM = {
-  send: "send_payapps", "submit-another-way": "send_payapps", "waiver-answer": "send_payapps", waiver: "send_waivers", "waiver-not-needed": "send_waivers", retainage: "ask_retainage",
+  send: "send_payapps", "submit-another-way": "send_payapps", "waiver-answer": "send_payapps", waiver: "send_waivers", "waiver-signed": "send_payapps", "waiver-not-needed": "send_waivers", retainage: "ask_retainage",
   "match-payment": "record_payments", "retainage-paid": "record_payments", "retainage-credit": "record_payments",
   "payment-take-off": "record_payments", "payment-record-again": "record_payments",
   "overbilling-settled": "record_payments",
@@ -713,17 +721,18 @@ export const CLIENT_TYPES = [
 ];
 
 // The retainage a new job starts at (domain.jobinfo.default_retainage_pct, Round 1 item 1): the
-// client playbook's Usual retainage %, else 10% for a general contractor, a public agency and a
-// higher-tier sub, none for an owner or homeowner. A saved client goes by its own type; a type
+// client playbook's Usual retainage %, else 10% for a general contractor and a higher-tier sub, none
+// for an owner or homeowner; a public agency has no usual figure and is asked (null). A saved client goes by its own type; a type
 // picked on New job counts only for a new client or a saved one without a type (a type left in the
 // form from another client, or read from a contract, doesn't). null: no client or type picked yet.
-export const RETAINAGE_BY_TYPE = { gc: 10, public: 10, sub: 10 };
+export const RETAINAGE_BY_TYPE = { gc: 10, public: null, sub: 10 };
+const typeRetainage = (type) => (type in RETAINAGE_BY_TYPE ? RETAINAGE_BY_TYPE[type] : 0);
 export function newJobRetainage(known, clientType = "") {
   const saved = known && known.retainage_pct;
   if (saved !== undefined && saved !== null && saved !== "") return Number(saved);
   const own = known && unesc(known.client_type || "");
-  if (own) return known.retainage_default !== undefined && known.retainage_default !== null ? Number(known.retainage_default) : RETAINAGE_BY_TYPE[own] || 0;
-  if (clientType) return RETAINAGE_BY_TYPE[clientType] || 0;
+  if (own) return known.retainage_default !== undefined && known.retainage_default !== null ? Number(known.retainage_default) : typeRetainage(own);
+  if (clientType) return typeRetainage(clientType);
   if (known && known.retainage_default !== undefined && known.retainage_default !== null) return Number(known.retainage_default);
   return null;
 }

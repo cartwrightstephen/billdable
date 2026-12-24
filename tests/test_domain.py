@@ -462,7 +462,7 @@ class JobFieldsTests(unittest.TestCase):
         # Other (Stephen, 10 Nov): an owner's defaults and no retainage unless the playbook says.
         self.assertEqual(domain.jobinfo.default_retainage_pct({"client_type": "other"}), 0)
         # New job: a new client takes the type asked; a saved client keeps its own.
-        job = domain.create_job(state, "School gym", "Fulton County", 100_000, address_parts=PARTS, client_type="public", approver="School gym", ap_email="ap@client.example", phone="(404) 555-0100")
+        job = domain.create_job(state, "School gym", "Fulton County", 100_000, address_parts=PARTS, client_type="public", retainage_pct=0, approver="School gym", ap_email="ap@client.example", phone="(404) 555-0100")
         self.assertEqual((state["payers"][-1]["client_type"], job["payer_role"]), ("public", "Owner"))
         again = domain.create_job(state, "Gym two", "Client 0", 100_000, address_parts=PARTS, client_type="homeowner", role="Owner", approver="Gym two", ap_email="ap@client.example", phone="(404) 555-0100")
         self.assertEqual(again["payer_role"], "GC", "the saved client's type decides")

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 
 const PW = "smoke test password";
 const NAMES = ["Oak Kitchen", "Birch Porch", "Cedar Den", "Dune Loft"];   // the last one holds retainage
-const ONCE = ["sign", "send", "pullback", "revise", "nowaiver"];   // done once: there is no second one to type
+const ONCE = ["sign", "send", "pullback", "revise", "nowaiver", "waiverreplaced", "waiverreturned", "affidavit", "affidavitundo", "lienrow", "bond", "dbecheck", "dbeundo"];   // done once: there is no second one to type
 const today = () => new Date().toLocaleDateString("en-CA");
 
 export async function savesSteps({ browser, BASE, step: plain, errors }, names) {
@@ -88,6 +88,59 @@ export async function savesSteps({ browser, BASE, step: plain, errors }, names) 
     count: async (n) => (await job(id)).change_orders.filter(x => x.title === `Extra ${n}.`).length });
   const reason = (what, id, far, spec) => ({ at: ["payapp-detail", id], fill: (n) => ({ reason: `Why ${n}.` }), where: "Birch Porch", once: true, save: `[data-action="${what}"]`, ...spec,
     ready: async function () { const j = await payapp(id, far); const inv = last(j); this.at = ["payapp-detail", id, inv.id]; this.key = `${spec.form}-${inv.id}`; this.open = openForm(this.key); } });
+  // Georgia's forms: a lien waiver signed, taken back or replaced, its affidavit, the lien dates, the bond checklist, a DBE certification.
+  function georgia() {
+    const jobLiens = async (id) => (await ok("/api/compliance")).jobs.find(x => x.job_id === id);
+    const liens = (id, body) => ok(`/api/compliance/liens/${id}`, body);
+    const slug = (s) => s.replace(/[^\w-]/g, "-"), date = (n) => `2026-10-1${n}`;
+    const waivers = async (id, inv) => (await job(id)).invoices.find(i => i.id === inv).waiver_list || [];
+    const say = (id, which, body) => ok(`/api/jobs/${id}/waiver-signed/${which}`, body);
+    // The one out for a pay app that went, answered here when nobody has.
+    const live = async (id) => {
+      const inv = last(await payapp(id, "sent")).id, out = async () => (await waivers(id, inv)).filter(w => w.live).pop();
+      if (!(await out())) { const had = (await waivers(id, inv)).pop(); await say(id, inv, had ? { waiver_id: had.id, waiver_settled: "" } : { waiver_answer: "yes", waiver_kind: "interim", waiver_dated_on: "2026-10-01" }); }
+      return { inv, id: (await out()).id };
+    };
+    const one = (kind, id, spec) => ({ where: "Birch Porch", once: true, path: "/waiver-signed/", ...spec,
+      ready: async function () { const w = await live(id); this.inv = w.inv; this.waiver = w.id; this.at = ["payapp-detail", id, w.inv]; this.key = `waiver-${kind}-${w.inv}-${w.id}`; this.open = openForm(this.key); } });
+    const said = (id) => ({ fill: (n) => ({ waiver_answer: 1, waiver_dated_on: date(n) }), save: '[data-action="waiver-said-save"]', path: "/waiver-signed/",
+      set: async function () { const w = await live(id); this.inv = w.inv; this.at = ["payapp-detail", id, w.inv]; this.key = `waiver-said-${w.inv}-${w.id}`; this.open = openForm(this.key); },
+      count: async function (n) { return +(await waivers(id, this.inv)).some(w => w.dated_on === date(n)); } });
+    const saidOak = said(oak), saidBirch = said(birch);
+    // A typed waiver on a job, and its row; ready() puts it back to how the button needs it.
+    const typed = async (id) => { if (!(await jobLiens(id)).waiver_clocks.some(c => c.ref === "typed:t1")) await liens(id, { waiver_signed_on: "2026-10-01", waiver_was: "" }); };
+    const row = (key) => `row-lien-done-${oak}-${key}`, affRow = row(`affidavit_nonpayment-${slug("typed:t1")}`);
+    const rowDone = async (key) => { const r = (await jobLiens(oak)).deadlines.find(r => r.key === key && (key !== "affidavit_nonpayment" || r.waiver === "typed:t1")); return r && r.status === "done" ? r.done_on : ""; };
+    const lienRow = (key, formKey, spec) => ({ key: formKey, at: ["compliance"], where: "Oak Kitchen", once: true, path: "/api/compliance/liens", fill: (n) => ({ done_on: date(n) }),
+      save: '[data-action="compliance-lien-done"]', count: async (n) => +((await rowDone(key)) === date(n)), ...spec });
+    const affidavit = (change) => liens(oak, { row: true, affidavit: { waiver: "typed:t1", ...change } });
+    const said3 = `waiver-said-retainage-${dune}-q1`;
+    let doc = "";
+    return {
+      waiversaid: { ...saidOak, where: "Oak Kitchen", elsewhere: saidBirch, before: async function () { await saidOak.set.call(this); await saidBirch.set(); } },
+      waiverretainage: { ...said(dune), key: said3, at: ["packet-detail", dune, "closeout"], open: openForm(said3), where: "Dune Loft",
+        before: async () => { await payapp(dune, "sent"); if (!((await job(dune)).retainage_waiver_list || []).length) await say(dune, "retainage", { waiver_answer: "yes", waiver_kind: "final", waiver_dated_on: "2026-10-01" }); },
+        count: async (n) => +(await job(dune)).retainage_waiver_list.some(w => w.dated_on === date(n)) },
+      waiverreplaced: one("replace", birch, { fill: (n) => ({ waiver_dated_on: `2026-11-0${n + 1}` }), save: '[data-action="waiver-replaced-save"]',
+        count: async function (n) { const all = await waivers(birch, this.inv), w = all.find(x => x.id === this.waiver); return +(!!w.ended && w.ended.what === "replaced" && all.some(x => x.live && x.dated_on === `2026-11-0${n + 1}`)); } }),
+      waiverreturned: one("ended", birch, { fill: () => ({}), save: '[data-what="returned"]',
+        count: async function () { return +((await waivers(birch, this.inv)).find(x => x.id === this.waiver).ended?.what === "returned"); } }),
+      lienwaiver: { key: `lien-${cedar}`, at: ["compliance"], fill: (n) => ({ waiver_signed_on: date(n) }), save: '[data-action="compliance-lien-save"]', path: "/api/compliance/liens", where: "Cedar Den",
+        count: async (n) => (await jobLiens(cedar)).waiver_clocks.filter(c => c.ref.startsWith("typed:") && c.sent_on === date(n)).length },
+      affidavit: lienRow("affidavit_nonpayment", affRow, { ready: async () => { await typed(oak); await affidavit({ undo: true }); } }),
+      affidavitundo: lienRow("affidavit_nonpayment", affRow, { fill: () => ({}), save: '[data-action="compliance-lien-undo"]', count: async () => +!(await rowDone("affidavit_nonpayment")),
+        ready: async () => { await typed(oak); await affidavit({ filed_on: "2026-11-02" }); } }),
+      lienrow: lienRow("lien_claim", row("lien_claim"), { ready: () => liens(oak, { row: true, mark: { key: "lien_claim", undo: true } }) }),
+      bond: { key: `bond-${birch}`, at: ["compliance"], where: "Birch Porch", once: true, path: "/api/compliance/liens", fill: () => ({}), save: '[data-key="copy"]',
+        ready: async () => { await liens(birch, { owner: "public" }); await liens(birch, { row: true, bond_step: { key: "copy", on: false } }); }, count: async () => +(await jobLiens(birch)).bond.find(b => b.key === "copy").done },
+      dbecheck: { at: ["compliance"], once: true, path: "/api/compliance/docs", fill: (n) => ({ checked_on: date(n) }), save: '[data-action="compliance-doc-checked"]',
+        ready: async function () { doc = (await ok("/api/compliance/docs", { type: "dbe", issuer: `Certifier ${Date.now()}`, expires_on: "2027-06-30" })).doc_id; this.key = `cdoc-check-${doc}`; },
+        count: async (n) => +((await ok("/api/compliance")).docs.find(d => d.id === doc).checked_on === date(n)) },
+      dbeundo: { at: ["compliance"], once: true, path: "/api/compliance/docs", fill: () => ({}), save: '[data-action="compliance-doc-unchecked"]',
+        ready: async function () { doc = (await ok("/api/compliance/docs", { type: "dbe", issuer: `Certifier ${Date.now()}`, expires_on: "2027-06-30" })).doc_id; await ok(`/api/compliance/docs/${doc}/checked`, { checked_on: date(1) }); this.key = `undo-cdoc-check-${doc}`; },
+        count: async () => +!(await ok("/api/compliance")).docs.find(d => d.id === doc).checked_on },
+    };
+  }
   table = {
     payment: { ...pay(oak), where: "Oak Kitchen", elsewhere: pay(birch), before: async () => { await payapp(oak, "sent"); await payapp(birch, "sent"); } },
     retainagepaid: { key: "retpay", at: ["job", dune], open: openForm("retpay"), fill: (n) => ({ amount_cents: `${1 + n}.25`, reference: `RET ${8100 + n}` }), save: '[data-action="retainage-paid"]', path: "/retainage-paid", many: true, where: "Dune Loft",
@@ -119,6 +172,7 @@ export async function savesSteps({ browser, BASE, step: plain, errors }, names) 
       ready: async function () { const inv = last(await payapp(oak, "sent")); this.at = ["waiver-detail", oak];   // each part payment owes one
         await ok(`/api/jobs/${oak}/match-payment`, { amount_cents: 1000 + ++pct, reference: `PART ${pct}`, invoice_id: inv.id }); this.key = `wnn-${inv.id}`; },
       count: async (n) => (await times(`/api/jobs/${oak}`, `Handed over ${n}.`)) && 1 },
+    ...georgia(),
   };
   await p.goto(BASE + "/dashboard");
   await p.locator("#logout").waitFor({ state: "attached" });

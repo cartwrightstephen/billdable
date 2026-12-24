@@ -19,8 +19,10 @@ import { sovCardHtml, progressDone } from "./job-sov.js";
 import { recordCardHtml } from "./job-record.js";
 import { retainageReceivedHtml, postAsking } from "./takeoff.js";
 import { moneyCardHtml } from "./job-money.js";
+import { retainageNoticeHtml } from "./payapps.js";
 import { promptPayJobHtml, acceptingHtml, acceptingLine } from "./promptpay.js";
 import { playbookMissingHtml, jobPaperworkHtml } from "./job-paperwork.js";
+import { postUnlessWaiverOut } from "./waiversigned.js";
 import { earlierCardHtml, earlierLinkHtml, lineRetainageHtml, releaseCardHtml } from "./job-payapp-core.js";
 import { getJson } from "../net.js";
 import { nameOf } from "../savenames.js";
@@ -60,6 +62,7 @@ export function shortPayCardHtml(j, i) {
   if (!formOpen[key]) return "";
   return `<div class="card form-card short-pay" data-form-key="${key}"><h2>Accept short pay on ${i.number}</h2>
     <p class="sub">${i.number} was ${money(i.amount_cents)} and ${money(i.amount_cents - i.remaining_cents)} came in. Accepting marks it paid: the ${money(i.remaining_cents)} left is no longer owed, and its lien waiver comes due.</p>
+    ${j.waiver_georgia && (i.waiver_out || (i.retainage_release && j.retainage_waiver_out)) ? `<p class="notice" role="note">A signed lien waiver is with the client. Duracash will stop showing its 90 days. If you may still claim the rest, ask a Georgia attorney first.</p>` : ""}
     ${formErrorLine(key)}<div class="form-row">
       ${field({ form: key, name: "reason", id: `shortpay-reason-${i.id}`, label: "Why it was paid short", required: true, placeholder: "Backcharge for cleanup", wide: true })}
       <button class="btn small" data-action="accept-short-pay" data-id="${j.id}" data-inv="${i.id}">Accept short pay</button>
@@ -380,6 +383,7 @@ export const views = {
             ${j.can_delete && may("delete") ? `<button class="btn secondary danger-text" data-action="delete-job" data-id="${j.id}" data-name="${j.name}"${j.invoices.length ? ` data-drafts="${j.invoices.length}"` : ""}>Delete job</button>` : ""}
           </div>
         </div>` : ""}
+      ${retainageNoticeHtml(j)}
       ${playbookMissingHtml(j)}
       ${standingCardHtml(j)}
       ${jobTasksHtml(tasks, blockers)}
@@ -622,11 +626,11 @@ export const actions = {
       body.retainage_pct = ret.value;
     }
     if (refuseForm("editjob", errors)) return;
-    await post(`/api/jobs/${id}/edit`, body, { formKey: "editjob", close: "editjob" });
+    await postUnlessWaiverOut(`/api/jobs/${id}/edit`, body, { formKey: "editjob", close: "editjob" });
   },
   "delete-job": async (el, id) => {
     const billed = el.dataset.drafts ? "Nothing was billed: its pay apps are deleted drafts." : "It has no pay apps, so nothing billed is lost.";
     if (!(await askConfirm(`Delete ${unesc(el.dataset.name || "this job")}? ${billed} Its record and notes go too.`, "Delete the job", true))) return;
-    await post(`/api/jobs/${id}/delete`, {}, { then: () => nav("jobs") });
+    await postUnlessWaiverOut(`/api/jobs/${id}/delete`, {}, { then: () => nav("jobs") }, "Delete the job");
   },
 };

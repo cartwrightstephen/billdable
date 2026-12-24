@@ -32,6 +32,7 @@ import * as auth from "./auth.js";
 import * as docusign from "./docusign.js";
 import * as compliance from "./compliance.js";
 import * as promptpay from "./promptpay.js";
+import * as waiverSigned from "./waiversigned.js";
 import * as typedLine from "../typedline.js";
 
 // name -> module, in the order the menu lists them. A module may export views, actions or both.
@@ -39,7 +40,7 @@ export const MODULES = {
   dashboard, daily, jobs, job, jobCos, jobSov, jobRecord, jobPaperwork, jobPayappCore, clients, gcforms,
   inbox, communications, data, fieldImport,
   payapps, anotherWay, paperwork, changeorders, collections, payments, takeoff, closeout, financials,
-  automations, settings, auth, docusign, compliance, promptpay, typedLine,
+  automations, settings, auth, docusign, compliance, promptpay, waiverSigned, typedLine,
 };
 
 export const views = Object.assign({}, ...Object.values(MODULES).map(m => m.views || {}));

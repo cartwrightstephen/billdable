@@ -10,14 +10,21 @@ import { state, formOpen, onSessionEnd } from "../state.js";
 import { may, perms, render, post, load, toast, fileLink, moreDetails, showRefused } from "../app-core.js";
 import { localDay } from "../tasks.js";
 import { unconditionalAttached } from "./paperwork.js";
+import { waiverSaidFields, waiverSaidBody, lastSaid } from "./waiversigned.js";
 import { sendRefused } from "./payapps.js";
-import { HOWS, SHEET_COLUMNS, clientTakes, plainFigure, portalLinkHtml, proofsOf, sheetTsv, submittedText } from "../submitted.js";
+import { HOWS, SHEET_COLUMNS, STORED_COLUMNS, hasStored, clientTakes, plainFigure, portalLinkHtml, proofsOf, sheetTsv, submittedText } from "../submitted.js";
 
 const DRAFT = ["draft", "awaiting_approval"];
 const PROOF_TYPES = ".pdf,.png,.jpg,.jpeg,.heic,.eml,.doc,.docx";
 const takesWords = (p) => (clientTakes(p) === "paper" ? "on paper" : `through ${p.portal_name || "their portal"}`);
 
 // ---------- Review & send ----------
+
+// A lien waiver among the documents going with it: which kind, and that the answer is likely yes.
+function waiverWithIt(inv) {
+  const item = (inv.packet || []).find(p => p.waiver_kind);
+  return item ? { kind: item.waiver_kind, answer: (item.attachments || []).length && item.present ? "yes" : "" } : {};
+}
 
 // The form: how, the portal, the day, the confirmation and the proof.
 function formHtml(j, inv, blocked, lead) {
@@ -36,6 +43,7 @@ function formHtml(j, inv, blocked, lead) {
       <div data-when="other"${how === "other" ? "" : " hidden"}>${f({ name: "other", label: "What way", placeholder: "Dropped at their office", autocomplete: "off" })}</div>
       ${f({ name: "confirmation", label: "Confirmation number, if there is one", autocomplete: "off" })}
       <div class="field"><label for="${key}-proof">Proof, if you have it</label>${keptFileInput({ name: "proof", id: `${key}-proof`, attrs: `accept="${PROOF_TYPES}"` })}<span class="sub field-help">A screenshot or receipt. It goes to the job records.</span></div>
+      ${j.waiver_georgia ? waiverSaidFields(key, lastSaid(inv), { ...waiverWithIt(inv), again: (inv.revisions || []).length > 0 }) : ""}
       ${unconditional ? f({ name: "unconditional_override", label: "Why the unconditional waiver goes with it", wide: true, help: "It gives up your lien rights before you are paid." }) : ""}
     </div>
     <div class="form-inline outside-actions">
@@ -161,7 +169,9 @@ function tile(label, shown, copy) {
   return `<button type="button" class="copy-tile" data-action="copy-figure" data-copy="${esc(copy)}" aria-label="${esc(`Copy ${label}: ${shown}`)}">
     <span class="sub">${esc(label)}</span><strong>${esc(shown)}</strong><span class="copy-word" aria-hidden="true">Copy</span></button>`;
 }
-const figureTiles = (r) => SHEET_COLUMNS.map(([k, label]) => tile(label, r[k] == null ? "" : k === "pct" ? `${r[k]}%` : money(r[k]), plainFigure(k, r[k]))).join("");
+const figureTiles = (r) => [...SHEET_COLUMNS, ...(r.stored || r.stored_change ? STORED_COLUMNS : [])]
+  .map(([k, label]) => tile(label, r[k] == null ? "" : k === "pct" ? `${r[k]}%` : money(r[k]), plainFigure(k, r[k]))).join("");
+const STORED_NOTE = "Stored materials is a balance: everything stored and not yet installed as of this pay app. If the portal's box asks for materials stored this period, or for what was received and what was installed, don't put the balance there.";
 
 export function sheetHtml(sheet, invId) {
   const s = sheet.summary, priced = sheet.rows.every(r => r.scheduled != null);
@@ -170,9 +180,10 @@ export function sheetHtml(sheet, invId) {
       <span class="sub">Every line and the totals, for a spreadsheet.</span></div>
     <div class="figure-line"><h3>${termText("The whole pay app")}</h3><div class="copy-tiles">
       ${sum("Contract sum", s.original)}${sum("Change orders", s.net_co + (s.unsigned_co || 0))}${sum("Contract sum to date", s.contract_to_date)}
-      ${sum("Completed and stored to date", s.completed)}${s.stored ? sum("Stored materials", s.stored) : ""}${sum("Retainage held", s.retainage)}
+      ${sum("Completed and stored to date", s.completed)}${s.stored ? sum("Stored materials, balance now", s.stored) : ""}${sum("Retainage held", s.retainage)}
       ${sum("Earned less retainage", s.earned)}${sum(termText("Less previous pay apps"), s.previous)}${sum("Current amount due", s.due)}${sum("Balance to finish, including retainage", s.balance)}
     </div></div>
+    ${hasStored(sheet) ? `<p class="notice stored-note" role="note">${STORED_NOTE}${sheet.rows.some(r => r.stored_change != null && r.stored_received == null) ? " Where a line had materials stored before and still does, Duracash knows only the change, so enter received and installed from your own records." : ""}</p>` : ""}
     ${sheet.rows.map((r, n) => `<div class="figure-line"><h3>${esc([r.item, r.description].filter(Boolean).join(" · ") || `Line ${n + 1}`)}</h3><div class="copy-tiles">
       ${tile("Item", r.item, r.item)}${tile("Description", r.description, r.description)}
       ${priced ? figureTiles(r) : tile("Amount", money(r.this_period), plainFigure("this_period", r.this_period))}</div></div>`).join("")}
@@ -274,7 +285,7 @@ export const actions = {
     if (refuseForm(key, errors)) return null;
     const file = chosenFile(key, "proof");   // read before the save, which forgets the form
     const body = { how: v.how, name: v.how === "portal" ? v.portal : v.how === "other" ? v.other : "", confirmation: v.confirmation, on: v.on, today,
-      reviewed: el.dataset.reviewed || "", unconditional_override: v.unconditional_override || "" };
+      reviewed: el.dataset.reviewed || "", unconditional_override: v.unconditional_override || "", ...waiverSaidBody(v) };
     // The server's checks first (check_only records nothing), so the question is asked only of one that can go.
     const pre = await post(`/api/jobs/${id}/submit-another-way`, { ...body, check_only: true }, { quiet: true, ownRefusal: true });
     if (!pre || !pre.ok) {

@@ -56,7 +56,7 @@ class RecordDayTests(unittest.TestCase):
 
     def test_the_lien_deadlines_count_from_the_day_of_the_last_record(self):
         self.evening_record("2026-11-23")
-        self.assertEqual(compliance._furnishing(self.state, self.job)[1], "2026-11-23")
+        self.assertEqual(compliance._furnishing(self.state, self.job)["last"], "2026-11-23")
 
     def test_edit_keeps_the_day_when_none_is_sent(self):
         rec = self.evening_record("2026-11-23")

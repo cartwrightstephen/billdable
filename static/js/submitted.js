@@ -88,8 +88,13 @@ export function portalLinkHtml(p, cls = "btn") {
 
 // ---------- the figures ----------
 // Each column of the sheet: [key, label]. Money is whole cents.
-export const SHEET_COLUMNS = [["scheduled", "Scheduled value"], ["previous", "Previous"], ["this_period", "This period"], ["stored", "Stored materials"],
+export const SHEET_COLUMNS = [["scheduled", "Scheduled value"], ["previous", "Previous"], ["this_period", "This period"], ["stored", "Stored materials, balance now"],
   ["to_date", "Completed and stored to date"], ["pct", "Percent"], ["balance", "Balance to finish"], ["retainage", "Retainage"]];
+
+// Stored materials is a balance, restated on each pay app. What moved since the one before, as far as the
+// server can tell (another_way.py _stored_moves): its columns come only where a line has stored materials.
+export const STORED_COLUMNS = [["stored_change", "Stored materials, change this period"], ["stored_received", "Stored materials received this period"], ["stored_installed", "Stored materials installed this period"]];
+export const hasStored = (sheet) => sheet.rows.some(r => r.stored || r.stored_change);
 
 // A figure as a portal's box takes it: 12345.67, no $ and no commas. From whole cents only.
 export function plainFigure(key, value) {
@@ -109,7 +114,7 @@ function cell(text) {
 // portal that takes one. sheet is the server's answer, not escaped.
 export function sheetTsv(sheet) {
   const priced = sheet.rows.every(r => r.scheduled != null);
-  const cols = priced ? SHEET_COLUMNS : [["this_period", "Amount"]];
+  const cols = priced ? [...SHEET_COLUMNS, ...(hasStored(sheet) ? STORED_COLUMNS : [])] : [["this_period", "Amount"]];
   const out = [["Item", "Description", ...cols.map(([, label]) => label)]];
   for (const r of sheet.rows) out.push([cell(r.item), cell(r.description), ...cols.map(([k]) => plainFigure(k, r[k]))]);
   out.push(["", "Totals", ...cols.map(([k]) => plainFigure(k, sheet.totals[k]))]);

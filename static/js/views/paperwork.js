@@ -2,15 +2,16 @@
 // part of a pay app's Review & send (beforeYouSendHtml). A pay app's supporting documents are on
 // its own page (supportingDocsHtml); closeout's, with no pay app, keep the page here.
 import { esc, unesc, money, words, fmtDate, INVOICE_WORDS } from "../format.js";
-import { RECORD_KINDS, isBlocked, coBlockers, WAIVER_KINDS, waiverKindLabel, waiverStageText } from "../jobs.js";
+import { RECORD_KINDS, isBlocked, coBlockers, WAIVER_KINDS, waiverKindLabel, waiverStageText, GA_WAIVER_TAKES_EFFECT } from "../jobs.js";
 import { US_STATES } from "../validate.js";
 import { pathFor } from "../routes.js";
 import { askConfirm } from "../dom.js";
-import { draftValue } from "../forms.js";
+import { draftValue, formValues } from "../forms.js";
 import { termText } from "../terms.js";
 import { state, me, currentJobId, currentDetailId, formOpen, onSessionEnd } from "../state.js";
 import { may, can, perms, render, toast, post, load, backButton, emptyState, nav, fileLink, mayOpenFile, notSaved } from "../app-core.js";
 import { docusignWaiver } from "./docusign.js";
+import { waiverSaidFields, waiverSaidBody, waiverSignedCardHtml, lastSaid } from "./waiversigned.js";
 import { nameOf } from "../savenames.js";
 
 const DRAFT = ["draft", "awaiting_approval"];
@@ -158,18 +159,20 @@ export function waiverChecklistHtml(j, kind, inv = null, amount = null) {
   const cents = amount != null ? amount : inv ? inv.amount_cents - (inv.short_pay_cents || 0) : null;
   // What the job still holds to date, not only this pay app's share (B-wording of the Oct 30 review).
   const held = inv && kind && kind.endsWith("progress") ? (j.money && j.money.retainage_open_cents) || 0 : 0;
+  const law = unesc(j.waiver_law || ""), ga = law === "GA";   // the state whose rules it follows, as on the lien dates; "" when nobody has said
   const items = [
     `Job: ${j.name}${j.address ? ", " + j.address : ""}`,
     `Client: ${(j.payer || {}).name || ""}`,
     `Your legal name: ${legal}${company.legal_name ? "" : ` <button class="linkish tall" data-action="onb-go" data-view="company" data-focus="#co-legal-name">Add your legal name</button>`}`,
     cents != null ? `Amount covered: ${money(cents)}` : "",
     inv && inv.period_to ? `Work through: ${fmtDate(inv.period_to)}` : "",
-    kind && kind.startsWith("conditional") ? "Conditional wording: it counts only once the payment clears" : "",
+    kind && kind.startsWith("conditional") ? (ga ? "The state's own wording, naming this payment" : !law ? "Conditional wording, naming this payment. In most states it counts once the payment clears" : "Conditional wording: it counts only once the payment clears") : "",
     held ? `Not released: the ${money(held)} retainage held to date on this job` : "",
     "Signature and date",
     kind ? `Type: ${waiverKindLabel(kind)}` : "",
   ].filter(Boolean);
-  return `<div class="waiver-check"><h3>Check the signed form shows</h3><ul class="plain-list">${items.map(t => `<li>${t}</li>`).join("")}</ul></div>`;
+  return `<div class="waiver-check"><h3>Check the signed form shows</h3><ul class="plain-list">${items.map(t => `<li>${t}</li>`).join("")}</ul>${(ga || !law) && kind && kind.startsWith("conditional")
+    ? `<p class="notice waiver-ga-note" role="note">In Georgia a signed waiver ${GA_WAIVER_TAKES_EFFECT}. Don't sign anything that says you were paid in full until the money is in.</p>` : ""}</div>`;
 }
 
 // The app's own name on a row it wrote: what it did was suggest a file from the job records.
@@ -454,7 +457,7 @@ function packetItemsHtml(j, inv, packet, isCloseout, pick = null) {
       ${formOpen["skip-" + p.id] ? `<div class="form-inline" data-form-key="skip-${p.id}"><input id="skip-reason-${p.id}" data-field="reason" value="${typedReason(`skip-${p.id}`)}" placeholder="Why (optional)" aria-label="Why it isn't needed (optional)" class="grow">
         <button class="btn small" data-action="packet-skip" data-id="${j.id}" data-item="${p.id}">On this job</button>
         ${can("company") ? `<button class="btn small secondary" data-action="packet-skip" data-id="${j.id}" data-item="${p.id}" data-whole-client="1">For this whole client</button>` : ""}</div>` : ""}
-      ${formOpen["resolve-" + p.id] ? `<div class="form-inline" data-form-key="resolve-${p.id}"><input id="resolve-reason-${p.id}" data-field="reason" value="${typedReason(`resolve-${p.id}`)}" placeholder="Why it can go without a checked file" aria-label="Why it can go without a checked file" class="grow"><button class="btn small" data-action="resolve" data-id="${j.id}" data-item="${p.id}">Save override</button></div>` : ""}` : ""}
+      ${formOpen["resolve-" + p.id] ? `<div class="form-inline" data-form-key="resolve-${p.id}"><input id="resolve-reason-${p.id}" data-field="reason" value="${typedReason(`resolve-${p.id}`)}" placeholder="Why it can go without a checked file" aria-label="Why it can go without a checked file" class="grow"><button class="btn small" data-action="resolve" data-id="${j.id}" data-item="${p.id}">Save override</button>${j.waiver_georgia && waiver ? `<div class="form-grid waiver-said-grid">${waiverSaidFields(`resolve-${p.id}`, lastSaid(inv || (isCloseout ? j : null)), { kind: p.waiver_kind })}</div>` : ""}</div>` : ""}` : ""}
       ${waiver && !skipped ? `<details class="waiver-details"><summary>What the signed waiver must show</summary>${waiverChecklistHtml(j, waiver, inv)}${waiverFormHtml(j, waiver, inv ? inv.id : isCloseout ? "retainage" : "", filledFormOffered(inv))}</details>` : ""}
     </div>`;
   }).join("")}`;
@@ -579,7 +582,7 @@ export const views = {
         <h2>Required items</h2>
         ${packetItemsHtml(j, inv, packet, isCloseout)}
       </div>
-      ${isCloseout ? waiverQuestionHtml(j, j.closeout_waiver_questions, true) : ""}
+      ${isCloseout ? waiverQuestionHtml(j, j.closeout_waiver_questions, true) + waiverSignedCardHtml(j, null) : ""}
       ${periodHtml(j, inv, packet, canRemove, isCloseout)}
       ${!isCloseout && cosBlocking.length ? `<div class="card also-blocking" role="note">
         <h2>Also blocking send</h2>
@@ -595,8 +598,8 @@ export const actions = {
   "resolve": async (el, id) => {
     const box = document.getElementById(`resolve-reason-${el.dataset.item}`);
     const reason = (box?.value || "").trim();   // a blank one is refused under the button
-    const key = `resolve-${el.dataset.item}`;
-    await post(`/api/jobs/${id}/resolve/${el.dataset.item}`, { reason }, { formKey: key, close: key });
+    const key = `resolve-${el.dataset.item}`;   // on a Georgia lien waiver, was one signed goes with it
+    await post(`/api/jobs/${id}/resolve/${el.dataset.item}`, { reason, ...waiverSaidBody(formValues(key)) }, { formKey: key, close: key });
   },
   // A flagged document's confirm is its own step, and says what didn't match (Decision 6).
   // What was on the screen goes with it: a newer file that took over asks for its own look (redrawn here).

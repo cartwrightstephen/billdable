@@ -10,12 +10,13 @@ const page = await import("../../static/js/state.js");
 const forms = await import("../../static/js/forms.js");
 const core = await import("../../static/js/app-core.js");
 const { postAsking } = await import("../../static/js/views/takeoff.js");
+const { postUnlessWaiverOut } = await import("../../static/js/views/waiversigned.js");
 const { STILL, SEND_HEADER } = await import("../../static/js/sends.js");
 
 const DIR = new URL("../../static/js/", import.meta.url);
 
 // ----- a caller doesn't clear, close or go to another page by itself -----
-const SAVES = /\b(?:post|postAsking)\(/;
+const SAVES = /\b(?:post|postAsking|postUnlessWaiverOut|save|saveRow|saveWaiver)\(/;
 const MOVES = /\b(?:clearForm|clearAllForms|nav|toggleForm|resetDaily)\(|\b(?:formOpen|formDraft)(?:\.\w+|\[[^\]]+\])\s*=(?!=)|delete formDraft/;
 // Let off: these hold their form themselves, and ask before they touch the page.
 const HOLD = {
@@ -174,6 +175,38 @@ test("whether it is another payment is asked only of the one who tapped, still o
     assert.equal(asked, 0);
     assert.equal(sent.length, 4, "and none is sent again as another payment");
   } finally { document.createElement = real; }
+});
+
+test("whether to go on with a waiver still out is asked only of the one who tapped, still on that page; a date saved since is told by name", async () => {
+  const real = document.createElement; let asked = 0;
+  document.createElement = (tag) => { if (tag === "dialog") asked++; return real ? real(tag) : stubEl(); };
+  try {
+    const stop = { status: 409, body: { error: "As far as Duracash knows, the client still holds a lien waiver.", waivers_stop: true } };
+    for (const [path, opts, name] of [["/api/jobs/j1/delete", {}, "record"], ["/api/jobs/j1/edit", { formKey: "editjob", close: "editjob" }, "change"], ["/api/compliance/liens/j1", { formKey: "lien-j1" }, "lien deadlines"]]) {
+      let moved = 0, go = hold(), done = postUnlessWaiverOut(path, { a: path }, { ...opts, then: () => { moved++; } });
+      leave(); toasted = []; go(stop); assert.equal((await done).mine, false);
+      assert.match(said(), new RegExp(`^Not (saved|deleted): your ${name} for Oak Kitchen\\. .*still holds a lien waiver`));
+      go = hold(); done = postUnlessWaiverOut(path, { a: `${path}2` }, opts);
+      signIn("u2"); toasted = []; go(stop);
+      await assert.rejects(done, page.SessionEnded);
+      assert.deepEqual([said(), moved], ["", 0]);
+      signIn();
+    }
+    assert.equal(asked, 0); assert.equal(sent.length, 6, "and nothing goes again");
+    const go = hold(), done = postUnlessWaiverOut("/api/compliance/liens/j1", { waiver_signed_on: "2026-10-01" }, { formKey: "lien-j1" });
+    leave(); toasted = [];
+    go({ status: 409, body: { error: "The waiver date saved here has changed since this page was opened.", fields: { waiver_signed_on: "Open the page again." } } }); await done;
+    assert.match(said(), /^Not saved: your lien deadlines for Oak Kitchen\. .*has changed since/);
+    assert.equal(forms.formErrors["lien-j1"], undefined);
+  } finally { document.createElement = real; }
+});
+
+test("an answer about the retainage's waiver has its job in its form's name", async () => {
+  const { waiverSignedCardHtml } = await import("../../static/js/views/waiversigned.js");
+  page.setMe({ id: "u1", company_id: "co-a", role: "owner", name: "Ann", perms: ["send_waivers"], job_actions: ["waiver-signed"] });
+  const card = (id) => waiverSignedCardHtml({ ...job(id, id), waiver_georgia: true, money: { retainage_open_cents: 100 }, retainage_waiver_list: [] }, null);
+  assert.match(card("j1"), /data-form="waiver-said-retainage-j1-new"/);
+  assert.match(card("j2"), /data-form="waiver-said-retainage-j2-new"/);
 });
 
 // The last check of Dec 25: an id kept after a lost answer is only for the same thing added again, while it is still there.

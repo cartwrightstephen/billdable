@@ -276,11 +276,17 @@ export function newJobRetainageValue(known, clientType) {
   return pct === null ? "" : String(pct);
 }
 
+// A public client has no usual figure: the box stays blank and says why (Dec 24).
+const asksRetainage = (known, type) => newJobRetainage(known, type) === null && (unesc((known && known.client_type) || "") || type) === "public";
+
 export function prefillRetainage() {
   const form = document.querySelector('[data-form-key="newjob"]');
   const box = form?.querySelector('[data-field="retainage_pct"]');
+  const known = knownPayer(form?.querySelector('[data-field="customer"]')?.value), type = form?.querySelector('[data-field="client_type"]')?.value || "";
+  const hint = document.getElementById("nj-public-retainage");
+  if (hint) hint.hidden = !asksRetainage(known, type);
   if (!box || (formDraft.newjob || {}).retainage_touched) return;
-  box.value = newJobRetainageValue(knownPayer(form.querySelector('[data-field="customer"]')?.value), form.querySelector('[data-field="client_type"]')?.value || "");
+  box.value = newJobRetainageValue(known, type);
 }
 
 // ---------- Import contract (G4, S12) ----------
@@ -321,6 +327,7 @@ export function contractImportHtml(form) {
         ? `Filled ${r.found.length} box${r.found.length === 1 ? "" : "es"} from ${esc(r.name)}. Each says From the contract.`
         : `Nothing to fill was found in ${esc(r.name)}.`}</p>` : `<p class="sub contract-status" role="status"></p>`}
       ${r && (r.notes || []).length ? `<ul class="contract-notes">${r.notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
+      ${r && r.afterPaid && form === "newjob" ? `<label class="check-line">${tickBox({ form, name: "after_paid_ok", id: "nj-after-paid", label: `My contract says this: count ${r.afterPaid} day${r.afterPaid === 1 ? "" : "s"} from the day the client is paid` })}</label>` : ""}
       ${sovLine}
     </div>`;
 }
@@ -352,6 +359,7 @@ export function updateSovChoice(r = contractRead) {
 // What a read found, put in the form's boxes (as typed text, so the boxes show it).
 function fillFromContract(form, read) {
   const d = (formDraft[form] ||= {});
+  delete d.after_paid_ok;   // another contract: its days are asked again
   // The contract's completion date is the job's anticipated end date.
   const { completion_on: end, ...fields } = read;
   if (end) fields.anticipated_end_on = end;
@@ -393,7 +401,7 @@ async function readContract(form, body, name, keep) {
   } else {
     formOpen[form] = true;
     const found = fillFromContract(form, r.data.fields || {});
-    contractRead = { form, name: shown, ...keep, found, notes: r.data.notes || [], sov: r.data.sov || null };
+    contractRead = { form, name: shown, ...keep, found, notes: r.data.notes || [], sov: r.data.sov || null, afterPaid: (r.data.after_paid || {}).days || 0 };
   }
   render();
 }
@@ -558,6 +566,7 @@ export const views = {
             ${jf.address}
             ${jf.contract_cents}
             ${jf.retainage_pct}
+            <p class="span-2 sub" id="nj-public-retainage" ${asksRetainage(known, draftValue("newjob", "client_type")) ? "" : "hidden"}>Public jobs vary, so enter the retainage in your contract. 0 is a normal answer. Many Georgia state and local contracts hold no more than 5%.</p>
             ${(state.payers || []).length ? `<div class="span-2 form-inline client-choice" role="group" aria-label="Client">
               ${[["existing", "Existing client"], ["new", "New client"]].map(([key, label]) => `<button type="button" class="${mode === key ? "btn" : "btn secondary"} small" data-action="nj-client-mode" data-mode="${key}" aria-pressed="${mode === key}">${label}</button>`).join("")}
             </div>` : ""}
@@ -697,6 +706,7 @@ export const actions = {
       ...(v.assignee_id ? { assignee_id: v.assignee_id } : {}),
       ...(v.period_end_day ? { period_end_day: v.period_end_day } : {}),
       contract_cents: amount.cents, retainage_pct: ret.value, ...days,
+      ...(read && read.afterPaid && v.after_paid_ok ? { days_after_paid: read.afterPaid } : {}),
       new_customer: !known && keptNames.newjob === customer,
       new_job: !!keptJobName && keptJobName === v.name,
     };
