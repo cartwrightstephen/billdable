@@ -263,3 +263,12 @@ test("a pay app drafted after the schedule was saved: the offer says why it can'
     assert.match(sovView.sovCardHtml(job({ sov_view: view })), /data-action="sov-carry"/);
   } finally { e.end(); }
 });
+
+test("the picker offers every column the server knows, percent complete among them", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { COLUMN_FIELDS } = await import("../../static/js/sovfile.js");
+  const server = readFileSync(new URL("../../sov_sheet.py", import.meta.url), "utf8").match(/^FIELDS = \{([\s\S]*?)^\}/m)[1];
+  const known = [...server.matchAll(/"([a-z_]+)": "/g)].map(m => m[1]);
+  assert.deepEqual(COLUMN_FIELDS.map(([k]) => k).filter(Boolean).sort(), known.sort());
+  assert.ok(COLUMN_FIELDS.some(([k, name]) => k === "pct" && name === "Percent complete"));
+});

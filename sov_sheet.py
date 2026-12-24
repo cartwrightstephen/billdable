@@ -601,6 +601,11 @@ def _settled(table: dict[str, Any], spans: list[range]) -> dict[str, Any]:
         if _every(table, spans, [last, sub, where("override")[0]], lambda a, s, o: a in (s, o)) or _every(table, spans, [last, where("override")[0], sub], lambda a, o, s: a in (s, o)):
             fields[sub] = fields[where("override")[0]] = "progress"
     quantity, rates, values = where("quantity"), where("rate"), where("amount")
+    if len(quantity) == 1 and len(rates) == 2 and not values:   # "$/Unit | Cost", where one is the quantity times the other
+        fits = [v for r, v in (rates, rates[::-1]) if _multiplies(table, spans, quantity[0], r, v)]
+        if len(fits) == 1:
+            fields[fits[0]] = "amount"
+            rates, values = where("rate"), fits
     cost = lambda c: bool(re.search(r"\bcosts?\b", words[c]))
     if not quantity and len(rates) == len(values) == 1:   # Hours | Rate | Total: what the price is multiplied by is the quantity
         counts = [c for c, f in enumerate(fields) if f == "other" and names[c] and not cost(c) and _multiplies(table, spans, c, rates[0], values[0])]
@@ -789,6 +794,9 @@ def _uncertain(table: dict[str, Any], spans: list[range], cols: dict[str, list[i
             if "amount" in cols and any(re.search(r"\bcosts?\b", _words(names[k])) and _every(table, spans, [cols["amount"][0], k, c], lambda v, cost, more: abs(v - cost - more) <= 1) for k in unread if k != c):
                 continue           # the cost and the markup come to the price that is read
             return f"column {column(c)} isn't in what the lines come to, so they may be at cost"
+    unread = [c for c in unread if not re.search(r"\b(?:paid|payments?|received)\b", _words(names[c]))]   # money in is no part of a price
+    if not unread:
+        return ""
     c = max(unread, key=lambda c: here[c])
     if not filled or made_up == filled or here[c] * 2 < rows and not _QUANTITY_LIKE.search(_words(names[c])):
         return ""
@@ -1139,7 +1147,7 @@ def _read_table(table: dict[str, Any], file: bool) -> dict[str, Any]:
         warnings.append(f"{_rows(rounded)}: the scheduled value had more than two decimals and was rounded to the cent.")
     warnings += _price_words(table, spans, cols, billing, made)
     if "quantity" in cols and "rate" not in cols and "amount" not in cols and made["lines"]:
-        warnings.insert(0, "This looks like a takeoff: it has quantities and no prices. Enter a price for each line, or load the priced schedule.")
+        notes.insert(0, "This looks like a takeoff: it has quantities and no prices. Enter a price for each line, or load the priced schedule.")
     if any(e.get("line") and not e["unit"] and e["line"]["quantity"] != "1" for e in events):
         notes.append("Lines with a quantity and no unit on the sheet say ea. Change any that is something else.")
     if again:
