@@ -2,11 +2,11 @@
 // text, and the forwarding addresses for email, texts and the calendar. The Inbox page shows
 // what is waiting and everything received (C1); the file and paste boxes are on Import (data.js).
 import { esc, unesc, escDeep, money, fmtDate } from "../format.js";
-import { RECORD_KINDS, FILE_KINDS, fileKindPick, SOURCE_LABELS, defaultJobId, jobFilterOptions, jobFilterShown, finalPayAppConfirm } from "../jobs.js";
+import { RECORD_KINDS, FILE_KINDS, SOURCE_LABELS, defaultJobId, jobFilterOptions, jobFilterShown, finalPayAppConfirm } from "../jobs.js";
 import { readJson, setNetBanner, inBatches, postJson, sendFile, UNSURE } from "../net.js";
 import { askConfirm } from "../dom.js";
 import { webcalUrl } from "../calendar.js";
-import { jobsInOrder, choiceJobs, choiceLine, pasteGuess } from "../inbox.js";
+import { jobsInOrder, choiceJobs, choiceLine, pasteGuess, inboxPicks, inboxKindPick } from "../inbox.js";
 import { termText } from "../terms.js";
 import { draftValue, clearForm } from "../forms.js";
 import { state, me, currentView, currentJobId, clearSession, onSessionEnd, formOpen } from "../state.js";
@@ -153,8 +153,11 @@ function uploadJobPick() {
   return state.jobs.some(j => j.id === uploadJob && !j.closed) ? uploadJob : "";
 }
 
-// The job and kind picked on each waiting card, until it is filed: any save redraws the cards.
-const cardPicks = {};   // item id -> {job, kind}
+// The kind an item is filed as: its select's, on its card or its Dashboard row, else the one its card names.
+function cardKind(id) {
+  const item = ((state && state.inbox) || []).find(i => i.id === id);
+  return document.querySelector(`#inb-kind-${id}`)?.value || (item ? inboxKindPick(item) : (inboxPicks[id] || {}).kind || "");
+}
 
 function uploadJobOptions() {
   const openJobs = state.jobs.filter(j => !j.closed);
@@ -241,7 +244,7 @@ document.addEventListener("change", (e) => {
 });
 
 // Signed out: the private email, text and calendar addresses, and a job picked in a filter, are that company's.
-onSessionEnd(() => { importSettings = null; inboxOpen.clear(); uploadJob = ""; for (const k of Object.keys(cardPicks)) delete cardPicks[k]; receivedFilter = { ...NO_FILTER }; });
+onSessionEnd(() => { importSettings = null; inboxOpen.clear(); uploadJob = ""; receivedFilter = { ...NO_FILTER }; });
 
 // A row's status in words: Waiting, Filed to <job> as <kind>, Filed automatically to <job>, or Dismissed.
 export function receivedStatus(r) {
@@ -305,8 +308,8 @@ function inboxItemCard(i) {
   const files = (i.file_ids || []).map(fid => (state.files || []).find(x => x.id === fid)).filter(Boolean);
   const title = i.subject || (files[0] && files[0].name) || (i.text || "").split("\n")[0].slice(0, 80) || "Untitled";
   const preview = (i.text || "").slice(0, 600);
-  const mine = cardPicks[i.id] || {};
-  const picked = mine.kind || fileKindPick(i.kind, `${i.subject || ""} ${i.text || ""}`);
+  const mine = inboxPicks[i.id] || {};
+  const picked = inboxKindPick(i);
   const kinds = FILE_KINDS.map(([k, v]) => `<option value="${k}" ${picked === k ? "selected" : ""}>${termText(v)}</option>`).join("");
   const suggested = i.suggested_job_id && openJobs.find(j => j.id === i.suggested_job_id);
   const choices = suggested ? [] : choiceJobs(i, openJobs);
@@ -502,7 +505,7 @@ export const actions = {
   "inbox-file": async (el) => {
     const itemId = el.dataset.item;
     const jobId = document.querySelector(`#inb-job-${itemId}`)?.value || "";
-    const kind = document.querySelector(`#inb-kind-${itemId}`)?.value || "";
+    const kind = cardKind(itemId);
     if (!jobId) { toast("Pick a job for this item."); return; }
     await post(`/api/inbox/${itemId}/file`, { job_id: jobId, kind });
   },
@@ -512,8 +515,8 @@ export const actions = {
     // would show the suggested job and kind again.
     const picks = (state.inbox || []).filter(i => i.status === "new" && i.suggested_job_id && (!i.by_text || can("company"))).map(i => {
       const select = document.querySelector(`#inb-job-${i.id}`);
-      const jobId = select ? select.value : (cardPicks[i.id] || {}).job ?? i.suggested_job_id;   // a row set back to "Pick a job" is skipped
-      return { id: i.id, jobId, kind: document.querySelector(`#inb-kind-${i.id}`)?.value || (cardPicks[i.id] || {}).kind || i.kind };
+      const jobId = select ? select.value : (inboxPicks[i.id] || {}).job ?? i.suggested_job_id;   // a row set back to "Pick a job" is skipped
+      return { id: i.id, jobId, kind: cardKind(i.id) };
     }).filter(p => p.jobId);
     let filed = 0;
     for (const p of picks) {
@@ -542,8 +545,8 @@ export const actions = {
       : { text: `Record ${unesc(j ? j.name : "the job")} as finished? ${termText("This bills the rest of the contract on a final pay app.")}`, button: termText("Final pay app") };
     const answer = await askConfirm(words.text, words.button, false, "Just file the message");
     if (!answer) return;
-    if (answer === "alt") { if (it) await post(`/api/inbox/${it.id}/file`, { job_id: it.says_done_job_id, kind: it.kind }); return; }
-    const r = await post(`/api/inbox/${el.dataset.item}/mark-done`);
+    if (answer === "alt") { if (it) await post(`/api/inbox/${it.id}/file`, { job_id: it.says_done_job_id, kind: cardKind(it.id) }); return; }
+    const r = await post(`/api/inbox/${el.dataset.item}/mark-done`, { kind: cardKind(el.dataset.item) });
     const item = r && r.ok && (state.inbox || []).find(x => x.id === el.dataset.item);
     if (!item) return;
     nav("job", item.filed_job_id);
@@ -568,14 +571,13 @@ export const actions = {
     importSettings = null;
     render();
   },
-  // The kind select counts: the card's when it is open, else Today's row's (it starts at the guessed kind).
-  "inbox-file-suggested": (el) => post(`/api/inbox/${el.dataset.item}/file`, { job_id: el.dataset.job, kind: document.querySelector(`#inb-kind-${el.dataset.item}`)?.value || "" }),
+  "inbox-file-suggested": (el) => post(`/api/inbox/${el.dataset.item}/file`, { job_id: el.dataset.job, kind: cardKind(el.dataset.item) }),
 };
 
 // Which job? says where the paste box's text goes, in place: a redraw would lose nothing, but needn't happen.
 document.addEventListener("change", (e) => {
   const card = e.target && /^inb-(job|kind)-(.+)$/.exec(e.target.id || "");
-  if (card) (cardPicks[card[2]] ||= {})[card[1]] = e.target.value;
+  if (card) (inboxPicks[card[2]] ||= {})[card[1]] = e.target.value;
   if (e.target && e.target.id === "upload-job") {
     uploadJob = e.target.value;
     const add = document.getElementById("paste-add");

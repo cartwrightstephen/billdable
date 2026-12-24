@@ -2880,7 +2880,7 @@ class Handler(BaseHTTPRequestHandler):
             # whichever page it comes from. Without it the item can still be filed.
             if not may_take(ctx.user, "done", state):
                 raise OwnerOnly()
-            _stays_private(ctx, state, lambda: importer.file_and_mark_done(state, item_id, actor, hidden=hidden, today=_senders_day(self, ctx)))
+            _stays_private(ctx, state, lambda: importer.file_and_mark_done(state, item_id, actor, _text(body, "kind"), hidden=hidden, today=_senders_day(self, ctx)))
         else:
             raise UnknownAction()
 
