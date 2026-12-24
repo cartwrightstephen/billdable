@@ -84,11 +84,12 @@ def payment_recorded_again(state: dict[str, Any], job: dict[str, Any], payment: 
             again(gone)
 
 
-def ask_same_payment(money: dict[str, Any]) -> None:
+def ask_same_payment(how: str, money: dict[str, Any]) -> None:
     """Stop and ask whether the money recorded (samepay.recorded_money) is this payment; the page sends
     it again with separate once a person says they are two."""
     import domain
-    raise domain.GateError(f"{domain.money_words(money)}. Record this one too only if it is another payment.", extra={"same_payment": True})
+    two = "if it is another payment or another part of the same check" if how == "amount" else "only if it is another payment"
+    raise domain.GateError(f"{domain.money_words(money)}. Record this one too {two}.", extra={"same_payment": True})
 
 
 def qbo_recorded(state: dict[str, Any], pid: str) -> int:
@@ -482,7 +483,7 @@ def record_payment_again(state: dict[str, Any], job_id: str, payment_id: str, ac
         if how == "number" and (p.get("invoice_id") == gone["invoice_id"] or whole):
             raise domain.GateError(f"This check is already recorded on {inv.get('number')} as {p['reference']}. Take that one off first if this is the one to keep.")
         if not separate:
-            ask_same_payment(money)
+            ask_same_payment(how, money)
     whole = seen.get("total_cents") or gone.get("qbo_total_cents")
     if whole and gone.get("qbo_payment_id"):
         # Another part of it can be recorded since: never more than QuickBooks shows in all.

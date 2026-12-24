@@ -46,7 +46,7 @@ PATHS = ("typed", "rest", "apply", "unnamed", "named", "sync")
 # apply: Import's Record, after its rows were looked at. unnamed, named: a row of Import that names no
 # open pay app, or one. sync: a QuickBooks payment on a pay app sent from here.
 _L, _A, _N, _T, _S, _F, _Q = "link", "ask", "name", "note", "say", "left", "quiet"
-_LOOKED = "apply: the row was looked at when it was proposed, with the whole file"
+_LOOKED = "apply: the row named it or said where it is when it was proposed, with the whole file, also when it was too much or named two pay apps"
 _TWO = "two whole check numbers are two checks: a client sends several in a week"
 LIKE: dict[str, tuple[str, dict[str, tuple[str, str]], str]] = {
     "id": ("one QuickBooks payment", dict(zip(PATHS, ((_Q, _Q), (_Q, _Q), (_Q, _Q), (_L, _L), (_L, _L), (_L, _L)))), "its parts are added up by its id, up to its whole amount"),

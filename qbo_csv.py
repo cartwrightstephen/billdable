@@ -944,12 +944,16 @@ def propose(state: dict[str, Any], rows: list[dict[str, Any]], here: Any = ()) -
                 hit, reason = same[0], f"Same client and exactly the {domain.money(row['amount_cents'])} still owed."
             elif len(same) > 1:
                 result.update(status="pick one", reason=f"{len(same)} open pay apps for this client are for this amount. Pick one.")
-        if hit and known and not seen and not taken_as[n]:
-            # Its pay app is named, so it stays ticked. One recorded elsewhere that no row here is can be the same money all the same.
+        if known and not seen and not taken_as[n]:
+            # It names a pay app, so it isn't unticked for this. One recorded elsewhere that no row here is can be the same money all the same.
             others = [(ORDER[x[6]], x[7], k, x) for k, x in enumerate(live_like[n]) if x[5] and not (_key(x[1]) in stands and (stands[_key(x[1])] or x[6] in domain.WEEKS))
-                      and domain.what_to_do("named", x[6], x[1].get("invoice_id") == hit[1]["id"]) == "note"]
+                      and domain.what_to_do("named", x[6], on_app.get(x[1].get("invoice_id")) in known) == "note"]
             if others:
-                reason = f"{reason} {domain.money_words(min(others)[3][8])}. Untick this one if it is the same money."
+                words = domain.money_words(min(others)[3][8])
+                if hit and row["amount_cents"] <= hit[2]:
+                    reason = f"{reason} {words}. Untick this one if it is the same money."
+                else:   # too much, or one to pick: on its own, so it stays when the row is split (payimport.js)
+                    result["also"] = f"{words}. Leave this one out if it is the same money."
         if row.get("note") and reason:
             reason = f"{reason} {row['note']}"
         result["told"] = bool(seen or taken_as[n])   # a payment named: picking a pay app says it is another one
@@ -977,6 +981,8 @@ def propose(state: dict[str, Any], rows: list[dict[str, Any]], here: Any = ()) -
                 result["candidates"].append(choice(j, i, r))
         if hit:
             job, inv, remaining = hit
+            if known:
+                result["named_id"] = inv["id"]
             if row["amount_cents"] > remaining:
                 # Nothing is picked: the person can record what is owed and place the rest (R5-03).
                 result.update(status="too much", split=choice(job, inv, remaining),
