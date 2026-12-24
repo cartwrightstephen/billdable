@@ -1,6 +1,6 @@
 // Where a job stands: blocked or not, the one next step, status pills, change-order signatures and waiver kinds.
 
-import { unesc, fmtDate, fmtDateTime, sentDay, toDate, centsFrom, percentFrom, money, words, waitingForSignature } from "./format.js";
+import { unesc, fmtDate, fmtDateTime, sentDay, toDate, centsFrom, percentFrom, money, words, waitingForSignature, signatureWords } from "./format.js";
 import { termText } from "./terms.js";
 import { draftValue } from "./forms.js";
 
@@ -109,7 +109,9 @@ function nextStepWords(j, now, listed = false, perms = null) {
     const changes = draft.pencil_status === "corrections";
     const said = draft.pencil_status === "agreed" ? "The client agreed to it. " : changes ? `The client wants changes${draft.pencil_note ? `: ${draft.pencil_note}` : ""}. Fix it, then ` : "";
     const email = unesc((j.payer || {}).ap_email || "").trim() ? "" : `${changes ? "add" : "Add"} the pay app email for ${(j.payer || {}).name || "the client"}, then `;
-    return `${number}${draft.amount_cents != null ? ` for ${money(draft.amount_cents)}` : ""} to ${client} is ready. ${said}${email}Review & send.`;
+    const what = `${number}${draft.amount_cents != null ? ` for ${money(draft.amount_cents)}` : ""} to ${client}`;
+    if (waitingForSignature(draft)) return `${what} needs ${signatureWords(draft.approval.waiting)}. ${said}${email}Review & send once it is signed.`;
+    return `${what} is ready. ${said}${email}Review & send.`;
   }
   if (j.waiver_due && !j.waiver_sent) return "Payment received. Choose waiver and send.";
   const notBilled = j.work_status === "complete" && m.unbilled_completed_cents > 0 ? `${money(m.unbilled_completed_cents)} of finished work isn't billed. Draft pay app.` : "";
@@ -491,6 +493,7 @@ export function waitingText(j, now = new Date()) {
 export const ACTION_PERM = {
   send: "send_payapps", "waiver-answer": "send_payapps", waiver: "send_waivers", "waiver-not-needed": "send_waivers", retainage: "ask_retainage",
   "match-payment": "record_payments", "retainage-paid": "record_payments", "retainage-credit": "record_payments",
+  "payment-take-off": "record_payments", "payment-record-again": "record_payments",
   "overbilling-settled": "record_payments",
   "accept-short-pay": "void", "void-draft": "void", "void-sent": "void", revise: "void", delete: "void",
   close: "close_jobs", reopen: "close_jobs",

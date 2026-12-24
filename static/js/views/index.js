@@ -22,6 +22,7 @@ import * as paperwork from "./paperwork.js";
 import * as changeorders from "./changeorders.js";
 import * as collections from "./collections.js";
 import * as payments from "./payments.js";
+import * as takeoff from "./takeoff.js";
 import * as closeout from "./closeout.js";
 import * as financials from "./financials.js";
 import * as automations from "./automations.js";
@@ -34,7 +35,7 @@ import * as compliance from "./compliance.js";
 export const MODULES = {
   dashboard, daily, jobs, job, jobCos, jobSov, jobRecord, jobPaperwork, jobPayappCore, clients, gcforms,
   inbox, communications, data, fieldImport,
-  payapps, paperwork, changeorders, collections, payments, closeout, financials,
+  payapps, paperwork, changeorders, collections, payments, takeoff, closeout, financials,
   automations, settings, auth, docusign, compliance,
 };
 

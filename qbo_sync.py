@@ -471,13 +471,14 @@ def fetch_payments(company_id: str, state: dict[str, Any]) -> list[dict[str, Any
     return select(company_id, "Payment", f"TxnDate >= '{since}'")
 
 
-def _by_hand(job: dict, inv: dict, cents: int, day: str, number: str) -> dict | None:
+def _by_hand(job: dict, inv: dict, cents: int, day: str, number: str, among: list | None = None) -> dict | None:
     """The payment already recorded on this pay app by hand that a QuickBooks payment is: the same
     amount, dated within qbo_csv.NEAR_DAYS, with no QuickBooks id yet (the interactive read's
-    rule, qbo_csv._already). Two different check numbers are two payments."""
+    rule, qbo_csv._already). Two different check numbers are two payments. among: other payments to
+    look in, the ones taken off (_taken_off)."""
     digits = re.sub(r"\D", "", number)
     found = []
-    for x in job.get("payments", []):
+    for x in job.get("payments", []) if among is None else among:
         if x.get("invoice_id") != inv["id"] or x.get("qbo_payment_id") or x["amount_cents"] != cents or x.get("undated"):
             continue
         gap = qbo_csv._apart(qbo_csv._day(x), day)
@@ -487,11 +488,27 @@ def _by_hand(job: dict, inv: dict, cents: int, day: str, number: str) -> dict | 
     return min(found)[3] if found else None   # its own number first, then the nearest day
 
 
+def _taken_off(job: dict, inv: dict, pid: str, cents: int, total: int, p: dict) -> dict | None:
+    """The payment a person took off this pay app that this QuickBooks payment is (domain/takeoff.py):
+    by its QuickBooks id, or, when it was keyed in here, by the rule _by_hand finds one with. What
+    QuickBooks shows is kept on it, for the payments page. It is recorded again only by a person."""
+    gone = [x for x in job.get("payments_taken_off") or [] if x.get("invoice_id") == inv["id"]]
+    day = str(p.get("TxnDate") or "")[:10]
+    found = next((x for x in reversed(gone) if x.get("qbo_payment_id") == pid), None)
+    if not found:
+        found = _by_hand(job, inv, cents, day, str(p.get("PaymentRefNum") or ""), [x for x in gone if not x.get("again_at")])
+        if found:
+            found["qbo_payment_id"] = pid
+    if found:
+        found["qbo_seen"] = {"on": domain.utcnow()[:10], "cents": cents, "day": day, "total_cents": total}
+    return found
+
+
 def apply_payments(state: dict[str, Any], payments: list[dict[str, Any]], actor: str = "QuickBooks") -> dict[str, Any]:
     """Record each payment line linked to a pay app sent from here, once per payment and pay app,
     through domain.match_payment (its checks and audit). Returns what was recorded and what wasn't."""
     ours = pushed(state)
-    recorded, problems, already = [], [], []
+    recorded, problems, already, off = [], [], [], []
     for p in payments:
         pid = str(p.get("Id") or "")
         links = [(_cents(line.get("Amount")), str(t.get("TxnId")))
@@ -524,6 +541,12 @@ def apply_payments(state: dict[str, Any], payments: list[dict[str, Any]], actor:
                 domain.audit(state, job["id"], "qbo_synced", f"QuickBooks shows {domain.money(cents)} paid on {inv['number']} on {str(p.get('TxnDate') or '')[:10]}. It was taken as the "
                              f"payment already recorded here on {day} ({by_hand['reference']}), so it wasn't recorded again. If they are two payments, record the other one.", actor)
                 continue
+            gone = _taken_off(job, inv, pid, cents, total, p)
+            if gone:
+                # Taken off here by a person: the sync never puts it back by itself.
+                if not gone.get("again_at"):
+                    off.append({"job_id": job["id"], "number": inv["number"], "amount_cents": cents, "reference": gone["reference"], "day": str(gone["taken_off_at"])[:10]})
+                continue
             ref = str(p.get("PaymentRefNum") or f"QBO {pid}")
             if len(links) > 1:
                 ref = f"{ref} {inv['number']}"
@@ -538,7 +561,7 @@ def apply_payments(state: dict[str, Any], payments: list[dict[str, Any]], actor:
         left = (" Not recorded: " + "; ".join(f"{x['number']} ({x['error']})" for x in problems)) if problems else ""
         here = (" Already recorded here: " + "; ".join(f"{x['number']} {domain.money(x['amount_cents'])} ({x['reference']})" for x in already) + ".") if already else ""
         domain.audit(state, "", "qbo_synced", f"QuickBooks sync by {actor} recorded {said}.{here}{left}"[:1000], actor)
-    return {"recorded": recorded, "problems": problems, "already": already, "checked": len(payments)}
+    return {"recorded": recorded, "problems": problems, "already": already, "taken_off": off, "checked": len(payments)}
 
 
 # ----- once a day, from the hourly loop -----

@@ -22,6 +22,7 @@ import { complianceSendWarningHtml } from "./compliance.js";   // the soft gate:
 import { importedNoteHtml, storedBackupHtml, payappRetainageHtml } from "./job-payapp-core.js";
 
 export { sendConfirmText, deleteDraftText } from "../payapp-text.js";
+import { paymentLineHtml, takenOffLineHtml } from "./takeoff.js";
 import { paymentsListHtml, qboPushHtml, qboStatus, loadQboStatus } from "./payments.js";
 import { docusignButton } from "./docusign.js";
 import { deliveryHtml, shownDelivery } from "./communications.js";
@@ -333,7 +334,8 @@ export const views = {
       ${supportingDocsHtml(j, inv)}
       ${!draft ? `<div class="card">
         <h2>Payments received</h2>
-        ${pays.length ? pays.map(p => `<div class="list-item">${money(p.amount_cents)} · ${p.reference} · ${fmtDate(p.matched_at)}</div>`).join("") : `<p class="sub">None yet.</p>`}
+        ${pays.length ? pays.map(p => paymentLineHtml(j, p)).join("") : `<p class="sub">None yet.</p>`}
+        ${(j.payments_taken_off || []).filter(p => p.invoice_id === inv.id).map(p => takenOffLineHtml(j, p)).join("")}
         ${inv.short_pay_cents ? `<p class="sub">Short pay accepted ${fmtDate(inv.short_pay_at)}: ${money(inv.short_pay_cents)} not paid. ${inv.short_pay_reason || ""}</p>` : ""}
         ${inv.status === "partial" && inv.remaining_cents > 0 && !formOpen[`shortpay-${inv.id}`] && may("accept-short-pay") ? `<p class="sub short-pay-row">Paid short, and the rest won't come? <button class="btn small secondary" ${shortPayAttrs(j, inv)}>${shortPayLabel(inv)}</button></p>` : ""}
         ${inv.status === "partial" ? shortPayCardHtml(j, inv) : ""}
@@ -513,5 +515,6 @@ export const actions = {
     nav("payapp-detail", el.dataset.job, el.dataset.inv);
     if (el.dataset.focus) requestAnimationFrame(() => document.querySelector(el.dataset.focus)?.scrollIntoView({ block: "start" }));
   },
+  "payapps-payments": () => { payappFilter = "payments"; nav("payapps"); },
   "payapp-filter": (el) => { payappFilter = el.dataset.filter; render(); },
 };

@@ -714,6 +714,19 @@ def propose(state: dict[str, Any], rows: list[dict[str, Any]]) -> list[dict[str,
             if seen_as[n] is None:
                 seen_as[n] = _already(row, recorded, used, stage)
 
+    # A payment a person took off (domain/takeoff.py) and the books still show: never ticked for them.
+    # It is found the way a recorded one is, and by its QuickBooks id; the pay apps stay to pick from.
+    gone = [(j, p, _norm(payers.get(j.get("payer_id"), {}).get("name", ""))) for j, p in domain.taken_off(state) if p.get("reference")]
+    by_id = {p["qbo_payment_id"]: p for _j, p, _name in gone if p.get("qbo_payment_id")}
+    used_off: set[int] = set()
+    taken_as: list[dict[str, Any] | None] = [None if seen_as[n] else by_id.get(row.get("qbo_id") or "") for n, row in enumerate(rows)]
+    for stage in ("one", "near") if gone else ():
+        for n, row in enumerate(rows):
+            if not seen_as[n] and not taken_as[n]:
+                before = set(used_off)
+                if _already(row, gone, used_off, stage):
+                    taken_as[n] = next(p for _j, p, _name in gone if id(p) in used_off - before)
+
     out = []
     for n, row in enumerate(rows):
         result = {**row, "status": "no match", "reason": "No open pay app has this number, or this client and amount.",
@@ -748,6 +761,10 @@ def propose(state: dict[str, Any], rows: list[dict[str, Any]]) -> list[dict[str,
             hit, same = None, []
             result.update(status="no match", reason=f"A payment{who} for {domain.money(row['amount_cents'])} dated {maybe} is already "
                                                     f"recorded on {seen['name']}. If this is a different payment, pick its pay app.")
+        if taken_as[n]:
+            off, hit, same = taken_as[n], None, []
+            result.update(status="no match", reason=f"{off['taken_off_by']} took this payment off {off['number']} on {domain._day_words(off['taken_off_at'])}: "
+                                                    f"{off['taken_off_reason']}. Pick a pay app only to record it again.")
         # The pay apps a person can pick from: the ones that fit, then this customer's, then the rest.
         mine = [(j, i, r) for j, i, r in open_apps if cust and _same(cust, _norm(payers.get(j.get("payer_id"), {}).get("name", "")))]
         ordered = (same if len(same) > 1 else []) + mine + open_apps

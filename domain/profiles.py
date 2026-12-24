@@ -89,6 +89,7 @@ JOB_ACTION_PERMS: dict[str, str | None] = {
     "retainage": "ask_retainage",
     "match-payment": "record_payments",
     "retainage-paid": "record_payments",
+    "payment-take-off": "record_payments", "payment-record-again": "record_payments",   # a payment recorded by mistake (domain/takeoff.py)
     "retainage-credit": "record_payments",
     "overbilling-settled": "record_payments",
     "accept-short-pay": "void",

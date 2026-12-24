@@ -305,19 +305,21 @@ def _row_action(r: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
-def _my_rows(state: dict[str, Any] | None, perms: set[str]) -> list[dict[str, Any]]:
+def _my_rows(state: dict[str, Any] | None, perms: set[str], user_id: str) -> list[dict[str, Any]]:
     """The Dashboard's To Do rows this person is shown: a row kept for a permission (a change order
-    to price, decision 2) only for those who hold it, as on the Dashboard."""
-    return domain.rows_with_perms(domain.today_rows(state), sorted(perms)) if state is not None else []
+    to price, decision 2) only for those who hold it, and a pay app to sign for the one who signs
+    it, as on the Dashboard."""
+    return domain.rows_with_perms(domain.today_rows(state), sorted(perms), user_id) if state is not None else []
 
 
-def _due_week(snap: dict[str, Any], state: dict[str, Any] | None, perms: set[str] | None = None) -> tuple[str, list[dict[str, Any]]]:
+def _due_week(snap: dict[str, Any], state: dict[str, Any] | None, perms: set[str] | None = None,
+              user_id: str = "") -> tuple[str, list[dict[str, Any]]]:
     """To Do rows and tasks due in the next seven days, and pay apps whose payment is due then
     (payment terms): the dates the Dashboard and the Calendar keep. No money in it."""
     today = datetime.now(timezone.utc).date()
     first, last = today.isoformat(), (today + timedelta(days=6)).isoformat()
     items: list[tuple[str, str, dict[str, Any] | None]] = []
-    for r in _my_rows(state, set(profiles.PERM_KEYS) if perms is None else perms):
+    for r in _my_rows(state, set(profiles.PERM_KEYS) if perms is None else perms, user_id):
         due = r.get("due") or first
         if due <= last:
             items.append((max(due, first), f"{r['job']}: {r['label']}", _row_action(r)))
@@ -406,11 +408,12 @@ def _join(how_to: str, live: str, live_first: bool = False) -> str:
 
 def handle(name: str, snap: dict[str, Any], job: dict[str, Any] | None,
            state: dict[str, Any] | None = None, perms: set[str] | None = None, question: str = "",
-           how_to: bool = False, today: Any = "") -> tuple[str, list[dict[str, Any]]] | None:
+           how_to: bool = False, today: Any = "", user_id: str = "") -> tuple[str, list[dict[str, Any]]] | None:
     """A live answer from the company's own data. perms: what the person asking may do (None: all,
     for the tests and the founders' review); without "financials" no company-wide money figure.
     how_to: the lines follow a prepared how-to, which already says the rule, so only what is live.
-    today: the page's own date (domain.local_today), for the month and the days Financials shows."""
+    today: the page's own date (domain.local_today), for the month and the days Financials shows.
+    user_id: who asks, for the pay apps that wait on their signature."""
     day = date.fromisoformat(domain.local_today(today))
     perms = set(profiles.PERM_KEYS) if perms is None else perms
     if name in MONEY_HANDLERS and "financials" not in perms:
@@ -424,7 +427,7 @@ def handle(name: str, snap: dict[str, Any], job: dict[str, Any] | None,
     if name == "today":
         # Today's own queue (domain.today_rows), so the helper, the Today page and the daily email
         # never disagree on what is due.
-        rows = _my_rows(state, perms)
+        rows = _my_rows(state, perms, user_id)
         # The Dashboard's To do is these rows and the open tasks added by hand, ranked as
         # static/js/tasks.js todoItems ranks them: a task due today or before just after the
         # paperwork rows (3.5), other tasks last (7); then soonest due (Round 2 review, B27).
@@ -541,10 +544,10 @@ def handle(name: str, snap: dict[str, Any], job: dict[str, Any] | None,
         return (f"Backlog (signed work not done yet): {domain.money(f['backlog_cents'])}.\n" + "\n".join(lines),
                 [helper_intents.nav_action("financials")] + [{"type": "job", "job_id": r["job_id"], "label": f"Open {r['job']}"} for r in rows[:2]])
     if name == "due_week":
-        return _due_week(snap, state, perms)
+        return _due_week(snap, state, perms, user_id)
     if name == "followups":
         # The same follow-up rule as Today, including a call noted with a date to check again.
-        due = [r for r in _my_rows(state, perms) if r["kind"] == "follow_up"]
+        due = [r for r in _my_rows(state, perms, user_id) if r["kind"] == "follow_up"]
         if not due:
             return ("No follow-ups are due. Each client's wait comes from Days between follow-ups in the Client playbook.",
                     [{"type": "nav", "view": "collections", "label": "Open Unpaid"}])
@@ -775,7 +778,7 @@ def answer(question: str, state: dict[str, Any], company_id: str, user_id: str, 
                 actions = [{"type": "ask", "q": question, "job_id": j["id"], "label": j["name"]} for j in choices][:6]
             else:
                 how_to = bool(top.get("how_to")) and bool(text.strip())
-                live = handle(top["handler"], snap, job, state, perms, question, how_to=how_to, today=today)
+                live = handle(top["handler"], snap, job, state, perms, question, how_to=how_to, today=today, user_id=user_id)
                 if live:
                     # A prepared how-to ("how_to" in answers.json) keeps its text, first, and the live
                     # lines follow it; a live answer's text is only a fallback for no live lines (B26).

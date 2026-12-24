@@ -27,6 +27,8 @@ const ACTIONS = {
   // Only unsigned change orders hold it up (the row has a co_id): to the change order, as on the job page.
   blocked: (r) => r.co_id ? `data-action="open-co" data-job="${r.job_id}" data-co="${r.co_id}"` : `data-action="open-packet" data-job="${r.job_id}"${r.invoice_id ? ` data-inv="${r.invoice_id}"` : ""}${r.packet_item_id ? ` data-item="${r.packet_item_id}"` : ""}`,
   ready: (r) => `data-action="open-payapp" data-job="${r.job_id}" data-inv="${r.invoice_id}" data-focus=".send-check"`,
+  // To the signing form on Review & send; only the approver themselves has this row.
+  sign: (r) => `data-action="open-payapp" data-job="${r.job_id}" data-inv="${r.invoice_id}" data-focus=".payapp-approvals"`,
   waiver: (r) => `data-action="open-waiver" data-id="${r.job_id}"`,
   not_billed: (r) => `data-action="draft" data-id="${r.job_id}"`,
   due_soon: (r) => `data-action="open-job" data-id="${r.job_id}" data-focus=".task-card, .job-actions"`,
@@ -46,7 +48,7 @@ const ACTIONS = {
 };
 // A reminder that can be put away for the day (domain.dismiss_row).
 const DISMISSABLE = ["no_record", "co_no_work"];
-const OPENS_JOB = ["ready", "waiver", "due_soon", "new_job", "closeout", "retainage", "finish", "finish_held", "retainage_wait"];
+const OPENS_JOB = ["ready", "sign", "waiver", "due_soon", "new_job", "closeout", "retainage", "finish", "finish_held", "retainage_wait"];
 
 // The server's rows (already HTML-escaped on arrival, like the rest of state), most urgent first.
 export function todayQueue(state) {
@@ -91,6 +93,7 @@ export function itemButtons(i, perms) {
 
 // Who an item is assigned to: a select of the team, "Unassigned" first. Changing it saves.
 export function assignSelect(i, people) {
+  if (i.source === "row" && i.row.for_user) return `<span class="todo-signer">${i.assignee_name || "You"}</span>`;   // nobody else can sign it
   const label = `Assignee: ${i.source === "row" ? i.row.label : i.title}${i.job ? `, ${i.job}` : ""}`;
   return `<select class="todo-assign" data-todo-assign="${i.source}" data-key="${i.key}" aria-label="${label}">`
     + `<option value="">Unassigned</option>`

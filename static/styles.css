@@ -1102,3 +1102,13 @@ fieldset.co-items legend, fieldset.co-backup legend { color: var(--muted); font-
 .playbook-card summary::-webkit-details-marker { display: none; }
 .playbook-card details:not(.info-pop) > summary::before, details.playbook-card > summary::before { content: "▶"; font-size: 0.7em; color: var(--ink); width: 1.2em; flex: none; align-self: center; }
 .playbook-card details[open]:not(.info-pop) > summary::before, details.playbook-card[open] > summary::before { content: "▼"; }
+
+/* Take off a payment recorded by mistake: the confirm opens under the payment it is about. */
+.payment-line { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 12px; }
+.payapp-approvals { scroll-margin-top: 76px; }   /* opened from the To Do row: clear of the iPad's top bar */
+.takeoff-confirm { flex: 1 1 100%; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+.takeoff-confirm h3 { margin: 0 0 6px; }
+.takeoff-confirm ul { margin: 0 0 10px; padding-left: 20px; }
+.takeoff-confirm li { margin: 4px 0; }
+.taken-off s { color: var(--muted); }
+.taken-off .notice, .taken-off .btn { margin-top: 8px; }

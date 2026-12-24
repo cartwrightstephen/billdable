@@ -151,6 +151,12 @@ export function waitingForSignature(inv) {
   return !!inv && unesc(inv.status || "") === "awaiting_approval" && ((inv.approval || {}).waiting || []).length > 0;
 }
 
+// "Ana's signature", "Ana's and Ben's signatures", "3 signatures" (domain.signature_words).
+export function signatureWords(names) {
+  if (names.length > 2) return `${names.length} signatures`;
+  return names.map(n => `${n}'s`).join(" and ") + (names.length === 1 ? " signature" : " signatures");
+}
+
 export function invoicePill(inv) {
   const st = unesc(inv.status || "");
   const colour = st === "paid" ? "green" : ["sent", "approved", "partial"].includes(st) ? "amber" : st === "void" ? "" : "copper";
