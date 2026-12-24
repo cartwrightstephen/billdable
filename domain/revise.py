@@ -40,6 +40,7 @@ def revise_sent_pay_app(state: dict[str, Any], job_id: str, invoice_id: str, rea
         if invoice and invoice.get("status") in domain.DRAFT_STATUSES:
             raise domain.GateError(f"{invoice['number']} is a draft already. Change it, then send it.")
         raise domain.GateError("Pick a pay app that has gone out and isn't paid. A paid one is corrected on the next pay app.")
+    domain.not_imported(invoice, "revised")
     number = invoice["number"]
     if any(p.get("invoice_id") == invoice["id"] for p in job.get("payments", [])):
         raise domain.GateError(f"A payment is recorded on {number}, so it can't go back to a draft. Correct the next pay app instead.")
@@ -85,6 +86,12 @@ def revise_sent_pay_app(state: dict[str, Any], job_id: str, invoice_id: str, rea
     invoice["approved_by"] = None
     invoice["revised_at"] = now
     invoice["status"] = "draft"
+    # It reads the contract as it is now, so a change order signed since it went gets its line on the
+    # sheet, with nothing this period (one billed on it unsigned has its own row, sov.co_rows).
+    own = {line.get("co_id") for line in invoice.get("lines") or []}
+    for line in domain.sov.lines(job):
+        if line.get("co_id") and line["co_id"] not in own:
+            domain.sheet_takes_line(job, invoice, line["id"])
     domain._refresh_draft_gate(job, state)
     job["external_status"] = f"{number} back to a draft for revision"
     domain.audit(state, job_id, "payapp_revised",

@@ -376,8 +376,9 @@ def this_period(job: dict[str, Any], skip: dict[str, Any] | None = None, field: 
         ahead = max(0, before - to_date) if line["scheduled_cents"] >= 0 else 0
         to_date += ahead
         completed = line_completed(line) + ahead
-        # A credit's line comes off all at once: previous only once a pay app has taken it.
-        prev_work = (completed if before else 0) if line["scheduled_cents"] < 0 else min(already["work_by_line"].get(line["id"], 0), completed)
+        # A credit's line comes off all at once, or the rest of one an earlier pay app (from before
+        # Duracash) took part of: previous is what was taken.
+        prev_work = before if line["scheduled_cents"] < 0 else min(already["work_by_line"].get(line["id"], 0), completed)
         entry = {
             "line_id": line["id"],
             "item": line.get("item", ""),

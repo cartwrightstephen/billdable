@@ -317,7 +317,11 @@ def _to_date_by_line(job: dict[str, Any], raw: Any, before: dict[str, int], wher
         except (sov.SovError, ArithmeticError, ValueError) as exc:
             errors.append(f"{where}: {exc}" if isinstance(exc, sov.SovError) else f"{where}: {name}: enter a number.")
             continue
-        if line["scheduled_cents"] >= 0 and to_date < prev:
+        if line["scheduled_cents"] < 0 and not line["scheduled_cents"] <= to_date <= 0:
+            errors.append(f"{where}: {name} is a credit. Enter from {D.money(line['scheduled_cents'])} to $0.00 to date, with a minus.")
+        elif line["scheduled_cents"] < 0 and to_date > prev:
+            errors.append(f"{where}: {name} is {D.money(to_date)} to date, less than the {D.money(prev)} credit taken before it.")
+        elif line["scheduled_cents"] >= 0 and to_date < prev:
             errors.append(f"{where}: {name} is {D.money(to_date)} to date, less than the {D.money(prev)} billed before it.")
         elif line["scheduled_cents"] >= 0 and to_date > line["scheduled_cents"]:
             errors.append(f"{where}: {name} is {D.money(to_date)} to date, more than the line's {D.money(line['scheduled_cents'])}.")
@@ -329,6 +333,8 @@ def _to_date_by_line(job: dict[str, Any], raw: Any, before: dict[str, int], wher
 
 
 def _qty_for(line: dict[str, Any], to_date: int) -> int:
+    if line["scheduled_cents"] < 0 and line["rate_cents"] and to_date > line["scheduled_cents"]:
+        return to_date * 1000 // line["rate_cents"]   # part of a credit taken
     if line["scheduled_cents"] <= 0 or to_date >= line["scheduled_cents"]:
         return line["qty_milli"] if to_date else 0
     return to_date * 1000 // line["rate_cents"] if line["rate_cents"] else 0
@@ -420,7 +426,7 @@ def import_earlier_payapps(state: dict[str, Any], job_id: str, body: Any, actor:
         op = max(0, sov.markup(sum(e["to_date_cents"] for e in sheet if e["line_id"] not in co_ids), sov.op_bp(job)) - op_before)
         billed_lines = [e for e in sheet if e["amount_cents"]]
         gross = sum(e["amount_cents"] for e in sheet) + op
-        if gross <= 0 and not summary:
+        if gross <= 0:
             D._refuse("", {f"lines_{a['n']}": f"{a['where']}: enter what it billed on at least one line."})
         period = {"lines": billed_lines, "sheet": sheet, "op_cents": op}
         if str(a["retainage"] if a["retainage"] is not None else "").strip():

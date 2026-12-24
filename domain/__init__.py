@@ -6931,7 +6931,7 @@ def save_sov(
     with the client for review has to be answered or deleted first. may_change_contract: whether
     this person may make the schedule's total the contract (manage_jobs); the refusal says who can."""
     job = _open_job(state, job_id)
-    sent = [inv for inv in sov.live_invoices(job) if inv["status"] not in DRAFT_STATUSES]
+    sent = [inv for inv in job["invoices"] if _has_gone(inv)]
     if sent:
         raise GateError(
             f"The schedule of values is fixed once a pay app has been sent ({sent[0]['number']}). "
@@ -7752,16 +7752,22 @@ def _sov_draft_lock(job: dict[str, Any]) -> dict[str, Any] | None:
     if job.get("closed") or job.get("work_status") == "complete":
         return None
     live = sov.live_invoices(job)
-    if any(inv.get("status") not in DRAFT_STATUSES for inv in live):
+    if any(_has_gone(inv) for inv in live):
         return None
     return next((inv for inv in live if _with_client(inv)), None)
+
+
+def _has_gone(invoice: dict[str, Any]) -> bool:
+    """A live pay app the client holds: sent, or back to a draft for revision after it was (the
+    version that went is still theirs)."""
+    return invoice.get("status") in sov.LIVE_STATUSES and (invoice.get("status") not in DRAFT_STATUSES or bool(invoice.get("revisions")))
 
 
 def _contract_follows(job: dict[str, Any]) -> bool:
     """The contract amount can still change and take the automatic lump-sum line with it."""
     draft = next((inv for inv in job["invoices"] if inv["status"] in DRAFT_STATUSES), None)
     return (sov.is_auto(job) and not job.get("closed") and not _with_client(draft)
-            and not any(inv.get("status") not in DRAFT_STATUSES for inv in sov.live_invoices(job)))
+            and not any(_has_gone(inv) for inv in job["invoices"]))
 
 
 def _quantities_from_records(state: dict[str, Any], job: dict[str, Any], since: str) -> dict[str, dict[str, int]]:
@@ -7858,7 +7864,7 @@ def _sov_view(job: dict[str, Any], state: dict[str, Any] | None = None) -> dict[
     open_draft is a draft that saving the schedule would draft again; sent names the first pay app
     that went out; contract_follows says the Edit job form can still change the contract amount."""
     live = sov.live_invoices(job)
-    first_sent = next((inv for inv in live if inv.get("status") not in DRAFT_STATUSES), None)
+    first_sent = next((inv for inv in live if _has_gone(inv)), None)
     draft = _sov_draft_lock(job)
     open_draft = next((inv for inv in job["invoices"] if inv["status"] in DRAFT_STATUSES), None)
     editable = not job.get("closed") and job.get("work_status") != "complete" and not first_sent and not _with_client(open_draft)
