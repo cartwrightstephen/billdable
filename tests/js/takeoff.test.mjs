@@ -72,7 +72,7 @@ const sign = { key: "sign:j1:i1:u1", kind: "sign", rank: 1, label: "To sign", te
   job_id: "j1", job: "Oak porch", invoice_id: "i1", for_user: "u1", assignee_id: "u1", assignee_name: "Pat", ball_in_court: "us", due: "" };
 
 test("the row to sign opens the signing form, is under Mine, and can't be handed to someone else", () => {
-  assert.match(rowButtons(sign), /data-action="open-payapp" data-job="j1" data-inv="i1" data-focus="\.approve-sign">Review & sign</);
+  assert.match(rowButtons(sign), /data-action="open-payapp" data-job="j1" data-inv="i1" data-focus="\.payapp-approvals">Review & sign</);
   assert.doesNotMatch(rowButtons(sign), /open-job/);
   const waits = { ...sign, key: "ready:j2:i2", kind: "ready", label: "Waiting for Ana's signature", rank: 2.2, for_user: undefined, assignee_id: "" };
   const items = todoItems({ jobs: [], today_rows: [waits, sign] }, {}, "2026-11-05");

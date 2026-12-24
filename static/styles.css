@@ -1094,6 +1094,7 @@ fieldset.co-items legend, fieldset.co-backup legend { color: var(--muted); font-
 
 /* Take off a payment recorded by mistake: the confirm opens under the payment it is about. */
 .payment-line { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 12px; }
+.payapp-approvals { scroll-margin-top: 76px; }   /* opened from the To Do row: clear of the iPad's top bar */
 .takeoff-confirm { flex: 1 1 100%; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
 .takeoff-confirm h3 { margin: 0 0 6px; }
 .takeoff-confirm ul { margin: 0 0 10px; padding-left: 20px; }

@@ -80,7 +80,7 @@ export default async function ({ browser, BASE, step, confirmIfAsked, errors }) 
     await ana.waitForURL(new RegExp(`/money/pay-app/${jobId}/${id}`));
     const form = ana.locator(".approve-sign");
     await form.waitFor();
-    await ana.waitForFunction(() => { const r = document.querySelector(".approve-sign").getBoundingClientRect(); return r.top > -2 && r.top < innerHeight; });
+    await ana.waitForFunction(() => { const r = document.querySelector(".approve-sign").getBoundingClientRect(); return r.top > 60 && r.top < innerHeight; });
     await shots(ana, "sign-page");
     await form.locator('input[name="signature"]').fill("Ana Ruiz");
     await form.locator('[data-action="payapp-approve"]').click();
@@ -131,8 +131,14 @@ export default async function ({ browser, BASE, step, confirmIfAsked, errors }) 
     await owner.locator(".taken-off", { hasText: "Elm deck" }).waitFor();
     assert.equal(await owner.locator("table", { hasText: "Check 1042" }).count(), 0);
     await shots(owner, "payments-list");
-    // The right payment can be recorded after.
+    // The right payment can be recorded after, and the list has its button too.
     await ok(owner, `/api/jobs/${jobId}/match-payment`, { invoice_id: id, amount_cents: 600000, reference: "Check 1050" });
+    await owner.goto(`${BASE}/money/payments`);
+    await owner.locator("table tr", { hasText: "Check 1050" }).locator('[data-action="takeoff-open"]').click();
+    await owner.locator(".takeoff-row .takeoff-confirm li").first().waitFor();
+    await shots(owner, "payments-list-confirm");
+    await owner.locator('[data-action="takeoff-cancel"]').click();
+    await owner.locator(".takeoff-row").waitFor({ state: "detached" });
     assert.equal((await invoice(jobId, id)).status, "paid");
   });
 
