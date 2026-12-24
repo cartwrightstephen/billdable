@@ -223,6 +223,11 @@ class G703Tests(unittest.TestCase):
         self.assertEqual([l["description"] for l in out["lines"]], ["Tile"])
         self.assertTrue(any("DIVISION 2" in w and "column with no heading" in w for w in out["warnings"]))
 
+    def test_figures_in_thousands_are_said(self):
+        for heading in ("Scheduled Value ($000)", "Scheduled Value (in thousands)", "Scheduled Value (000s)", "Scheduled Value $K"):
+            out = sov_sheet.read_text(f"Item\tDescription of Work\t{heading}\n1\tDemo\t30")
+            self.assertTrue(out.get("ask") or "in thousands" in out["warnings"][0], (heading, out))
+
     def test_a_second_table_with_other_headings_is_not_read(self):
         out = sov_sheet.read_text("Item\tDescription of Work\tScheduled Value\tPrevious\tThis Period\n1\tDemo\t500\t0\t0\n\nDescription\tQty\tUnit price\tAmount\nTile\t10\t5\t50")
         self.assertEqual([l["description"] for l in out["lines"]], ["Demo"])

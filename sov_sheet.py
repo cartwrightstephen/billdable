@@ -354,6 +354,9 @@ def _read_table(table: dict[str, Any], file: bool) -> dict[str, Any]:
         warnings += [f"Row {n} ({next((c for c in r if c), '')[:80]}) skipped: text above the header." for n, r in above]
     else:
         warnings.append(f"Rows {above[0][0]} to {above[-1][0]} skipped: text above the headings on row {table['head_row']}.")
+    in_thousands = [c for f in FIGURES for c in cols.get(f, []) if re.search(r"\b000s?\b|\bthousands?\b|\$\s*k\b", names[c], re.I)]
+    if in_thousands:
+        warnings.insert(0, f"Column {_letter_list(in_thousands, names)} says its figures are in thousands. They were read as written, so put each line's full amount in before you save.")
     head_rows = {tuple(_words(c) for c in r if c) for r in table["heads"]}
     head_width = max((c + 1 for c in range(len(names)) if names[c]), default=0)
     head_cells = sum(1 for h in names if h)
