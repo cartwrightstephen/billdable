@@ -1,7 +1,8 @@
 // Browser steps for the Dec 23 hunt in the screens: a save whose answer is lost is said to be
 // unsure and recorded once, the waiver type picked stays and is the one sent, the day's record
 // can't be typed in while it saves, a date is taken when its box is left, and ticks, chosen files
-// and the Inbox's picks stay when something else on the page saves. Run by tests/e2e/smoke.mjs.
+// and the Inbox's picks stay when something else on the page saves; and from the Dec 24 review, the
+// Inbox files the kind it shows and a New job saved again keeps its contract. Run by tests/e2e/smoke.mjs.
 import assert from "node:assert/strict";
 
 // A request from inside the signed-in page: { status, data }.
@@ -106,6 +107,13 @@ export default async function ({ browser, BASE, step, errors }) {
     assert.match((await upload).url(), /waiver_kind=conditional_progress/);
     await toast(p, "added to the job records");
     assert.equal(await select.inputValue(), "conditional_progress", "the upload redrew the page");
+    // The line is about the type picked: this one is on file, the suggested one isn't.
+    const line = p.locator(`[data-waiver-file="${inv}"]`);
+    await line.getByText("Sends signed.txt from the job records.").waitFor();
+    await select.selectOption("unconditional_progress");
+    await line.getByText("Add the signed unconditional waiver to the job records, then send.").waitFor();
+    await select.selectOption("conditional_progress");
+    await line.getByText("Sends signed.txt from the job records.").waitFor();
     const asked = p.waitForRequest(r => r.url().endsWith("/waiver"));
     await p.locator(`[data-action="waiver"][data-inv="${inv}"]`).click();
     assert.equal(JSON.parse((await asked).postData()).kind, "conditional_progress");
@@ -268,6 +276,79 @@ export default async function ({ browser, BASE, step, errors }) {
     }
     const jobs = (await ok(p, "/api/state")).inbox.filter(i => /\.txt$/.test(i.subject)).map(i => i.suggested_job_id);
     assert.deepEqual(jobs, [oak, oak]);
+    await p.context().close();
+  });
+
+  await step("A kind picked on the Dashboard's Inbox row is on the Inbox card and is what Add files, and Undo starts on it again", async () => {
+    const { p, elm } = await company();
+    await ok(p, "/api/import/text", { text: "Elm addition week: Ben 40h at 41.50", source: "paste", job_id: elm });
+    const item = async () => (await ok(p, "/api/state")).inbox[0];
+    const { id } = await item();
+    await p.goto(`${BASE}/dashboard`);
+    await p.locator('[data-action="todo-period"][data-period="range"]').click();
+    if (await p.locator('[data-action="queue-more"]').count()) await p.locator('[data-action="queue-more"]').click();
+    await p.selectOption(`#inb-kind-${id}`, "payroll");
+    await p.evaluate(() => window.nav("inbox"));
+    const card = p.locator(`.inbox-item[data-item="${id}"]`);
+    await card.getByText("Change type (Certified payroll)").waitFor();
+    await card.locator('[data-action="inbox-file-suggested"]').first().click();
+    await card.waitFor({ state: "detached" });
+    assert.equal((await item()).filed_kind, "payroll");
+    await p.locator(`[data-received="${id}"] [data-action="inbox-undo"]`).click();
+    await card.getByText("Change type (Certified payroll)").waitFor();
+    await p.context().close();
+  });
+
+  // New job for a client, with the contract's text pasted and read, and the answer to its first Save lost.
+  const jobWithContract = async (p, name, client) => {
+    await p.goto(`${BASE}/jobs`);
+    await p.locator('[data-action="toggle-form"][data-form="newjob"]').first().click();
+    await p.locator('[data-form-key="newjob"] summary', { hasText: "Import contract" }).click();
+    await p.locator(".contract-paste summary").click();
+    await p.fill("#contract-text-newjob", "Subcontract agreement between the parties for the work described in the attached scope.");
+    await p.locator('[data-action="contract-paste"]').click();
+    await p.locator(".contract-status", { hasText: "the pasted text" }).waitFor();
+    await p.locator(`[data-action="nj-client-mode"][data-mode="${client ? "new" : "existing"}"]`).click();
+    if (client) {
+      await p.fill("#nj-customer", client);
+      await p.selectOption("#nj-client-type", "gc");
+      await p.fill('[data-form-key="newjob"] [data-field="approver"]', "Dee Park");
+      await p.fill('[data-form-key="newjob"] [data-field="ap_email"]', "ap@park.example");
+      await p.fill('[data-form-key="newjob"] [data-field="phone"]', "(404) 555-0177");
+    } else await p.selectOption("#nj-client", { index: 1 });
+    for (const [field, value] of Object.entries({ name, street: "4 Pine St", city: "Atlanta", zip: "30303", contract_cents: "25000" })) await p.fill(`[data-form-key="newjob"] [data-field="${field}"]`, value);
+    await p.selectOption("#nj-state", "GA");
+    await loseAnswer(p, "**/api/jobs");
+    const again = p.waitForResponse(r => r.url().endsWith("/api/state"));
+    await p.locator('[data-action="create-job"]').click();
+    await toast(p, UNSURE);
+    await again;
+    await p.waitForTimeout(200);
+    await p.locator('[data-action="create-job"]').click();
+  };
+  const contracts = async (p, name) => {
+    const jobs = (await ok(p, "/api/state")).jobs.filter(j => j.name === name);
+    assert.equal(jobs.length, 1, "one job");
+    return (await ok(p, `/api/jobs/${jobs[0].id}`)).job.records.filter(r => r.kind === "contract").length;
+  };
+
+  await step("A New job saved again after a lost answer is one job, with its contract in the job records", async () => {
+    const { p } = await company();
+    await jobWithContract(p, "Pine deck", "");
+    await p.waitForURL(/\/jobs\/job-/);
+    assert.equal(await contracts(p, "Pine deck"), 1);
+    await p.context().close();
+  });
+
+  await step("A New job for a new client whose first try saved offers to add the contract to it", async () => {
+    const { p } = await company();
+    await jobWithContract(p, "Fern deck", "Park Holdings");
+    const offer = p.locator('[data-same-job="newjob"]');
+    await offer.getByText("Your first try made the job Fern deck. The contract isn't in its job records yet.").waitFor();
+    assert.equal(await contracts(p, "Fern deck"), 0);
+    await offer.locator('[data-action="nj-first-open"]').click();
+    await p.waitForURL(/\/jobs\/job-/);
+    assert.equal(await contracts(p, "Fern deck"), 1);
     await p.context().close();
   });
 

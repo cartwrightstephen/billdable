@@ -31,6 +31,9 @@ STILL_SAVING = "Duracash is still working on your first try. Wait a moment, then
 FIRST_SAVED = "Your first try was saved, without any changes you made after it. Check what was saved before you save this one too."
 # What a page adds when it sends the same thing again after a question ("Record it anyway?"): not a change.
 ANSWERS = {"over_ok", "looked_at"}
+# Never summed: the sum is kept in the company's state and its backups, and one of a password, made
+# this fast, would let anyone holding those guess it past the account's own slow hash (Reset asks for one).
+SECRETS = {"password"}
 
 
 def request_id(headers) -> str:
@@ -42,7 +45,7 @@ def request_id(headers) -> str:
 def digest(path: str, what) -> str:
     """What was asked, so an id that comes back with something else is told apart from a repeat."""
     if isinstance(what, dict):
-        what = {k: v for k, v in what.items() if k not in ANSWERS}
+        what = {k: v for k, v in what.items() if k not in ANSWERS | SECRETS}
     return hashlib.sha256(json.dumps([path, what], sort_keys=True).encode()).hexdigest()[:32]
 
 
@@ -66,7 +69,7 @@ def keep(state: dict, user_id: str, rid: str, summed: str, reply: dict | None = 
         else:
             entry["reply_left_out"] = True
     everyone = {uid: kept for uid in (state.get(KEY) or {}) if (kept := _recent(state, uid))}
-    mine = (everyone.get(user_id) or [])[-(KEEP - 1):] + [entry]
+    mine = [e for e in everyone.get(user_id) or [] if e["id"] != rid][-(KEEP - 1):] + [entry]   # one that ran again (a failed email) is there once
     for old in mine[:-REPLIES]:
         if old.pop("reply", None):
             old["reply_left_out"] = True

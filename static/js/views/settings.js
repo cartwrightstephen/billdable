@@ -1,7 +1,7 @@
 // Settings: Company, Team, My account, Billing, Activity log and Helper answers (the Duracash
 // team's page). The Client playbook is in clients.js.
 import { esc, unesc, escDeep, fmtDate, fmtDateTime, words } from "../format.js";
-import { readJson, setNetBanner, postJson } from "../net.js";
+import { readJson, setNetBanner, postJson, ALREADY } from "../net.js";
 import { moreButton, askConfirm, titleWithInfo } from "../dom.js";
 import { field, formErrorLine, refuseForm, formValues, clearForm, formDraft } from "../forms.js";
 import { US_STATES, checkFields } from "../validate.js";
@@ -67,7 +67,8 @@ async function teamPost(path, body, okMessage) {
   const r = await postJson(path, body);
   if (!r.ok) { toast(r.data.error || "That didn't work."); return null; }
   if (r.data.users) setTeamData(escDeep(teamOnly(r.data)));
-  if (okMessage) toast(okMessage);
+  if (r.data.repeated) toast(ALREADY);
+  else if (okMessage) toast(okMessage);
   render();
   return r.data;
 }
@@ -847,7 +848,7 @@ export const actions = {
     if (!r.ok) { refuseForm("teamnotes", { _form: r.data.error || "Not saved." }); return; }
     setTeamData(escDeep(teamOnly(r.data)));
     notesDraft = null; clearForm("teamnotes");
-    toast("Notifications saved. If they change them later, theirs apply and this list shows it.");
+    toast(r.data.repeated ? ALREADY : "Notifications saved. If they change them later, theirs apply and this list shows it.");
     render();
   },
   "profile-edit": (el) => {
@@ -865,7 +866,7 @@ export const actions = {
     if (!r.ok) { refuseForm("profile", r.data.fields || { _form: r.data.error || "Not saved." }); return; }
     setTeamData(escDeep(teamOnly(r.data)));
     profileDraft = null; clearForm("profile");
-    toast("Profile saved.");
+    toast(r.data.repeated ? ALREADY : "Profile saved.");
     render();
   },
   "profile-delete": async (el) => {

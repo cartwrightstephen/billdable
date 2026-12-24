@@ -161,6 +161,10 @@ export function crewTotal(rows) {
   const total = rows.reduce((sum, r) => sum + Math.max(0, sovNum(r.hours) || 0), 0);
   return +total.toFixed(2);
 }
+// A time sheet with more than one photo is a record for each, all with the same crew: one sheet, changed
+// together (update_job_record, domain/daily.py _same_sheet).
+const sheetKey = (r) => JSON.stringify((r.crew || []).length ? r.crew.map(p => [p.name, p.hours_milli])
+  : [String(r.label || "").replace(/ \(\d+ of \d+\)$/, ""), r.hours_milli || 0]);
 // Edit on a day with more than one time sheet: which one this is, and that the rest stay.
 export function otherSheetsText(editing) {
   const n = (editing && editing.otherSheets) || 0;
@@ -586,8 +590,8 @@ export function editPrefill(j, dr) {
   if (sec.photos && !(j.records || []).some(r => r.daily_record_id === dr.id && r.kind === "photo")) { open.add("photos"); d.photos_note_0 = raw(sec.photos.note); }
   const saved = (j.records || []).filter(x => x.daily_record_id === dr.id && x.kind !== "daily");
   fillRows(saved, d, rows, recordIds, files, open);
-  const sheets = saved.filter(x => unesc(x.kind) === "ticket" && unesc(x.ticket_type || "") === "time_sheet").length;
-  return { draft: d, checked, open, rows, editing: { jobId: j.id, dailyId: unesc(dr.id), day, recordIds, files, otherSheets: Math.max(0, sheets - 1), hidden: hiddenIds(saved) } };
+  const sheets = saved.filter(x => unesc(x.kind) === "ticket" && unesc(x.ticket_type || "") === "time_sheet").map(sheetKey);
+  return { draft: d, checked, open, rows, editing: { jobId: j.id, dailyId: unesc(dr.id), day, recordIds, files, otherSheets: sheets.filter(k => k !== sheets[sheets.length - 1]).length, hidden: hiddenIds(saved) } };
 }
 
 // Edit on any other record (Nov 27 audit): the same form with only that record's section, filled in.

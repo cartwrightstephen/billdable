@@ -3,6 +3,8 @@ import { sendOf, fileKey, askNumber, answers } from "./sends.js";
 
 // The answer never came: it may have saved all the same. Saving again is safe (sends.js).
 export const UNSURE = "Couldn't confirm that it saved. Check your connection, then save again. It won't be recorded twice.";
+// The same save under the same id: it was in already.
+export const ALREADY = "This was already saved. It wasn't recorded twice.";
 // No answer from Duracash itself: a gateway's error page while the server was busy or restarting.
 export const noAnswer = (res, data) => res.status >= 502 && !data.error;
 
@@ -16,6 +18,13 @@ export function setNetBanner(on) {
     document.body.prepend(el);
   }
   if (el) el.style.display = on ? "block" : "none";
+}
+
+// The day it is here (Nov 27): the To Do rows and the job dates the server answers with follow
+// this person's day, not UTC's, which a US evening is already past.
+export function dayHeader() {
+  const d = new Date();
+  return { "X-Duracash-Today": `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}` };
 }
 
 export async function readJson(res) {
@@ -33,17 +42,18 @@ export function readTokenFromUrl() {
 export async function postJson(path, body, { form = "" } = {}) {
   const json = JSON.stringify(body || {});
   // Signing in, passwords and codes: nothing of them is kept, not even to tell a repeat by.
-  const send = path.startsWith("/api/auth/") || path.startsWith("/api/account/") ? null : sendOf(path, { form, what: form ? "" : json });
+  const send = path.startsWith("/api/auth/") || path.startsWith("/api/account/") ? null : sendOf(path, { form, what: form ? "" : JSON.stringify({ ...body, password: undefined }) });
   const number = askNumber();
   try {
-    const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", ...(send ? send.headers : {}) }, body: json });
+    const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", ...dayHeader(), ...(send ? send.headers : {}) }, body: json });
     const data = answers(await readJson(res), number);
-    if (send && (res.ok || data.first_saved)) send.done();
+    if (send && res.ok) send.saved();
+    else if (send && data.first_saved) send.done();
     return { ok: res.ok, status: res.status, data, res };
   } catch (_) {
     setNetBanner(true);
     return { ok: false, status: 0, data: { error: "Can't reach Duracash." } };
-  }
+  } finally { if (send) send.over(); }
 }
 
 // Runs fn on each item with at most `limit` running at once (R6-04: a phone's five photos go up
@@ -72,15 +82,17 @@ export async function sendFile(path, body, name, type = "", { form = "", signal 
   try {
     const res = await fetch(path, {
       method: "POST", signal,
-      headers: { "Content-Type": type || (body && body.type) || "application/octet-stream", "X-Filename": encodeURIComponent(name || "file"), ...(send ? send.headers : {}) },
+      headers: { "Content-Type": type || (body && body.type) || "application/octet-stream", "X-Filename": encodeURIComponent(name || "file"), ...dayHeader(), ...(send ? send.headers : {}) },
       body,
     });
     const data = answers(await readJson(res), number);
-    if (send && (res.ok || data.first_saved)) send.done();
+    // A file added to the Inbox or a job takes no other's place: one whose answer was lost, added again after it, is still that one.
+    if (send && res.ok && !path.startsWith("/api/import/file")) send.saved();
+    else if (send && (res.ok || data.first_saved)) send.done();
     setNetBanner(false);
     return { ok: res.ok, status: res.status, data, res, unsure: noAnswer(res, data) };
   } catch (_) {
     if (!(signal && signal.aborted)) setNetBanner(true);
     return { ok: false, status: 0, data: { error: "Can't reach Duracash." }, unsure: true };
-  }
+  } finally { if (send) send.over(); }
 }

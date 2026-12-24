@@ -4,33 +4,47 @@
 // saved and taps Save again: that goes with the same id, so the server answers with what is true now
 // instead of recording a second payment. The id belongs to one filling of a form, until it saves or
 // the form is cleared (forms.js clearForm); for a button or a file outside a form, until it is done,
-// another change saves, or a few minutes pass. After that, the same tap is a new wish.
+// another change made after it saves, or a few minutes pass. After that, the same tap is a new wish:
+// a role set to Member (no answer), then to Owner, then to Member again is three changes.
 //
 // Kept here only while the page is open: the server keeps the ids of what went through.
 
 export const SEND_HEADER = "X-Duracash-Request";
 const LOOSE_MS = 10 * 60 * 1000;
-const kept = new Map();   // key -> {id, form, at}
+const kept = new Map();   // key -> {id, form, path, at, n: when it was last sent, going: how many are on their way}
+let sent = 0;
 
 // crypto.randomUUID needs a secure page (https or localhost); this doesn't.
 function newId() {
   return Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
 }
 
-// One write: {id, headers, done()}. form: the form it comes from, if any; what: tells it from
+// One write: {id, headers, over(), done(), saved()}. over: its answer came, or none will. done: its id
+// is used up. saved: that, and it is a change, so what was tapped before it is a new wish now, except
+// what is still on its way to somewhere else (uploads go side by side). form: the form it comes from, if any; what: tells it from
 // another write to the same path (the button's data, the body, or fileKey(file)).
 export function sendOf(path, { form = "", what = "" } = {}) {
   const key = JSON.stringify([form, path, what]);
   let send = kept.get(key);
-  if (!send || (!send.form && Date.now() - send.at > LOOSE_MS)) kept.set(key, send = { id: newId(), form, at: Date.now() });
-  return { id: send.id, headers: { [SEND_HEADER]: send.id }, done() { if (kept.get(key) === send) kept.delete(key); } };
+  if (!send || (!send.form && Date.now() - send.at > LOOSE_MS)) kept.set(key, send = { id: newId(), form, path, at: Date.now(), going: 0 });
+  const n = send.n = ++sent;
+  send.going++;
+  const done = () => { if (kept.get(key) === send) kept.delete(key); };
+  return {
+    id: send.id, headers: { [SEND_HEADER]: send.id }, done,
+    over() { send.going--; },
+    saved() {
+      done();
+      for (const [k, other] of kept) if (!other.form && (other.path === path || (!other.going && other.n < n))) kept.delete(k);
+    },
+  };
 }
 
 // The same file picked again after it failed is the same upload.
 export const fileKey = (f) => [f.name || "", f.size, f.lastModified || 0].join("|");
 
-// Forget a form's ids, or, with no form, those of buttons and files outside one.
-export function forgetSends(form = "") {
+// Forget a form's ids.
+export function forgetSends(form) {
   for (const [key, send] of kept) if (send.form === form) kept.delete(key);
 }
 export function forgetAllSends() { kept.clear(); }

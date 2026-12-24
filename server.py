@@ -1222,8 +1222,11 @@ class Handler(BaseHTTPRequestHandler):
         with RUNNING.one((company_id, user["id"], rid)) as mine:
             state = company_state(company_id) if mine else None
             sent = once.find(state, user["id"], rid) if mine else None
-            if mine and not sent:
-                self._saving = {"user": user["id"], "id": rid, "sum": summed, "reply": {}}
+            unsent = self._unsent_email(route, m, state, sent) if sent and sent["sum"] == summed else ""
+            if unsent:   # it went through, and its email failed on the way: sending it is what is asked
+                run = lambda: self._retry_email(user, company_id, unsent)
+            if mine and (not sent or unsent):
+                self._saving = {"user": user["id"], "id": rid, "sum": summed, "reply": dict((sent or {}).get("reply") or {})}
                 try:
                     run()
                 finally:
@@ -1234,12 +1237,22 @@ class Handler(BaseHTTPRequestHandler):
             if not mine:
                 self._json(409, {"error": once.STILL_SAVING})
             elif sent["sum"] != summed:
-                self._json(409, {"error": once.FIRST_SAVED, "first_saved": True})
+                # The job the first try made, so the page can go on with it (its contract file).
+                made = (sent.get("reply") or {}).get("job_id") if route.handler == "_m_create_job" else None
+                self._json(409, {"error": once.FIRST_SAVED, "first_saved": True, **({"job_id": made} if made else {})})
             else:
                 self._json(200, self._said_again(route, m, user, state, sent))
 
-    def _keep_sent(self, state: dict) -> None:
-        """In _mutate, once the change went in: the save's one-time id goes in the same write."""
+    def _unsent_email(self, route: "Route", m: "re.Match", state: dict, sent: dict) -> str:
+        """The email a repeated Send again is about, while it is still to be sent: the one tried
+        again, or the new row made for one address. "" for any other save."""
+        email_id = {"_p_outbox_retry": lambda: m.group(1), "_p_outbox_resend": lambda: (sent.get("reply") or {}).get("resent_id")}.get(route.handler, str)()
+        return next((e["id"] for e in state.get("email_log", []) if email_id and e.get("id") == email_id and outbox.unsent(e)), "")
+
+    def _keep_sent(self, state: dict, **reply) -> None:
+        """In _mutate, once the change went in: the save's one-time id goes in the same write.
+        reply: what a repeat is told, as _add_to_reply."""
+        self._add_to_reply(**reply)
         if self._saving:
             once.keep(state, self._saving["user"], self._saving["id"], self._saving["sum"], self._saving["reply"])
             self._saving = None   # one save per request
@@ -1258,7 +1271,7 @@ class Handler(BaseHTTPRequestHandler):
             return {**self._team_reply(user, state), **said}
         out = {**domain.light_snapshot(state, perms=profiles.perms_of(user, state), today=self._page_day()), **said}
         if "_compliance_" in route.handler:
-            out["compliance"] = compliance.view(state)
+            out["compliance"] = compliance.view(state, self._viewer_today())
         elif "_client_form_" in route.handler:
             out["client_forms"] = gcforms.client_view(state, m.group(1), admin=is_helper_admin(user))
         return out
@@ -2869,7 +2882,7 @@ class Handler(BaseHTTPRequestHandler):
             # whichever page it comes from. Without it the item can still be filed.
             if not may_take(ctx.user, "done", state):
                 raise OwnerOnly()
-            _stays_private(ctx, state, lambda: importer.file_and_mark_done(state, item_id, actor, hidden=hidden, today=_senders_day(self, ctx)))
+            _stays_private(ctx, state, lambda: importer.file_and_mark_done(state, item_id, actor, _text(body, "kind"), hidden=hidden, today=_senders_day(self, ctx)))
         else:
             raise UnknownAction()
 
@@ -2877,24 +2890,27 @@ class Handler(BaseHTTPRequestHandler):
         # Read pasted rows; nothing is saved until the schedule itself is saved.
         self._json(200, sov.parse_rows(_text(ctx.body, "text", limit=200_000)))
 
-    def _send_again_refused(self, ctx: "Ctx", email_id: str) -> bool:
+    def _send_again_refused(self, user: dict, company_id: str, email_id: str) -> bool:
         """Sending an email again, whole or to one address, takes what sending it took (L1;
         profiles.may_send_again): a pay app, send_payapps; a waiver, send_waivers. Answers 403
         and returns True when refused."""
-        state = company_state(ctx.company_id)
+        state = company_state(company_id)
         entry = next((e for e in state.get("email_log", []) if e.get("id") == email_id), None)
-        if profiles.may_send_again(ctx.user, entry, state):
+        if profiles.may_send_again(user, entry, state):
             return False
         self._json(403, {"error": NO_PERMISSION})
         return True
 
     def _p_outbox_retry(self, m, ctx: "Ctx") -> None:
-        if not self._send_again_refused(ctx, m.group(1)):
-            self._json(*outbox.retry_email(SITE, ctx.company_id, ctx.user, m.group(1), self._rid, saving=self._keep_sent))
+        self._retry_email(ctx.user, ctx.company_id, m.group(1))
+
+    def _retry_email(self, user: dict, company_id: str, email_id: str) -> None:
+        if not self._send_again_refused(user, company_id, email_id):
+            self._json(*outbox.retry_email(SITE, company_id, user, email_id, self._rid, saving=self._keep_sent))
 
     def _p_outbox_resend(self, m, ctx: "Ctx") -> None:
         """Send to this recipient again (Siteline comparison, item 5): one address of an email."""
-        if self._send_again_refused(ctx, m.group(1)):
+        if self._send_again_refused(ctx.user, ctx.company_id, m.group(1)):
             return
         self._json(*outbox.resend_to(SITE, ctx.company_id, ctx.user, m.group(1), _text(ctx.body, "email", limit=254), ctx.actor, self._rid,
                                        saving=self._keep_sent))
@@ -3891,7 +3907,7 @@ class Handler(BaseHTTPRequestHandler):
             if picked:
                 raise
             assignee_id, assignee_name = "", ""
-        domain.create_job(
+        job = domain.create_job(
             state, _text(body, "name"), _text(body, "customer"), _number(body, "contract_cents", "the contract amount", 0),
             address=_text(body, "address"), approver=_text(body, "approver"), ap_email=_text(body, "ap_email"),
             phone=_text(body, "phone"), role=_text(body, "role"),
@@ -3918,6 +3934,7 @@ class Handler(BaseHTTPRequestHandler):
             # Every new job has a schedule of values: one lump-sum line until the person sets one.
             auto_schedule=True, schedule_lines=body.get("sov_lines"), schedule_op=body.get("sov_op_pct"),
         )
+        ctx.reply["job_id"] = job["id"]   # kept with the save's one-time id: a repeat is told which job it made
         _zip_warning(ctx)
 
     def _m_job_action(self, state: dict, m, ctx: "Ctx") -> None:

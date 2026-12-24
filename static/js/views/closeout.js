@@ -32,12 +32,19 @@ function retainageAskHtml(j) {
     ${unconditional.length && !owner ? "" : `<button class="btn small" data-action="retainage" data-id="${j.id}">Ask for retainage</button>`}</div></div>`;
 }
 
+// The signed waiver on file that would go as this type, as the server found it for each (domain.waivers_on_file).
+function waiverOnFile(byKind, kind) {
+  const f = (byKind || {})[kind];
+  return { onFile: !!f && !f.which, which: !!f && !!f.which, record: f ? f.label : "", recordId: f ? unesc(f.record_id) : "", byKind };
+}
+
 // Everything that owes or owed a lien waiver on a job (M20): each paid pay app, each retainage
 // release, and an older job-level one (Earlier payment). {inv | release | legacy, kind, amount,
-// due, sent, sent_at, label, onFile, record (the signed waiver that would go out), which (it isn't
+// due, sent, sent_at, label, picked (the type picked in its list, else kind), onFile, record (the signed waiver that would go out), which (it isn't
 // said which pay app it is for, B1), notNeeded (the reason none goes out through Duracash, B2)}.
 export function waiverRows(j) {
   const rows = [];
+  const owed = (byKind, inv, release) => { const picked = waiverPicked(j, inv, release); return { picked, ...waiverOnFile(byKind, picked) }; };
   for (const inv of j.invoices || []) {
     // Each part payment's waiver already settled (decision 5), then the one owed now.
     for (const pw of inv.partial_waivers || []) {
@@ -52,19 +59,19 @@ export function waiverRows(j) {
     rows.push({ inv, label: part ? `${inv.number}, part payment` : inv.number,
       amount: inv.waiver_amount_cents != null ? inv.waiver_amount_cents : inv.amount_cents - (inv.short_pay_cents || 0), due: !inv.waiver_sent && !off,
       sent_at: inv.waiver_sent_at, kind: inv.waiver_sent ? unesc(inv.waiver_kind || "") : off ? "" : waiverPick(j, inv),
-      onFile: stage.status === "Attached", which: stage.status === "Which pay app?", record: stage.record_label || "", recordId: unesc(stage.record_id || ""),
+      ...owed(stage.by_kind, inv, null),
       notNeeded: off ? off.reason || "Not needed" : "" });
   }
   for (const release of j.retainage_waivers || []) {
     const off = release.waiver_not_needed;
     rows.push({ release, label: `Retainage released ${fmtDate(release.at)}`, amount: release.amount_cents, due: !release.waiver_sent && !off,
-      sent_at: release.waiver_sent_at, kind: unesc(release.kind || ""), onFile: !!release.on_file, which: !!release.waiver_which,
-      record: release.waiver_record_label || "", recordId: unesc(release.waiver_record_id || ""), notNeeded: off ? off.reason || "Not needed" : "" });
+      sent_at: release.waiver_sent_at, kind: unesc(release.kind || ""),
+      ...owed(release.by_kind, null, release), notNeeded: off ? off.reason || "Not needed" : "" });
   }
   const lw = j.legacy_waiver;   // the older job-level waiver still owed (domain._paperwork_view)
   if (lw) {
     rows.push({ legacy: true, label: "Earlier payment", amount: null, due: true, sent_at: null, kind: waiverPick(j),
-      onFile: !!lw.on_file, which: !!lw.which, record: lw.record_label || "", recordId: unesc(lw.record_id || ""), notNeeded: "" });
+      ...owed(lw.by_kind, null, null), notNeeded: "" });
   } else if (!rows.length && (j.waiver_due || j.waiver_sent || j.waiver_not_needed)) {
     const off = j.waiver_not_needed;
     rows.push({ label: "Earlier payment", amount: null, due: !j.waiver_sent && !off, sent_at: j.waiver_sent_at, kind: "", onFile: true,
@@ -97,7 +104,23 @@ function waiverForHtml(j, r, rows) {
   return `<div data-form-key="${key}">${formErrorLine(key)}
     <p class="blocker">${r.record} is in the job records. More than one waiver is due: say which one it is for, then send.</p>
     <div class="form-inline"><select id="${key}" aria-label="Which pay app this signed waiver is for">${options}</select>
-    <button class="btn small" data-action="waiver-for" data-id="${j.id}" data-record="${r.recordId}" data-row="${rowId(r)}" data-kind="${r.kind}">This waiver is for it</button></div></div>`;
+    <button class="btn small" data-action="waiver-for" data-id="${j.id}" data-record="${r.recordId}" data-row="${rowId(r)}" data-kind="${r.picked}">This waiver is for it</button></div></div>`;
+}
+
+// What one row's picked type would send, or a way to add it.
+function waiverFileHtml(j, r, rows) {
+  if (!r.due) return "";
+  return `${!j.summary && r.which && r.recordId && may("waiver") ? waiverForHtml(j, r, rows) : ""}
+            ${!j.summary && !r.onFile && !r.which ? `<p class="blocker">${waiverAskText(r.picked)}</p>${uploadButtons(j, r.kind, rowId(r))}` : ""}
+            ${r.onFile && r.record ? `<p class="sub">Sends ${r.record} from the job records.</p>` : ""}`;
+}
+// Another type picked in a row's list: its line follows, in place.
+export function waiverTypeChanged(key, kind) {
+  const box = document.querySelector(`[data-waiver-file="${key}"]`);
+  const j = state.jobs.find(x => x.id === currentJobId);
+  const rows = box && j ? waiverRows(j) : [];
+  const r = rows.find(x => x.due && rowId(x) === key);
+  if (r) box.innerHTML = waiverFileHtml(j, { ...r, picked: kind, ...waiverOnFile(r.byKind, kind) }, rows);
 }
 
 // The way out (B2): no waiver goes out through Duracash for this payment, with the reason, kept
@@ -135,9 +158,7 @@ export const views = {
         ${owed && locked ? confirmFirstHtml("the waiver") : ""}
         ${rows.length ? rows.map(r => `<div class="list-item waiver-row">
             <div><strong>${r.label}</strong>${r.amount != null ? " · " + money(r.amount) : ""} · ${r.due ? `<span class="pill amber">Due</span>` : r.notNeeded ? `<span class="pill">Not needed</span> ${r.notNeeded}` : `sent ${fmtDate(r.sent_at)}${r.kind ? " · " + waiverKindLabel(r.kind) : ""}`}</div>
-            ${r.due && !j.summary && r.which && r.recordId && may("waiver") ? waiverForHtml(j, r, rows) : ""}
-            ${r.due && !j.summary && !r.onFile && !r.which ? `<p class="blocker" data-waiver-ask="${rowId(r)}">${waiverAskText(waiverPicked(j, r.inv || null, r.release || null))}</p>${uploadButtons(j, r.kind, rowId(r))}` : ""}
-            ${r.due && r.onFile && r.record ? `<p class="sub">Sends ${r.record} from the job records.</p>` : ""}
+            <div data-waiver-file="${rowId(r)}">${waiverFileHtml(j, r, rows)}</div>
             ${r.due ? (may("waiver") ? waiverSendForm(j, r.inv || null, false, r.release || null) + (j.summary ? "" : waiverNotNeededHtml(j, r)) : OWNER_SENDS) : ""}
           </div>`).join("")
           : `<p class="sub">${termText("No waiver is due yet. One is due after each paid pay app.")}</p>`}

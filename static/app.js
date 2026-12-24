@@ -4,7 +4,7 @@
 // screen, merged in static/js/views/index.js; what they share is in static/js/app-core.js and
 // static/js/state.js.
 import { esc, unesc, escDeep, companyLine } from "./js/format.js";
-import { waiverHint, waiverAskText } from "./js/jobs.js";
+import { waiverHint } from "./js/jobs.js";
 import { DETAIL_PARENT, pathFor, routeFromPath } from "./js/routes.js";
 import { readJson, setNetBanner, readTokenFromUrl } from "./js/net.js";
 import { formDraft, watchForms } from "./js/forms.js";
@@ -21,6 +21,7 @@ import { sovDraft, updateSovTotals } from "./js/views/job-sov.js";
 import { qboStatus, loadQboStatus, paymentImport } from "./js/views/payments.js";
 import { setOutboxJobFilter } from "./js/views/communications.js";
 import { loadReminders } from "./js/views/automations.js";
+import { waiverTypeChanged } from "./js/views/closeout.js";
 import { newInboxCount, loadImportSettings, guessPasteSource } from "./js/views/inbox.js";
 import { loadHelperReview, loadAdminCompanies, companySwitch, setAuditJobFilter } from "./js/views/settings.js";
 import { approverTick } from "./js/approvers.js";
@@ -346,8 +347,7 @@ function listenForActions() {
     if (e.target.id && e.target.id.startsWith("waiver-kind-")) {
       const hint = app.querySelector(`[data-waiver-hint="${e.target.id.slice("waiver-kind-".length)}"]`);
       if (hint) hint.textContent = waiverHint(e.target.value);
-      const ask = app.querySelector(`[data-waiver-ask="${e.target.id.slice("waiver-kind-".length)}"]`);
-      if (ask) ask.textContent = waiverAskText(e.target.value);
+      waiverTypeChanged(e.target.id.slice("waiver-kind-".length), e.target.value);
     }
     if (e.target.dataset && e.target.dataset.companySwitch) companySwitch(e.target);
     if (e.target.dataset && e.target.dataset.approver) approverTick(e.target);
